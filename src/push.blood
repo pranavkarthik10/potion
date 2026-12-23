@@ -490,7 +490,8 @@ priv fn schema(db: str, space: str, path: str, command: str, args: str) -> str {
 /// Gives new columns and choices the ids Notion will know them by.
 priv fn name_columns(mut mk: Maker, mut t: potion.table.Table) {
     for c in mut t.columns {
-        if c.id == "" { c.id = mk.uuid()[0..4].clone(); c.wire = wire_of(c.kind) }
+        if c.id == "" { c.id = mk.uuid()[0..4].clone(); c.wire = "" }
+        if c.wire == "" { c.wire = wire_of(c.kind) }
         for o in mut c.options { if o.id == "" { o.id = mk.uuid(); o.tint = tint(o.color) } }
     }
 }
@@ -524,6 +525,7 @@ pub fn begin_table(mut mk: Maker, space: str, up: str, within: str, parent: str,
         create(x.block.id, space, kind, up, within, "{}", ",\"collection_id\":${q(db)},\"view_ids\":[${q(x.view_id)}],\"format\":{\"collection_pointer\":$point}${mine(within, who)}", who, now)
     ]
     if within == "space" { ops.push(listed(space, x.block.id)) }
+    made.views = [potion.views.View { id: x.view_id.clone(), home: x.block.id.clone(), format: potion.tree.tidy("{\"collection_pointer\":$point,\"table_properties\":${list(shown)}}") }]
     x.table = .Some(move made)
     x.print = x.printed()
     Push { ops: move ops, item: move x }
@@ -541,7 +543,9 @@ pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table,
 
     // Columns.
     let fresh: Vec<bool> = []
-    for c in t.columns { fresh.push(c.id == "") }
+    for c in t.columns { fresh.push(c.id == "" || c.wire == "") }
+    // With its views here, how each shows the columns is said by `views`.
+    let plain_view = was.views.is_empty() && t.views.is_empty()
     name_columns(mut mk, mut t)
     for k in 0..t.columns.len() {
         let at = was.columns.find_index({ o => o.id == t.columns[k].id })
@@ -552,7 +556,7 @@ pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table,
             ops.push(schema(db, sp, "[\"schema\",${q(t.columns[k].id)}]", "set", def))
             let _ = item.defs.put(t.columns[k].id.clone(), move def)
             let before = if k > 0 { t.columns[k - 1].id.clone() } else { "" }
-            if old.view_id != "" && !item.listed.is_empty() && !item.listed.contains(t.columns[k].id) {
+            if plain_view && old.view_id != "" && !item.listed.is_empty() && !item.listed.contains(t.columns[k].id) {
                 let place = if item.listed.contains(before) { ",\"after\":{\"property\":${q(before)}}" } else { "" }
                 ops.push(op("collection_view", old.view_id, sp, "[\"format\",\"table_properties\"]", "keyedObjectListAfter", "{\"key\":\"property\",\"value\":{\"property\":${q(t.columns[k].id)},\"visible\":true,\"width\":${t.columns[k].width}}$place}"))
                 item.listed.push(t.columns[k].id.clone())
@@ -568,7 +572,7 @@ pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table,
             ops.push(schema(db, sp, "$path,\"type\"]", "set", q(t.columns[k].wire)))
         }
         if c.kind is .Select && choices(c) != choices(o) { ops.push(schema(db, sp, "$path,\"options\"]", "set", choices(c))) }
-        if c.width != o.width && old.view_id != "" && item.listed.contains(c.id) {
+        if plain_view && c.width != o.width && old.view_id != "" && item.listed.contains(c.id) {
             ops.push(op("collection_view", old.view_id, sp, "[\"format\",\"table_properties\"]", "keyedObjectListUpdate", "{\"key\":\"property\",\"value\":{\"property\":${q(c.id)},\"width\":${c.width}}}"))
         }
         if c.name != o.name || c.kind != o.kind || c.options != o.options { let _ = item.defs.put(c.id.clone(), define(t.columns[k])) }
@@ -586,8 +590,10 @@ pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table,
     let left = Map.new<str, bool>()
     for r in 0..t.rows.len() {
         let id = t.rows[r].id.clone()
-        if id == "" || left.contains(id) {
-            t.rows[r].id = mk.uuid()
+        if id == "" || left.contains(id) || (t.rows[r].fresh && !places.contains(id) && !old.gone.contains(id)) {
+            if id == "" || left.contains(id) { t.rows[r].id = mk.uuid() }
+            t.rows[r].fresh = false
+            if t.rows[r].made == 0 { t.rows[r].made = now }
             t.rows[r].page = ""
             let props: Vec<str> = []
             for k in 0..t.columns.len() {
@@ -596,11 +602,12 @@ pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table,
                 if t.rows[r].cells[k] != "" { props.push("${q(t.columns[k].id)}:$v") }
             }
             let all = list(props)
-            ops.push(create(t.rows[r].id, sp, "page", db, "collection", "{${all[1..all.len() - 1]}}", "", who, now))
+            ops.push(create(t.rows[r].id, sp, "page", db, "collection", "{${all[1..all.len() - 1]}}", "", who, t.rows[r].made))
             let _ = left.put(t.rows[r].id.clone(), true)
             continue
         }
         let _ = left.put(id.clone(), true)
+        t.rows[r].fresh = false
         let from = places.lookup(id)
         if from is .None { ops.push(update(id, sp, "{\"alive\":true}")) }
         let props: Vec<str> = []
@@ -620,7 +627,7 @@ pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table,
         }
         if !props.is_empty() { let all = list(props); ops.push(set_props(id, sp, "{${all[1..all.len() - 1]}}")) }
     }
-    for r in was.rows { if r.id != "" && !left.contains(r.id) { ops.push(update(r.id, sp, "{\"alive\":false}")) } }
+    for r in was.rows { if r.id != "" && !left.contains(r.id) { ops.push(update(r.id, sp, "{\"alive\":false}")); let _ = item.gone.put(r.id.clone(), potion.notion.Node {}) } }
 
     // Their order: what was there as it was, then what is new at the end, needs no saying.
     let usual: Vec<str> = []
@@ -628,15 +635,83 @@ pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table,
     for r in t.rows { if !places.contains(r.id) { usual.push(r.id.clone()) } }
     let ids: Vec<str> = []
     for r in t.rows { ids.push(r.id.clone()) }
-    if ids != usual && old.view_id != "" {
+    if plain_view && ids != usual && old.view_id != "" {
         let each: Vec<str> = []
         for id in ids { each.push(q(id)) }
         ops.push(op("collection_view", old.view_id, sp, "[\"page_sort\"]", "set", list(each)))
     }
+    views(mut ops, mut item, was.views, t.views, sp, db)
     if !ops.is_empty() { item.edited = now * 1_000_000 }
     item.table = .Some(move t)
     item.print = item.printed()
     Push { ops: move ops, item: move item }
+}
+
+// ---- views
+
+priv fn see(id: str, space: str, path: str, command: str, args: str) -> str { op("collection_view", id, space, path, command, args) }
+
+/// The settings of a view that differ, one at a time, so that others changed elsewhere are kept.
+priv fn settings(mut ops: Vec<str>, id: str, space: str, under: str, was: str, now_is: str) {
+    if was == now_is { return }
+    let a = potion.tree.parse(was)
+    let b = potion.tree.parse(now_is)
+    // Nothing can be set inside what isn't there.
+    if a.none() { ops.push(see(id, space, "[${q(under)}]", "set", now_is)); return }
+    for k in b.keys() { if a.at(k) != b.at(k) { ops.push(see(id, space, "[${q(under)},${q(k)}]", "set", b.at(k).write())) } }
+    for k in a.keys() { if b.at(k).none() && !a.at(k).none() { ops.push(see(id, space, "[${q(under)},${q(k)}]", "set", "null")) } }
+}
+
+priv fn quoted(ids: [str]) -> str { let each: Vec<str> = []; for id in ids { each.push(q(id)) }; list(each) }
+
+/// Views made, changed, moved and deleted.
+priv fn views(mut ops: Vec<str>, mut item: potion.notion.Item, was: [potion.views.View], now_is: [potion.views.View], sp: str, db: str) {
+    if was == now_is { return }
+    let homes: Vec<str> = []
+    for v in was { if !homes.contains(v.home) { homes.push(v.home.clone()) } }
+    for v in now_is { if !homes.contains(v.home) { homes.push(v.home.clone()) } }
+    for v in was {
+        if now_is.any({ o => o.id == v.id }) { continue }
+        ops.push(op("block", v.home, sp, "[\"view_ids\"]", "listRemove", "{\"id\":${q(v.id)}}"))
+        ops.push(see(v.id, sp, "[]", "update", "{\"alive\":false}"))
+        let _ = item.gone.put(v.id.clone(), potion.notion.Node {})
+    }
+    for v in now_is {
+        let had = was.find_index({ o => o.id == v.id })
+        let query = if v.query == "" { "null" } else { v.query.clone() }
+        let all = "\"alive\":true,\"type\":${q(v.wire)},\"name\":${q(v.name)},\"format\":${if v.format == "" { "{}" } else { v.format }},\"query2\":$query"
+        if had is .Some(k) {
+            let o = was[k]
+            if v.name != o.name { ops.push(see(v.id, sp, "[\"name\"]", "set", q(v.name))) }
+            if v.wire != o.wire { ops.push(see(v.id, sp, "[\"type\"]", "set", q(v.wire))) }
+            settings(mut ops, v.id, sp, "format", o.format, v.format)
+            settings(mut ops, v.id, sp, "query2", o.query, v.query)
+            if v.order != o.order { ops.push(see(v.id, sp, "[\"page_sort\"]", "set", quoted(v.order))) }
+        } else if item.gone.contains(v.id) {
+            // Undo gives back a view that was deleted.
+            ops.push(see(v.id, sp, "[]", "update", "{$all,\"page_sort\":${quoted(v.order)}}"))
+            let _ = item.gone.remove(v.id)
+        } else {
+            let sort = if v.order.is_empty() { "" } else { ",\"page_sort\":${quoted(v.order)}" }
+            ops.push(see(v.id, sp, "[]", "set", "{\"id\":${q(v.id)},\"version\":1,\"space_id\":${q(sp)},\"parent_id\":${q(v.home)},\"parent_table\":\"block\",$all$sort}"))
+        }
+    }
+    // Their order. The block can list views this app left out, so the list is never written whole.
+    for h in homes {
+        let at: Vec<str> = []
+        for v in was { if v.home == h && now_is.any({ o => o.id == v.id }) { at.push(v.id.clone()) } }
+        let want: Vec<str> = []
+        for v in now_is { if v.home == h { want.push(v.id.clone()) } }
+        for i in 0..want.len() {
+            if i < at.len() && at[i] == want[i] { continue }
+            if at.find_index({ x => x == want[i] }) is .Some(k) { let _ = try at.remove(k); ops.push(op("block", h, sp, "[\"view_ids\"]", "listRemove", "{\"id\":${q(want[i])}}")) }
+            let _ = try at.insert(i, want[i].clone())
+            if i > 0 { ops.push(op("block", h, sp, "[\"view_ids\"]", "listAfter", "{\"id\":${q(want[i])},\"after\":${q(want[i - 1])}}")) }
+            else { ops.push(op("block", h, sp, "[\"view_ids\"]", "listBefore", "{\"id\":${q(want[i])}}")) }
+        }
+    }
+    let first = now_is.find_index({ v => v.home == item.block.id }) ?? 0
+    if first < now_is.len() { item.view_id = now_is[first].id.clone() }
 }
 
 /// A plain table inside a page, whose rows are blocks and whose first row may name the columns.

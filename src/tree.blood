@@ -66,6 +66,9 @@ priv fn Tree.push_to(t: Tree, mut out: str) {
     }
 }
 
+/// The same JSON with its keys in order. Nothing stays nothing.
+pub fn tidy(text: str) -> str { let t = parse(text); if t.none() { "" } else { t.write() } }
+
 pub fn Tree.none(t: Tree) -> bool { t is .Null }
 
 /// What is under a key, or nothing.

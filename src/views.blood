@@ -1,0 +1,510 @@
+/// A database's views: what each one shows, in what order, and in which groups.
+/// A view keeps Notion's own settings whole, and what this app understands is read out of them.
+namespace potion.views
+
+@derive(Copy, Eq)
+pub enum Shape { Table, Board, Gallery, List, Calendar, Timeline, Other }
+
+@derive(Eq, std.Json)
+pub struct View {
+    pub id: str = ""
+    /// The block it is a tab of. One database can be shown by several.
+    pub home: str = ""
+    /// Notion's name for its layout.
+    pub wire: str = "table"
+    pub name: str = ""
+    pub icon: str = ""
+    /// Row ids in the order people dragged them into. Can name rows that aren't here.
+    pub order: Vec<str> = []
+    /// Notion's settings, as canonical JSON.
+    pub format: str = ""
+    pub query: str = ""
+}
+
+pub struct Shown { pub id: str, pub on: bool = true, pub width: u64 = 0, pub wrap: bool = false }
+pub struct Sort { pub prop: str, pub down: bool = false }
+
+/// One filter, or several joined by `and` or `or`.
+pub struct Node { pub join: str = "", pub kids: Vec<Node> = [], pub prop: str = "", pub ask: str = "", pub want: Vec<Want> = [] }
+
+/// What a filter compares with. `kind` is `exact`, `relative`, `is_option` or `is_group`.
+pub struct Want { pub kind: str = "exact", pub text: str = "", pub way: str = "", pub unit: str = "", pub count: i64 = 1 }
+
+pub struct Slot { pub key: str, pub hidden: bool = false }
+pub struct Group { pub prop: str = "", pub by: str = "", pub manual: bool = false, pub down: bool = false, pub hide_empty: bool = false, pub slots: Vec<Slot> = [] }
+
+/// A view's settings, understood.
+pub struct Plan {
+    pub shape: Shape = .Table
+    pub props: Vec<Shown> = []
+    pub sorts: Vec<Sort> = []
+    pub filters: Vec<Node> = []
+    pub group: Option<Group> = .None
+    pub date: str = ""
+    pub cover: str = ""
+    pub size: str = "medium"
+    pub limit: u64 = 50
+    pub wrap: bool = false
+}
+
+pub fn shape_of(wire: str) -> Shape {
+    match wire { "table" => .Table, "board" => .Board, "gallery" => .Gallery, "list" => .List, "calendar" => .Calendar, "timeline" => .Timeline, _ => .Other }
+}
+
+pub fn shapes() -> Vec<str> { ["table", "board", "gallery", "list", "calendar", "timeline"] }
+
+pub fn shape_name(wire: str) -> str {
+    match wire { "table" => "Table", "board" => "Board", "gallery" => "Gallery", "list" => "List", "calendar" => "Calendar", "timeline" => "Timeline", _ => "View" }
+}
+
+pub fn symbol(wire: str) -> str {
+    match wire { "table" => "tablecells", "board" => "rectangle.split.3x1", "gallery" => "square.grid.2x2", "list" => "list.bullet", "calendar" => "calendar", "timeline" => "chart.bar.xaxis", _ => "square.dashed" }
+}
+
+pub fn View.title(v: View) -> str { if v.name.trim() != "" { v.name.clone() } else { shape_name(v.wire) } }
+
+// ---- reading settings
+
+/// The setting that lists a layout's properties.
+pub fn list_key(wire: str) -> str { "${if wire == "table" || !shapes().contains(wire) { "table" } else { wire }}_properties" }
+
+priv fn wants(v: potion.tree.Tree) -> Vec<Want> {
+    let out: Vec<Want> = []
+    let each: Vec<potion.tree.Tree> = if v is .List(xs) { xs.clone() } else if v.none() { [] } else { [v.clone()] }
+    for x in each {
+        let inner = x.at("value")
+        if inner.none() { continue }
+        let text = if inner is .Map(_) { inner.word("start_date") } else { inner.text() }
+        let n = x.num("count")
+        out.push(Want { kind: x.word("type"), text: move text, way: x.word("direction"), unit: x.word("unit"), count: if n >= 1.0 && n < 10000.0 { n.to_u64().to_i64() } else { 1 } })
+    }
+    out
+}
+
+pub fn node(t: potion.tree.Tree) -> Node {
+    let join = t.word("operator")
+    if !t.at("filters").none() {
+        let n = Node { join: if join == "or" { "or" } else { "and" } }
+        for k in t.at("filters").items() { n.kids.push(node(k)) }
+        return n
+    }
+    let f = t.at("filter")
+    Node { prop: t.word("property"), ask: f.word("operator"), want: wants(f.at("value")) }
+}
+
+priv fn group(f: potion.tree.Tree, by: str, slots: str, old: str) -> Option<Group> {
+    let g = f.at(by)
+    let prop = if g.word("property") != "" { g.word("property") } else { old.clone() }
+    if prop == "" { return .None }
+    let how = g.at("sort").word("type")
+    let out = Group { prop: prop.clone(), by: g.word("groupBy"), manual: how == "manual", down: how == "descending", hide_empty: g.yes("hideEmptyGroups", false) }
+    for s in f.at(slots).items() {
+        if s.word("property") != prop { continue }
+        let v = s.at("value").at("value")
+        // Dates and people are kept as objects; the plain part is what groups are told apart by.
+        let key = if v is .Map(_) { if v.word("start_date") != "" { v.word("start_date") } else if !v.at("value").at("start_date").none() { v.at("value").word("start_date") } else { v.word("value") } } else { v.text() }
+        out.slots.push(Slot { key: move key, hidden: s.yes("hidden", false) })
+    }
+    .Some(move out)
+}
+
+pub fn View.plan(v: View) -> Plan {
+    let f = potion.tree.parse(v.format)
+    let q = potion.tree.parse(v.query)
+    let p = Plan { shape: shape_of(v.wire), wrap: f.yes("table_wrap", false), date: q.word("calendar_by") }
+    if p.shape is .Timeline { p.date = q.word("timeline_by") }
+    for x in f.at(list_key(v.wire)).items() {
+        if p.props.any({ o => o.id == x.word("property") }) { continue }
+        p.props.push(Shown { id: x.word("property"), on: x.yes("visible", true), width: x.num("width").to_u64(), wrap: x.yes("wrap", p.wrap) })
+    }
+    for s in q.at("sort").items() { p.sorts.push(Sort { prop: s.word("property"), down: s.word("direction") == "descending" }) }
+    let main = q.at("filter")
+    if !main.none() { p.filters.push(node(main)) }
+    for x in f.at("property_filters").items() { p.filters.push(node(x.at("filter"))) }
+    p.group = if p.shape is .Board { group(f, "board_columns_by", "board_columns", q.word("group_by")) } else if p.shape is .Calendar | .Timeline { .None } else { group(f, "collection_group_by", "collection_groups", "") }
+    p.cover = f.at("gallery_cover").word("type")
+    if p.cover == "property" { p.cover = "property:${f.at("gallery_cover").word("property")}" }
+    if p.shape is .Board { let c = f.at("board_cover").word("type"); p.cover = if c == "property" { "property:${f.at("board_cover").word("property")}" } else { move c } }
+    let size = f.word(if p.shape is .Board { "board_cover_size" } else { "gallery_cover_size" })
+    if size != "" { p.size = move size }
+    let limit = f.at("inline_collection_first_load_limit").num("limit")
+    if limit >= 1.0 { p.limit = limit.to_u64() }
+    p
+}
+
+/// The columns a view shows, as places in the table, with their widths and whether they wrap.
+pub fn Plan.columns(p: Plan, t: potion.table.Table) -> Vec<(u64, u64, bool)> {
+    let out: Vec<(u64, u64, bool)> = []
+    for x in p.props {
+        let .Some(c) = t.columns.find_index({ k => k.id == x.id }) else { continue }
+        if !x.on && c != 0 { continue }
+        out.push((c, if x.width >= 32 && x.width <= 2000 { x.width } else if c == 0 { 280 } else { 200 }, x.wrap))
+    }
+    // The name is always there. A table that lists nothing shows everything; the rest show only names.
+    if !t.columns.is_empty() && !out.any({ x => x.0 == 0 }) { let _ = try out.insert(0, (0, 280, p.wrap)) }
+    if p.props.is_empty() && p.shape is .Table | .Other { for c in 1..t.columns.len() { out.push((c, if t.columns[c].width >= 60 { t.columns[c].width } else { 200 }, p.wrap)) } }
+    out
+}
+
+// ---- what a cell holds
+
+/// The day a cell starts with, counted from 1970. Reads `2026-12-22` and `Dec 22, 2026 09:30 – …`.
+pub fn day_in(cell: str) -> Option<i64> {
+    if cell.len() >= 10 { if (try std.time.parse_date(cell[0..cell.floor_char_boundary(10)])) is .Ok(d) { return .Some(std.time.days_from_civil(d)) } }
+    let names: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    if cell.len() < 11 || !cell.is_char_boundary(3) { return .None }
+    let .Some(m) = names[..].find_index({ n => cell.starts_with(n) }) else { return .None }
+    let .Ok(comma) = (try cell.find(", ")) else { return .None }
+    if comma < 5 || comma > 6 || cell.len() < comma + 6 || !cell.is_char_boundary(comma + 6) { return .None }
+    let day = cell[4..comma].clone()
+    let iso = "${cell[comma + 2..comma + 6]}-${if m < 9 { "0" } else { "" }}${m + 1}-${if day.len() < 2 { "0" } else { "" }}$day"
+    if (try std.time.parse_date(iso)) is .Ok(d) { .Some(std.time.days_from_civil(d)) } else { .None }
+}
+
+/// The last day of a range, or the only one.
+pub fn day_end(cell: str) -> Option<i64> {
+    if (try cell.find(" – ")) is .Ok(at) { if day_in(cell[at + 5..].clone()) is .Some(d) { return .Some(d) } }
+    if (try cell.find("/")) is .Ok(at) { if day_in(cell[at + 1..].clone()) is .Some(d) { return .Some(d) } }
+    day_in(cell)
+}
+
+pub fn iso(day: i64) -> str { std.time.format_date(std.time.add_days(epoch(), day)) }
+priv fn epoch() -> std.time.Date { std.time.at_offset(std.time.Timestamp { ns: 0 }, 0).date }
+pub fn date_of(day: i64) -> std.time.Date { std.time.add_days(epoch(), day) }
+pub fn today(now: potion.when.Now) -> i64 { std.time.days_from_civil(potion.when.today(now)) }
+
+/// Several choices in one cell.
+pub fn parts(cell: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in cell.split(", ") { if x != "" { out.push(x.clone()) } }
+    out
+}
+
+pub fn many(c: potion.table.Column) -> bool { c.wire == "multi_select" }
+pub fn dated(c: potion.table.Column) -> bool { c.kind is .Date || c.wire == "date" || c.wire == "created_time" || c.wire == "last_edited_time" }
+
+// ---- filters
+
+pub fn one_of(x: str, all: [str]) -> bool { all.any({ y => y == x }) }
+
+/// Tests this app can work out for a column.
+priv fn known(c: potion.table.Column, n: Node) -> bool {
+    let t = n.ask
+    if t == "is_empty" || t == "is_not_empty" { return true }
+    if t.starts_with("string_") { return one_of(t, ["string_is", "string_is_not", "string_contains", "string_does_not_contain", "string_starts_with", "string_ends_with"]) && n.want.all({ w => w.kind == "exact" }) }
+    if t.starts_with("number_") { return one_of(t, ["number_equals", "number_does_not_equal", "number_greater_than", "number_less_than", "number_greater_than_or_equal_to", "number_less_than_or_equal_to"]) }
+    if t == "checkbox_is" || t == "checkbox_is_not" { return true }
+    if t == "enum_is" || t == "enum_is_not" || t == "status_is" || t == "status_is_not" {
+        return n.want.all({ w => w.kind == "exact" || w.kind == "is_option" || (w.kind == "is_group" && c.options.any({ o => o.group != "" })) })
+    }
+    if t == "enum_contains" || t == "enum_does_not_contain" { return n.want.all({ w => w.kind == "exact" || w.kind == "is_option" }) }
+    if t.starts_with("date_") {
+        if !dated(c) || !one_of(t, ["date_is", "date_is_before", "date_is_after", "date_is_on_or_before", "date_is_on_or_after", "date_is_within", "date_is_relative_to"]) { return false }
+        return n.want.all({ w => !(span(w, 0) is .None) })
+    }
+    false
+}
+
+/// The names of properties with filters this app can't work out. Rows they would hide are shown.
+pub fn Plan.odd(p: Plan, t: potion.table.Table) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in p.filters { odd_in(t, n, mut out) }
+    out
+}
+
+priv fn odd_in(t: potion.table.Table, n: Node, mut out: Vec<str>) {
+    if n.join != "" { for k in n.kids { odd_in(t, k, mut out) }; return }
+    if n.want.is_empty() && !(n.ask == "is_empty" || n.ask == "is_not_empty") { return }
+    let name = match t.columns.find_index({ c => c.id == n.prop }) {
+        .Some(c) => if known(t.columns[c], n) { return } else { t.columns[c].name.clone() }
+        // A filter on a property that was deleted does nothing in Notion either.
+        .None => if t.away.contains(n.prop) { "a property" } else { return }
+    }
+    if !out.contains(name) { out.push(move name) }
+}
+
+/// The days a filter's date means, first and last.
+pub fn span(w: Want, now: i64) -> Option<(i64, i64)> {
+    if w.kind == "exact" { return if day_in(w.text) is .Some(d) { .Some((d, d)) } else { .None } }
+    if w.kind != "relative" { return .None }
+    let d = date_of(now)
+    let one = match w.text {
+        "today" => now, "tomorrow" => now + 1, "yesterday" => now - 1, "one_week_ago" => now - 7, "one_week_from_now" => now + 7
+        "one_month_ago" => months(d, -1), "one_month_from_now" => months(d, 1), _ => -1_000_000
+    }
+    if one != -1_000_000 { return .Some((one, one)) }
+    let week = now - weekday(now).to_i64()
+    match w.text {
+        "the_past_week" => .Some((now - 7, now))
+        "the_past_month" => .Some((months(d, -1), now))
+        "the_past_year" => .Some((months(d, -12), now))
+        "the_next_week" => .Some((now, now + 7))
+        "the_next_month" => .Some((now, months(d, 1)))
+        "the_next_year" => .Some((now, months(d, 12)))
+        "this_week" => .Some((week, week + 6))
+        "custom" => {
+            let n = if w.way == "past" { -w.count } else { w.count }
+            let far = match w.unit { "day" => now + n, "week" => now + 7 * n, "month" => months(d, n), "year" => months(d, 12 * n), _ => return .None }
+            if w.way == "past" { .Some((far, now)) } else if w.way == "next" { .Some((now + 1, far)) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+priv fn months(d: std.time.Date, n: i64) -> i64 { std.time.days_from_civil(std.time.add_months(d, n)) }
+
+/// 0 for Sunday, as Notion's weeks start.
+pub fn weekday(day: i64) -> u64 { let r = (day + 4) % 7; (if r < 0 { r + 7 } else { r }).to_u64() }
+
+/// Whether a row gets through. What can't be worked out lets it.
+pub fn passes(t: potion.table.Table, r: u64, n: Node, now: i64) -> bool {
+    if n.join == "or" { if n.kids.is_empty() { return true }; for k in n.kids { if passes(t, r, k, now) { return true } }; return false }
+    if n.join != "" { for k in n.kids { if !passes(t, r, k, now) { return false } }; return true }
+    let .Some(c) = t.columns.find_index({ k => k.id == n.prop }) else { return true }
+    let col = t.columns[c]
+    let cell: view str = t.rows[r].cells[c]
+    if n.ask == "is_empty" { return cell == "" }
+    if n.ask == "is_not_empty" { return cell != "" }
+    if n.want.is_empty() || !known(col, n) { return true }
+    let first = n.want[0]
+    match n.ask {
+        "string_is" => same(cell, first.text)
+        "string_is_not" => !same(cell, first.text)
+        "string_contains" => std.text.lower(cell).contains(std.text.lower(first.text))
+        "string_does_not_contain" => !std.text.lower(cell).contains(std.text.lower(first.text))
+        "string_starts_with" => std.text.lower(cell).starts_with(std.text.lower(first.text))
+        "string_ends_with" => std.text.lower(cell).ends_with(std.text.lower(first.text))
+        "checkbox_is" => (cell == "1") == (first.text == "true")
+        "checkbox_is_not" => (cell == "1") != (first.text == "true")
+        "enum_is" | "status_is" => n.want.any({ w => chosen(col, cell, w) })
+        "enum_is_not" | "status_is_not" => !n.want.any({ w => chosen(col, cell, w) })
+        "enum_contains" => n.want.any({ w => holds(cell, w.text) })
+        "enum_does_not_contain" => !n.want.any({ w => holds(cell, w.text) })
+        _ => if n.ask.starts_with("number_") { number(cell, first.text, n.ask) } else { when(cell, first, n.ask, now) }
+    }
+}
+
+priv fn holds(cell: str, name: str) -> bool { cell == name || parts(cell).any({ x => x == name }) }
+priv fn same(a: str, b: str) -> bool { std.text.lower(a) == std.text.lower(b) }
+
+priv fn chosen(c: potion.table.Column, cell: str, w: Want) -> bool {
+    if w.kind != "is_group" { return cell == w.text }
+    c.options.any({ o => o.name == cell && o.group == w.text })
+}
+
+priv fn number(cell: str, want: str, ask: str) -> bool {
+    let .Some(y) = potion.table.number(want) else { return true }
+    let .Some(x) = potion.table.number(cell) else { return ask == "number_does_not_equal" }
+    match ask {
+        "number_equals" => x == y
+        "number_does_not_equal" => x != y
+        "number_greater_than" => x > y
+        "number_less_than" => x < y
+        "number_greater_than_or_equal_to" => x >= y
+        _ => x <= y
+    }
+}
+
+priv fn when(cell: str, w: Want, ask: str, now: i64) -> bool {
+    let .Some(d) = day_in(cell) else { return false }
+    let .Some((a, z)) = span(w, now) else { return true }
+    match ask {
+        "date_is_before" => d < a
+        "date_is_after" => d > z
+        "date_is_on_or_before" => d <= z
+        "date_is_on_or_after" => d >= a
+        _ => d >= a && d <= z
+    }
+}
+
+// ---- order
+
+/// Compares names the way people number things: `Item 9` before `Item 10`.
+pub fn natural(a: str, b: str) -> Ordering {
+    let x = std.text.lower(a)
+    let y = std.text.lower(b)
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < x.len() && j < y.len() {
+        let p = x.byte(i)
+        let q = y.byte(j)
+        if digit(p) && digit(q) {
+            while i < x.len() && x.byte(i) == '0' { i += 1 }
+            while j < y.len() && y.byte(j) == '0' { j += 1 }
+            let m = i
+            let n = j
+            while m < x.len() && digit(x.byte(m)) { m += 1 }
+            while n < y.len() && digit(y.byte(n)) { n += 1 }
+            if m - i != n - j { return if m - i < n - j { .Less } else { .Greater } }
+            while i < m { if x.byte(i) != y.byte(j) { return if x.byte(i) < y.byte(j) { .Less } else { .Greater } }; i += 1; j += 1 }
+            continue
+        }
+        if p != q { return if p < q { .Less } else { .Greater } }
+        i += 1
+        j += 1
+    }
+    let l = x.len() - i
+    let r = y.len() - j
+    if l < r { .Less } else if l > r { .Greater } else { .Equal }
+}
+
+priv fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// What a cell is sorted by: nothing, a number, or words.
+struct Key { empty: bool = false, n: f64 = 0.0, text: str = "" }
+
+priv fn key(t: potion.table.Table, r: u64, c: u64) -> Key {
+    let col = t.columns[c]
+    let cell = t.rows[r].cells[c].clone()
+    if col.wire == "created_time" && t.rows[r].made != 0 { return Key { n: t.rows[r].made.to_f64() } }
+    if col.kind is .Check { return Key { n: if cell == "1" { 1.0 } else { 0.0 } } }
+    if cell == "" { return Key { empty: true } }
+    if col.kind is .Number { return Key { n: potion.table.number(cell) ?? 0.0 } }
+    if col.kind is .Select || many(col) {
+        let one: str = cell.clone()
+        if many(col) { if (try cell.find(", ")) is .Ok(at) { one = cell[..at].clone() } }
+        return Key { n: (t.option_index(c, one) ?? 100_000).to_f64() }
+    }
+    if dated(col) { if day_in(cell) is .Some(d) { return Key { n: d.to_f64(), text: cell.clone() } } }
+    Key { text: cell.clone() }
+}
+
+priv fn compare(a: Key, b: Key, down: bool) -> Ordering {
+    // Empty cells are last either way.
+    if a.empty || b.empty { return if a.empty == b.empty { .Equal } else if a.empty { .Greater } else { .Less } }
+    let up = if a.n < b.n { Ordering.Less } else if a.n > b.n { Ordering.Greater } else { natural(a.text, b.text) }
+    if !down { return up }
+    match up { .Less => .Greater, .Greater => .Less, .Equal => .Equal }
+}
+
+/// Every row, in the order it was dragged into, with rows that were never dragged after them.
+pub fn View.manual(v: View, t: potion.table.Table) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = Map.new<str, u64>()
+    for r in 0..t.rows.len() { if t.rows[r].id != "" { let _ = at.put(t.rows[r].id.clone(), r) } }
+    let done = Vec.filled<bool>(t.rows.len(), false)
+    for id in v.order { if at.lookup(id) is .Some(r) { if !done[r] { done[r] = true; out.push(r) } } }
+    let rest: Vec<u64> = []
+    for r in 0..t.rows.len() { if !done[r] { rest.push(r) } }
+    rest.sort_by({ a, b => let x = t.rows[a].made; let y = t.rows[b].made; if x < y { .Less } else if x > y { .Greater } else { .Equal } })
+    for r in rest { out.push(r) }
+    out
+}
+
+/// The rows a view shows, in its order. Rows in `stay` are shown whatever the filters say.
+pub fn View.rows(v: View, t: potion.table.Table, p: Plan, now: i64, stay: [str]) -> Vec<u64> {
+    let rows = v.manual(t).filter({ r => (t.rows[r].id != "" && one_of(t.rows[r].id, stay)) || p.filters.all({ n => passes(t, r, n, now) }) })
+    let sorts: Vec<(u64, bool)> = []
+    for s in p.sorts { if t.columns.find_index({ c => c.id == s.prop }) is .Some(c) { sorts.push((c, s.down)) } }
+    if sorts.is_empty() { return rows }
+    let keys = Map.new<u64, Vec<Key>>()
+    for r in rows { let ks: Vec<Key> = []; for (c, _d) in sorts { ks.push(key(t, r, c)) }; let _ = keys.put(r, move ks) }
+    let place = Map.new<u64, u64>()
+    for i in 0..rows.len() { let _ = place.put(rows[i], i) }
+    rows.sort_by({ a, b =>
+        let out = Ordering.Equal
+        if keys.get_view(a) is .Some(x) { if keys.get_view(b) is .Some(y) { for i in 0..sorts.len() { if out is .Equal { out = compare(x[i], y[i], sorts[i].1) } } } }
+        if out is .Equal { let m = place.lookup(a) ?? 0; let n = place.lookup(b) ?? 0; if m < n { .Less } else if m > n { .Greater } else { .Equal } } else { out }
+    })
+    rows
+}
+
+// ---- groups
+
+pub struct Bucket { pub key: str = "", pub name: str = "", pub color: u64 = 0, pub hidden: bool = false, pub rows: Vec<u64> = [], pub choice: bool = false }
+
+/// The group a row is in, as `(key, name)`. A row with several choices is in several.
+priv fn keys_of(t: potion.table.Table, r: u64, c: u64, by: str, now: i64) -> Vec<(str, str)> {
+    let col = t.columns[c]
+    let cell = t.rows[r].cells[c].clone()
+    if col.kind is .Check { return [(if cell == "1" { "true" } else { "false" }, "")] }
+    if cell == "" { return [("", "")] }
+    if many(col) { let out: Vec<(str, str)> = []; for x in parts(cell) { out.push((x.clone(), x.clone())) }; return out }
+    if col.kind is .Select {
+        if by == "group" { if t.option_index(c, cell) is .Some(i) { let g = col.options[i].group.clone(); return [(g.clone(), g.clone())] } }
+        return [(cell.clone(), cell.clone())]
+    }
+    if dated(col) {
+        let .Some(d) = day_in(cell) else { return [("", "")] }
+        let day = date_of(d)
+        let first = std.time.days_from_civil(std.time.add_days(day, 1 - day.day.to_i64()))
+        return [match by {
+            "day" => (iso(d), potion.when.pretty(iso(d)))
+            "week" => { let w = d - weekday(d).to_i64(); (iso(w), "${potion.when.pretty(iso(w))} – ${potion.when.pretty(iso(w + 6))}") }
+            "year" => ("${day.year}", "${day.year}")
+            "month" => (iso(first), "${std.time.month_long(day.month)} ${day.year}")
+            _ => {
+                let gap = d - now
+                if gap == 0 { ("0", "Today") } else if gap == -1 { ("-1", "Yesterday") } else if gap == 1 { ("1", "Tomorrow") } else if gap < 0 && gap >= -7 { ("-7", "Last 7 days") }
+                else if gap > 0 && gap <= 7 { ("7", "Next 7 days") } else if gap < 0 && gap >= -30 { ("-30", "Last 30 days") } else if gap > 0 && gap <= 30 { ("30", "Next 30 days") }
+                else { (iso(first), "${std.time.month_long(day.month)} ${day.year}") }
+            }
+        }]
+    }
+    if by == "alphabet_prefix" { let a = std.text.upper(cell[0..cell.next_grapheme(0)].clone()); return [(a.clone(), a.clone())] }
+    [(cell.clone(), cell.clone())]
+}
+
+/// Deals rows into a view's groups, in its order. Without a group there is one, holding everything.
+pub fn buckets(t: potion.table.Table, g: Group, rows: [u64], now: i64) -> Vec<Bucket> {
+    let out: Vec<Bucket> = []
+    let .Some(c) = t.columns.find_index({ k => k.id == g.prop }) else { return [Bucket { name: "All", rows: rows.to_vec() }] }
+    let col = t.columns[c]
+    let none = Bucket { name: "No ${col.name}" }
+    let choice = col.kind is .Select || many(col)
+    if col.kind is .Check { out.push(Bucket { key: "false", name: "Unchecked" }); out.push(Bucket { key: "true", name: "Checked" }) }
+    else {
+        out.push(move none)
+        for o in col.options {
+            let name = if g.by == "group" { o.group.clone() } else { o.name.clone() }
+            if name != "" && !out.any({ b => b.key == name }) { out.push(Bucket { key: name.clone(), name: name.clone(), color: o.color, choice }) }
+        }
+    }
+    let fixed = out.len()
+    let at = Map.new<str, u64>()
+    for i in 0..out.len() { let _ = at.put(out[i].key.clone(), i) }
+    let when = Map.new<str, i64>()
+    for r in rows {
+        for (k, name) in keys_of(t, r, c, g.by, now) {
+            let i = match at.lookup(k) { .Some(i) => i, .None => { out.push(Bucket { key: k.clone(), name: name.clone(), choice }); let _ = at.put(k.clone(), out.len() - 1); out.len() - 1 } }
+            out[i].rows.push(r)
+            if dated(col) { let _ = when.put(k.clone(), day_in(t.rows[r].cells[c]) ?? 0) }
+        }
+    }
+    // Groups made from what is in the rows go by day, number or name.
+    if fixed == 1 && out.len() > 1 {
+        let head = out[0].clone()
+        let rest = out[1..].to_vec()
+        rest.sort_by({ a, b =>
+            let up = if col.kind is .Number { let x = potion.table.number(a.key) ?? 0.0; let y = potion.table.number(b.key) ?? 0.0; if x < y { Ordering.Less } else if x > y { Ordering.Greater } else { Ordering.Equal } }
+                else if dated(col) { let x = when.lookup(a.key) ?? 0; let y = when.lookup(b.key) ?? 0; if x < y { Ordering.Less } else if x > y { Ordering.Greater } else { Ordering.Equal } }
+                else { natural(a.key, b.key) }
+            if g.down { match up { .Less => .Greater, .Greater => .Less, .Equal => .Equal } } else { up }
+        })
+        out = move rest
+        // Rows with nothing to group by come after groups that were found, before ones that are always there.
+        out.push(move head)
+    } else if g.down { let head = out[0].clone(); let rest = out[1..].to_vec(); rest.reverse(); out = [move head]; for b in rest { out.push(b.clone()) } }
+    if !g.slots.is_empty() {
+        let next: Vec<Bucket> = []
+        if g.manual {
+            for s in g.slots { if out.find_index({ b => b.key == s.key }) is .Some(i) { if !next.any({ b => b.key == s.key }) { next.push(out[i].clone()) } } }
+            for b in out { if !next.any({ o => o.key == b.key }) { next.push(b.clone()) } }
+            out = move next
+        }
+        for s in g.slots { for b in mut out { if b.key == s.key { b.hidden = s.hidden } } }
+    }
+    // The empty group shows only when something is in it, unless its place was chosen.
+    out.filter({ b => !b.rows.is_empty() || (!g.hide_empty && (fixed > 1 || g.slots.any({ s => s.key == b.key })) && (b.key != "" || g.slots.any({ s => s.key == "" }))) })
+}
+
+/// Where the views' cards take their pictures from.
+pub fn arts(vs: [View]) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in vs {
+        if !(v.wire == "gallery" || v.wire == "board") { continue }
+        let c = v.plan().cover
+        if c != "" && c != "none" && !out.contains(c) { out.push(move c) }
+    }
+    out
+}

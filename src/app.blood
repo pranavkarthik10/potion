@@ -501,7 +501,7 @@ pub fn State.make(mut s: State, table: bool, mut c: ui.Cmds<Msg>) needs { potion
 /// Gives a new database its first rows. One in Notion has its columns already.
 priv fn State.start_table(mut s: State) {
     let t = potion.table.Table.starter()
-    if s.is_notion() { t.columns = s.desk.t.columns.clone() }
+    if s.is_notion() { t.columns = s.desk.t.columns.clone(); t.views = s.desk.t.views.clone() }
     s.desk = potion.table.Desk { t: move t }
 }
 

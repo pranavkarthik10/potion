@@ -16,6 +16,8 @@ pub struct Choice {
     /// Its id and colour in Notion.
     pub id: str = ""
     pub tint: str = ""
+    /// The part of a status it belongs to, such as "In progress".
+    pub group: str = ""
 }
 
 @derive(Eq, std.Json)
@@ -38,7 +40,17 @@ pub struct Row {
     pub page: str = ""
     /// Its id in Notion.
     pub id: str = ""
+    /// When it was made, in milliseconds.
+    pub made: i64 = 0
+    /// Made here, and Notion hasn't been told.
+    pub fresh: bool = false
+    /// The emoji or picture beside its name, and the pictures its card can show: where from, and which.
+    pub icon: str = ""
+    pub art: Vec<Art> = []
 }
+
+@derive(Eq, std.Json)
+pub struct Art { pub from: str = "", pub url: str = "" }
 
 @derive(Eq, std.Json)
 pub struct Table {
@@ -46,6 +58,9 @@ pub struct Table {
     pub columns: Vec<Column> = []
     pub rows: Vec<Row> = []
     pub look: Look = .Grid
+    pub views: Vec<potion.views.View> = []
+    /// Properties this app doesn't show, by id.
+    pub away: Vec<str> = []
 }
 
 pub const PALETTE: u64 = 8

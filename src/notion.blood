@@ -10,12 +10,12 @@ select json_object('t','b','id',id,'ver',cast(coalesce(version,0) as integer),'s
  'kids',case when alive=1 then coalesce(content,'') else '' end,
  'props',case when alive=1 then coalesce(properties,'') else '' end,
  'format',case when alive=1 and json_valid(format) then json_remove(format,'$.copied_from_pointer','$.metadata','$.installation_imprint')||'' else '' end,
- 'coll',coalesce(collection_id,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from block
+ 'coll',coalesce(collection_id,''),'views',coalesce(view_ids,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from block
 union all
 select json_object('t','c','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'up',parent_id,'dead',json(case when alive=1 then 'false' else 'true' end),
  'name',coalesce(name,''),'icon',coalesce(icon,''),'schema',coalesce(schema,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from collection
 union all
-select json_object('t','v','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'kind',type,'up',parent_id,'format',coalesce(format,''),'kids',coalesce(page_sort,'')) from collection_view where alive=1
+select json_object('t','v','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'kind',type,'up',parent_id,'format',coalesce(format,''),'kids',coalesce(page_sort,''),'name',coalesce(name,''),'icon',coalesce(icon,''),'query',coalesce(query2,'')) from collection_view where alive=1
 union all
 select json_object('t','u','id',id,'name',coalesce(name,'')) from notion_user
 "
@@ -35,6 +35,9 @@ pub struct Rec {
     format: str = ""
     icon: str = ""
     coll: str = ""
+    /// A block's views in their order, and a view's filters and sorts.
+    views: str = ""
+    query: str = ""
     name: str = ""
     schema: str = ""
     made: i64 = 0
@@ -135,6 +138,8 @@ struct Index {
     /// Rows by database, and views by the block that holds them.
     rows: Map<str, Vec<u64>> = Map.new()
     views: Map<str, Vec<u64>> = Map.new()
+    /// The blocks that show each database.
+    shows: Map<str, Vec<u64>> = Map.new()
     /// Rows to treat as pages although nothing is in them yet.
     keep: Vec<str> = []
 }
@@ -178,11 +183,12 @@ priv fn rec_in(t: str, v: std.json.Cursor) -> Rec fails { std.json.Bad } {
         r.kids = raw_of(v, "content")?
         r.props = raw_of(v, "properties")?
         r.coll = v.str_or("collection_id", "")?
+        r.views = raw_of(v, "view_ids")?
     } else if t == "c" {
         r.name = raw_of(v, "name")?
         r.icon = v.str_or("icon", "")?
         r.schema = raw_of(v, "schema")?
-    } else if t == "v" { r.kids = raw_of(v, "page_sort")? }
+    } else if t == "v" { r.kids = raw_of(v, "page_sort")?; r.name = v.str_or("name", "")?; r.icon = v.str_or("icon", "")?; r.query = raw_of(v, "query2")? }
     else { r.name = v.str_or("name", "")? }
     r
 }
@@ -287,6 +293,7 @@ priv fn index(text: str, over: Over, mut bad: u64) -> Index {
     for i in 0..ix.recs.len() {
         let r = ix.recs[i].clone()
         if r.t == "b" && r.within == "collection" && !r.dead && !r.hide && ix.blocks.lookup(r.id) == .Some(i) { ix.rows.push_entry(r.up.clone(), i) }
+        if r.t == "b" && (r.kind == "collection_view" || r.kind == "collection_view_page") && !r.dead && ix.blocks.lookup(r.id) == .Some(i) { let of = ix.shown(r); if of != "" { ix.shows.push_entry(of, i) } }
     }
     ix
 }
@@ -401,7 +408,16 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
 }
 
 /// Grid or board is this app's own choice, so it is left out.
-pub fn Item.printed(x: Item) -> u64 { if x.table is .Some(t) { std.hash.xxh64(std.json.encode(potion.table.Table { look: .Grid, ..t.clone() }), 7) } else { potion.doc.print_of(x.blocks, x.links) } }
+pub fn Item.printed(x: Item) -> u64 { if x.table is .Some(t) { std.hash.xxh64(std.json.encode(level(t)), 7) } else { potion.doc.print_of(x.blocks, x.links) } }
+
+/// A table with what is this app's own choice taken out. With views, they say the order of the rows.
+priv fn level(t: potion.table.Table) -> potion.table.Table {
+    let out = potion.table.Table { look: .Grid, ..t.clone() }
+    if t.views.is_empty() { return out }
+    out.rows.sort_by({ a, b => std.text.cmp(a.id, b.id) })
+    for r in mut out.rows { r.made = 0; r.fresh = false }
+    out
+}
 
 // ---- text
 
@@ -820,11 +836,14 @@ priv fn database(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
         else if ix.recs[a].made != ix.recs[b].made { if ix.recs[a].made < ix.recs[b].made { .Less } else { .Greater } }
         else { std.text.cmp(ix.recs[a].id, ix.recs[b].id) }
     })
-    for i in rows { t.rows.push(potion.table.Row { cells: [], page: if ix.is_note(i) { note_id(ix.recs[i].id) } else { "" }, id: ix.recs[i].id.clone() }) }
+    for i in rows { t.rows.push(potion.table.Row { cells: [], page: if ix.is_note(i) { note_id(ix.recs[i].id) } else { "" }, id: ix.recs[i].id.clone(), made: ix.recs[i].made, icon: said(ix.recs[i].format, "page_icon") }) }
+    t.views = views_of(ix, r)
+    let arts = potion.views.arts(t.views)
+    if !arts.is_empty() { for n in 0..rows.len() { t.rows[n].art = art(ix, ix.recs[rows[n]].clone(), arts) } }
 
     for p in props {
         let take = take_of(p.kind)
-        if take is .None { continue }
+        if take is .None { t.away.push(p.id.clone()); continue }
         // One range or time makes the whole column text, so that no part of a date is dropped.
         let days = take is .Date && rows.all({ i => !(plain_date(ix.recs[i].props, p.id) is .None) })
         let kind: potion.table.ColKind = match take {
@@ -854,6 +873,54 @@ priv fn database(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
     }
     t.settle()
     t
+}
+
+/// Every view of a database: those of the block it was made in, then those of blocks elsewhere that show it.
+priv fn views_of(ix: Index, r: Rec) -> Vec<potion.views.View> {
+    let homes: Vec<u64> = []
+    for b in ix.shows.lookup(r.id) ?? [] { if ix.recs[b].id == r.up { let _ = try homes.insert(0, b) } else { homes.push(b) } }
+    let out: Vec<potion.views.View> = []
+    for h in homes {
+        let home = ix.recs[h].id.clone()
+        let have = ix.views.lookup(home) ?? []
+        let ids = list_of(ix.recs[h].views)
+        let order: Vec<u64> = []
+        for id in ids { if have.find_index({ k => ix.recs[k].id == id }) is .Some(k) { order.push(have[k]) } }
+        if ids.is_empty() { order = have.clone() }
+        for k in order {
+            let v = ix.recs[k].clone()
+            // One block can show views of several databases; each goes with its own.
+            let of = ix.shown(v)
+            if (of != "" && of != r.id) || out.any({ o => o.id == v.id }) { continue }
+            out.push(potion.views.View { id: v.id.clone(), home: home.clone(), wire: v.kind.clone(), name: v.name.clone(), icon: if v.icon != "" { v.icon.clone() } else { said(v.format, "collection_view_icon") }, order: list_of(v.kids), format: potion.tree.tidy(v.format), query: potion.tree.tidy(v.query) })
+        }
+    }
+    out
+}
+
+/// The pictures a row's card can show, for the places the views take them from.
+priv fn art(ix: Index, r: Rec, from: [str]) -> Vec<potion.table.Art> {
+    let out: Vec<potion.table.Art> = []
+    for f in from {
+        let url: str = ""
+        if f == "page_cover" { url = said(r.format, "page_cover") }
+        else if f == "page_content" { url = first_picture(ix, list_of(r.kids), 0) }
+        else if f.starts_with("property:") { for p in pieces(ix, r.props, f[9..].clone()) { if url == "" && p.url != "" { url = p.url.clone() } } }
+        if url != "" { out.push(potion.table.Art { from: f.clone(), url: move url }) }
+    }
+    out
+}
+
+priv fn first_picture(ix: Index, kids: [str], deep: u64) -> str {
+    if deep > 4 { return "" }
+    for id in kids {
+        let .Some(i) = ix.blocks.lookup(id) else { continue }
+        let r = ix.recs[i].clone()
+        if r.dead { continue }
+        if r.kind == "image" { let u = said(r.format, "display_source"); return if u != "" { u } else { words(ix, r.props, "source") } }
+        if r.kind != "page" { let u = first_picture(ix, list_of(r.kids), deep + 1); if u != "" { return u } }
+    }
+    ""
 }
 
 priv fn bare_title(props: str) -> str {
