@@ -1,0 +1,719 @@
+/// Works out the columns Notion works out: rollups and formulas. Notion keeps their results nowhere,
+/// so they are done here, from the databases that are on this Mac.
+namespace potion.reckon
+
+/// A day and time as minutes on the calendar, perhaps with an end.
+@derive(Eq)
+pub struct Span { pub a: i64 = 0, pub timed: bool = false, pub b: i64 = 0, pub ends: bool = false }
+
+@derive(Eq)
+pub enum V { Nil, Num(f64), Str(str), Yes(bool), Day(Span), List(Vec<V>), Page(str), Who(potion.table.Part), Item(potion.table.Part) }
+
+/// Where everything is, so that a formula can follow a relation.
+struct Near {
+    dbs: Map<str, u64> = Map.new()
+    rows: Map<str, (u64, u64)> = Map.new()
+    codes: Map<str, potion.formula.Code> = Map.new()
+    now: potion.when.Now = potion.when.Now {}
+}
+
+/// What a formula is worked out for, with the names it has given to things so far.
+struct Here { item: u64, row: u64, deep: u64 = 0, names: Vec<(str, V)> = [] }
+
+/// How far one computed column may lean on another.
+priv const DEEPEST: u64 = 12
+
+// ---- turning values into other values
+
+priv const DAY: i64 = 1440
+
+pub fn span_of(cell: str) -> V {
+    let m = potion.props.Moment.of(cell)
+    let .Ok(d) = (try std.time.parse_date(m.day)) else { return .Nil }
+    let s = Span { a: std.time.days_from_civil(d) * DAY + clock(m.time), timed: m.time != "" }
+    if m.end != "" { if (try std.time.parse_date(m.end)) is .Ok(e) { s.b = std.time.days_from_civil(e) * DAY + clock(m.end_time); s.ends = true } }
+    .Day(s)
+}
+
+priv fn clock(t: str) -> i64 {
+    if t.len() < 5 { return 0 }
+    let h = (try std.num.parse_i64(t[..2])).ok() ?? 0
+    let m = (try std.num.parse_i64(t[3..5])).ok() ?? 0
+    h * 60 + m
+}
+
+priv fn div(a: i64, b: i64) -> i64 { let q = a / b; if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q } }
+priv fn date_at(m: i64) -> std.time.Date { std.time.civil_from_days(std.num.clamp(div(m, DAY), std.time.CIVIL_MIN_DAY, std.time.CIVIL_MAX_DAY)) }
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+priv fn time_at(m: i64) -> str { let t = m - div(m, DAY) * DAY; "${two(t / 60)}:${two(t % 60)}" }
+
+pub fn cell_of(s: Span) -> str {
+    let out = std.time.format_date(date_at(s.a))
+    if s.timed { out.push("T${time_at(s.a)}") }
+    if s.ends { out.push("/${std.time.format_date(date_at(s.b))}"); if s.timed { out.push("T${time_at(s.b)}") } }
+    out
+}
+
+/// A value in words.
+pub fn text(v: V, items: [potion.notion.Item], near: Near) -> str {
+    match v {
+        .Nil => ""
+        .Num(x) => potion.props.bare(x)
+        .Str(s) => s.clone()
+        .Yes(b) => if b { "true" } else { "false" }
+        .Day(s) => potion.props.date_text(cell_of(s), "", "", near.now)
+        .List(xs) => { let out: str = ""; for i in 0..xs.len() { if i > 0 { out.push(", ") }; out.push(text(xs[i], items, near)) }; out }
+        .Page(id) => page_name(id, items, near)
+        .Who(p) => p.shown.clone()
+        .Item(p) => p.shown.clone()
+    }
+}
+
+priv fn page_name(id: str, items: [potion.notion.Item], near: Near) -> str {
+    let .Some((i, r)) = near.rows.lookup(id) else { return "Untitled" }
+    if items[i].table is .Some(t) { if t.rows[r].cells[0] != "" { return t.rows[r].cells[0].clone() } }
+    "Untitled"
+}
+
+priv fn num(v: V) -> Option<f64> {
+    match v {
+        .Num(x) => .Some(x)
+        .Yes(b) => .Some(if b { 1.0 } else { 0.0 })
+        .Str(s) => potion.table.number(s.trim())
+        .Day(s) => .Some(s.a.to_f64() * 60000.0)
+        .List(xs) => if xs.len() == 1 { num(xs[0]) } else { .None }
+        _ => .None
+    }
+}
+
+priv fn empty(v: V) -> bool {
+    match v { .Nil => true, .Num(x) => x == 0.0, .Str(s) => s == "", .Yes(b) => !b, .List(xs) => xs.is_empty(), _ => false }
+}
+priv fn yes(v: V) -> bool { !empty(v) }
+priv fn listed(v: V) -> Vec<V> { match v { .List(xs) => xs.clone(), .Nil => [], _ => [v.clone()] } }
+priv fn some(x: Option<f64>) -> V { match x { .Some(n) => if n.is_finite() { .Num(n) } else { .Nil }, .None => .Nil } }
+
+/// Every number in some values, also those in lists.
+priv fn numbers(vs: [V]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for v in vs {
+        if v is .List(xs) { for x in numbers(xs) { out.push(x) } } else if num(v) is .Some(x) { out.push(x) }
+    }
+    out
+}
+
+priv fn order(a: V, b: V, items: [potion.notion.Item], near: Near) -> Ordering {
+    if num(a) is .Some(x) { if num(b) is .Some(y) { return if x < y { .Less } else if x > y { .Greater } else { .Equal } } }
+    std.text.cmp(text(a, items, near), text(b, items, near))
+}
+
+// ---- what a row holds
+
+fn value(items: [potion.notion.Item], near: Near, h: Here, c: u64) -> V {
+    let .Some(t) = items[h.item].table else { return .Nil }
+    if c >= t.columns.len() || h.row >= t.rows.len() || h.deep > DEEPEST { return .Nil }
+    let cell = t.rows[h.row].cells[c].clone()
+    let w = potion.props.wire(t.columns[c])
+    match w {
+        "number" => return some(potion.table.number(cell))
+        "auto_increment_id" => { let p: view str = t.columns[c].face.prefix; return if cell == "" { .Nil } else if p == "" { some(potion.table.number(cell)) } else { .Str("$p-$cell") } }
+        "checkbox" => return .Yes(cell == "1")
+        "date" | "created_time" | "last_edited_time" => return span_of(cell)
+        "multi_select" => { let out: Vec<V> = []; for x in potion.props.list(cell) { out.push(.Str(x.clone())) }; return .List(move out) }
+        "formula" => {
+            let .Some(code) = near.codes.get_view("${h.item} ${t.columns[c].id}") else { return .Nil }
+            if !code.ok { return .Nil }
+            let inner = Here { item: h.item, row: h.row, deep: h.deep + 1 }
+            return run(items, near, mut inner, code, code.top)
+        }
+        "rollup" => return rolled(items, near, h, c)
+        "person" | "relation" | "file" | "created_by" | "last_edited_by" => {
+            let out: Vec<V> = []
+            for p in potion.props.parts(t, h.row, c) {
+                let page = potion.props.mark_in(p.json, "p")
+                if page != "" { out.push(.Page(move page)) }
+                else if p.json.starts_with("[\"‣\"") { out.push(.Who(p.clone())) }
+                else if w == "file" && p.shown != "," { out.push(.Item(p.clone())) }
+            }
+            if w == "created_by" || w == "last_edited_by" { return if out.is_empty() { .Nil } else { out[0].clone() } }
+            return .List(move out)
+        }
+        _ => .Str(cell.clone())
+    }
+}
+
+priv fn setting(raw: str, key: str) -> str { let got: Option<str> = try std.json.Cursor.new(raw).str_or(key, ""); got ?? "" }
+
+/// A rollup's values, before anything is done with them, and the column they come from.
+priv fn gathered(items: [potion.notion.Item], near: Near, h: Here, c: u64) -> (Vec<V>, Option<(u64, u64)>) {
+    let none: Vec<V> = []
+    let .Some(t) = items[h.item].table else { return (none, .None) }
+    let raw = items[h.item].defs.lookup(t.columns[c].id) ?? ""
+    let by = setting(raw, "relation_property")
+    let what = setting(raw, "target_property")
+    let .Some(k) = t.columns.find_index({ x => x.id == by }) else { return (none, .None) }
+    let from: Option<(u64, u64)> = .None
+    if near.dbs.lookup(t.columns[k].face.to) is .Some(i) { if items[i].table is .Some(o) { if o.columns.find_index({ x => x.id == what }) is .Some(j) { from = .Some((i, j)) } } }
+    let out: Vec<V> = []
+    for v in listed(value(items, near, h, k)) {
+        let .Page(id) = v else { continue }
+        let .Some((i, r)) = near.rows.lookup(id) else { continue }
+        let .Some(o) = items[i].table else { continue }
+        let .Some(j) = o.columns.find_index({ x => x.id == what }) else { continue }
+        out.push(value(items, near, Here { item: i, row: r, deep: h.deep + 1 }, j))
+    }
+    (move out, from)
+}
+
+priv fn rolled(items: [potion.notion.Item], near: Near, h: Here, c: u64) -> V {
+    let .Some(t) = items[h.item].table else { return .Nil }
+    let raw = items[h.item].defs.lookup(t.columns[c].id) ?? ""
+    // What Notion fills in itself, such as somebody's email, is in the row.
+    if setting(raw, "rollup_type") == "person" { return .Str(t.rows[h.row].cells[c].clone()) }
+    let how = setting(raw, "aggregation")
+    let (vs, from) = gathered(items, near, h, c)
+    let flat: Vec<V> = []
+    for v in vs { for x in listed(v) { flat.push(x.clone()) } }
+    let tick = false
+    if from is .Some((i, j)) { if items[i].table is .Some(o) { tick = o.columns[j].kind is .Check } }
+    let n = vs.len().to_f64()
+    let filled: f64 = 0.0
+    for v in vs { if (tick && yes(v)) || (!tick && !blank(v)) { filled += 1.0 } }
+    match how {
+        "" | "show_original" => .List(move flat)
+        "show_unique" => .List(only(flat))
+        "count" => .Num(n)
+        "count_values" => { let k: f64 = 0.0; for v in flat { if !blank(v) { k += 1.0 } }; .Num(k) }
+        "unique" => .Num(only(flat).len().to_f64())
+        "empty" | "unchecked" => .Num(n - filled)
+        "not_empty" | "checked" => .Num(filled)
+        "percent_empty" | "percent_unchecked" => .Num(if n == 0.0 { 0.0 } else { (n - filled) / n })
+        "percent_not_empty" | "percent_checked" => .Num(if n == 0.0 { 0.0 } else { filled / n })
+        "earliest_date" | "latest_date" | "date_range" => {
+            let lo: Option<Span> = .None
+            let hi: Option<Span> = .None
+            for v in flat {
+                let .Day(s) = v else { continue }
+                let end = Span { a: if s.ends { s.b } else { s.a }, timed: s.timed }
+                if match lo { .Some(l) => s.a < l.a, .None => true } { lo = .Some(Span { a: s.a, timed: s.timed }) }
+                if match hi { .Some(l) => end.a > l.a, .None => true } { hi = .Some(end) }
+            }
+            let .Some(a) = lo else { return .Nil }
+            let .Some(b) = hi else { return .Nil }
+            if how == "earliest_date" { .Day(a) } else if how == "latest_date" { .Day(b) } else { .Str(potion.props.span(div(b.a - a.a, DAY))) }
+        }
+        _ => some(potion.props.figure(numbers(flat), how))
+    }
+}
+
+/// Nothing there, where a nought is something.
+priv fn blank(v: V) -> bool { match v { .Num(_) => false, .Yes(_) => false, _ => empty(v) } }
+
+priv fn only(vs: [V]) -> Vec<V> {
+    let out: Vec<V> = []
+    for v in vs { if !blank(v) && !out.any({ o => o == v }) { out.push(v.clone()) } }
+    out
+}
+
+// ---- formulas
+
+fn run(items: [potion.notion.Item], near: Near, mut h: Here, code: potion.formula.Code, at: u64) -> V {
+    if h.deep > 60 { return .Nil }
+    h.deep += 1
+    let v = worked(items, near, mut h, code, at)
+    h.deep -= 1
+    v
+}
+
+priv fn worked(items: [potion.notion.Item], near: Near, mut h: Here, code: potion.formula.Code, at: u64) -> V {
+    let n: view potion.formula.Node = code.nodes[at]
+    match n.what {
+        "num" => return .Num(n.num)
+        "str" => return .Str(n.text.clone())
+        "list" => { let out: Vec<V> = []; for k in n.kids { out.push(run(items, near, mut h, code, k)) }; return .List(move out) }
+        "name" => {
+            if n.text == "true" { return .Yes(true) }
+            if n.text == "false" { return .Yes(false) }
+            if n.text == "pi" { return .Num(3.141592653589793) }
+            if n.text == "e" { return .Num(2.718281828459045) }
+            let i = h.names.len()
+            while i > 0 { i -= 1; if h.names[i].0 == n.text { return h.names[i].1.clone() } }
+            return .Nil
+        }
+        "prop" => {
+            let place = (h.item, h.row)
+            if !n.kids.is_empty() {
+                let v = run(items, near, mut h, code, n.kids[0])
+                // A relation with one page in it can be read as that page.
+                if v is .List(xs) { if !xs.is_empty() { let first = xs[0].clone(); v = first } }
+                let .Page(id) = v else { return .Nil }
+                let .Some(p) = near.rows.lookup(id) else { return .Nil }
+                place = p
+            }
+            let .Some(t) = items[place.0].table else { return .Nil }
+            let c = t.columns.find_index({ x => x.id == n.text })
+            if c is .None { c = t.columns.find_index({ x => x.name == n.text }) }
+            let .Some(k) = c else { return .Nil }
+            return value(items, near, Here { item: place.0, row: place.1, deep: h.deep }, k)
+        }
+        "neg" => return some(match num(run(items, near, mut h, code, n.kids[0])) { .Some(x) => .Some(-x), .None => .None })
+        "not" => return .Yes(!yes(run(items, near, mut h, code, n.kids[0])))
+        "and" => return .Yes(yes(run(items, near, mut h, code, n.kids[0])) && yes(run(items, near, mut h, code, n.kids[1])))
+        "or" => return .Yes(yes(run(items, near, mut h, code, n.kids[0])) || yes(run(items, near, mut h, code, n.kids[1])))
+        "call" => return called(items, near, mut h, code, n)
+        _ => {}
+    }
+    let a = run(items, near, mut h, code, n.kids[0])
+    let b = run(items, near, mut h, code, n.kids[1])
+    sum_of(n.what, a, b, items, near)
+}
+
+priv fn sum_of(op: str, a: V, b: V, items: [potion.notion.Item], near: Near) -> V {
+    match op {
+        "==" => return .Yes(equal(a, b, items, near))
+        "!=" => return .Yes(!equal(a, b, items, near))
+        ">" => return .Yes(order(a, b, items, near) is .Greater)
+        "<" => return .Yes(order(a, b, items, near) is .Less)
+        ">=" => return .Yes(!(order(a, b, items, near) is .Less))
+        "<=" => return .Yes(!(order(a, b, items, near) is .Greater))
+        "+" => if a is .Str(_) || b is .Str(_) || a is .List(_) || b is .List(_) || a is .Day(_) || b is .Day(_) { return .Str("${text(a, items, near)}${text(b, items, near)}") }
+        _ => {}
+    }
+    // An empty number counts as nought, as it does in Notion.
+    let x = num(a) ?? 0.0
+    let y = num(b) ?? 0.0
+    match op {
+        "+" => some(.Some(x + y))
+        "-" => some(.Some(x - y))
+        "*" => some(.Some(x * y))
+        "/" => some(.Some(x / y))
+        "%" => { let q = x / y; if !q.is_finite() { return .Nil }; let w = if q < 0.0 { potion.arith.ceil(q) } else { potion.arith.floor(q) }; some(.Some(x - w * y)) }
+        "^" => some(potion.arith.pow(x, y))
+        _ => .Nil
+    }
+}
+
+priv fn equal(a: V, b: V, items: [potion.notion.Item], near: Near) -> bool {
+    if a == b { return true }
+    if blank(a) && blank(b) { return true }
+    if a is .Num(x) { if b is .Num(y) { return x == y } }
+    // A single choice, person or page beside its name.
+    if a is .Str(_) || b is .Str(_) { return text(a, items, near) == text(b, items, near) }
+    false
+}
+
+/// Runs part of a formula for one thing in a list, which it knows as `current`.
+priv fn each(items: [potion.notion.Item], near: Near, mut h: Here, code: potion.formula.Code, at: u64, v: V, i: u64) -> V {
+    let had = h.names.len()
+    h.names.push(("current", v.clone()))
+    h.names.push(("index", .Num(i.to_f64())))
+    let out = run(items, near, mut h, code, at)
+    h.names.truncate(had)
+    out
+}
+
+priv fn called(items: [potion.notion.Item], near: Near, mut h: Here, code: potion.formula.Code, n: potion.formula.Node) -> V {
+    let k = n.kids.len()
+    // These choose what to work out, so their parts aren't worked out first.
+    match n.text {
+        "if" => { if k < 2 { return .Nil }; return if yes(run(items, near, mut h, code, n.kids[0])) { run(items, near, mut h, code, n.kids[1]) } else if k > 2 { run(items, near, mut h, code, n.kids[2]) } else { .Nil } }
+        "ifs" => {
+            let i: u64 = 0
+            while i + 1 < k { if yes(run(items, near, mut h, code, n.kids[i])) { return run(items, near, mut h, code, n.kids[i + 1]) }; i += 2 }
+            return if i < k { run(items, near, mut h, code, n.kids[i]) } else { .Nil }
+        }
+        "let" | "lets" => {
+            let had = h.names.len()
+            let i: u64 = 0
+            while i + 1 < k { let v = run(items, near, mut h, code, n.kids[i + 1]); h.names.push((code.nodes[n.kids[i]].text.clone(), move v)); i += 2 }
+            let out = if i < k { run(items, near, mut h, code, n.kids[i]) } else { V.Nil }
+            h.names.truncate(had)
+            return out
+        }
+        "map" | "filter" | "find" | "findIndex" | "some" | "every" | "sort" | "count" => if k > 1 {
+            let xs = listed(run(items, near, mut h, code, n.kids[0]))
+            let got: Vec<V> = []
+            for i in 0..xs.len() { got.push(each(items, near, mut h, code, n.kids[1], xs[i], i)) }
+            return match n.text {
+                "map" => .List(move got)
+                "filter" => { let out: Vec<V> = []; for i in 0..xs.len() { if yes(got[i]) { out.push(xs[i].clone()) } }; .List(move out) }
+                "find" => { for i in 0..xs.len() { if yes(got[i]) { return xs[i].clone() } }; .Nil }
+                "findIndex" => { for i in 0..xs.len() { if yes(got[i]) { return .Num(i.to_f64()) } }; .Num(-1.0) }
+                "some" => .Yes(got.any({ g => yes(g) }))
+                "count" => { let c: f64 = 0.0; for g in got { if yes(g) { c += 1.0 } }; .Num(c) }
+                "every" => .Yes(!got.any({ g => !yes(g) }))
+                _ => {
+                    let at: Vec<u64> = []
+                    for i in 0..xs.len() { at.push(i) }
+                    at.sort_by({ a, b => order(got[a], got[b], items, near) })
+                    let out: Vec<V> = []
+                    for i in at { out.push(xs[i].clone()) }
+                    .List(move out)
+                }
+            }
+        }
+        _ => {}
+    }
+    let vs: Vec<V> = []
+    for i in n.kids { vs.push(run(items, near, mut h, code, i)) }
+    plain(n.text, vs, items, near)
+}
+
+priv fn arg(vs: [V], i: u64) -> V { if i < vs.len() { vs[i].clone() } else { .Nil } }
+
+/// The functions that only need their values.
+priv fn plain(name: str, vs: [V], items: [potion.notion.Item], near: Near) -> V {
+    let a = arg(vs, 0)
+    let b = arg(vs, 1)
+    match name {
+        "add" => return sum_of("+", a, b, items, near)
+        "subtract" => return sum_of("-", a, b, items, near)
+        "multiply" => return sum_of("*", a, b, items, near)
+        "divide" => return sum_of("/", a, b, items, near)
+        "mod" => return sum_of("%", a, b, items, near)
+        "pow" => return sum_of("^", a, b, items, near)
+        "equal" => return .Yes(equal(a, b, items, near))
+        "unequal" => return .Yes(!equal(a, b, items, near))
+        "and" => return .Yes(!vs.any({ v => !yes(v) }))
+        "or" => return .Yes(vs.any({ v => yes(v) }))
+        "not" => return .Yes(!yes(a))
+        "empty" => return .Yes(empty(a))
+        "min" | "max" | "sum" | "median" => return some(potion.props.figure(numbers(vs), name))
+        "mean" | "average" => return some(potion.props.figure(numbers(vs), "average"))
+        "pi" => return .Num(3.141592653589793)
+        "e" => return .Num(2.718281828459045)
+        "format" | "style" | "unstyle" | "name" | "link" => return .Str(text(a, items, near))
+        "id" => return match a { .Page(id) => .Str(id.replace("-", "")), _ => .Nil }
+        "toNumber" => return some(num(a))
+        "now" | "today" => {
+            let m = div(near.now.ns, 1_000_000_000) + near.now.offset
+            return .Day(if name == "now" { Span { a: div(m, 60), timed: true } } else { Span { a: div(m, 86400) * DAY } })
+        }
+        "lower" => return .Str(std.text.lower(text(a, items, near)))
+        "upper" => return .Str(std.text.upper(text(a, items, near)))
+        "trim" => return .Str(text(a, items, near).trim())
+        "concat" => {
+            if a is .List(_) { let out: Vec<V> = []; for v in vs { for x in listed(v) { out.push(x.clone()) } }; return .List(move out) }
+            let out: str = ""
+            for v in vs { out.push(text(v, items, near)) }
+            return .Str(move out)
+        }
+        "length" => return .Num(match a { .List(xs) => xs.len().to_f64(), _ => { let n: u64 = 0; for _ in text(a, items, near).chars() { n += 1 }; n.to_f64() } })
+        "repeat" => { let out: str = ""; let s = text(a, items, near); for _ in 0..whole(b, 0) { if out.len() > 20000 { break }; out.push(s) }; return .Str(move out) }
+        "padStart" | "padEnd" => {
+            let s = text(a, items, near)
+            let fill = text(arg(vs, 2), items, near)
+            let pad: str = ""
+            let has = letters(s).len()
+            let want = std.num.min(whole(b, 0), 2000u64)
+            let with = letters(fill)
+            if with.is_empty() { return .Str(move s) }
+            for i in 0..(if want > has { want - has } else { 0u64 }) { pad.push(with[i % with.len()]) }
+            return .Str(if name == "padStart" { "$pad$s" } else { "$s$pad" })
+        }
+        "contains" => return .Yes(text(a, items, near).contains(text(b, items, near)))
+        "includes" => return .Yes(if a is .List(xs) { xs.any({ x => equal(x, b, items, near) }) } else { text(a, items, near).contains(text(b, items, near)) })
+        "test" => return .Yes(potion.pattern.find(text(b, items, near), text(a, items, near), 0) is .Some(_))
+        "match" => {
+            let s = text(a, items, near)
+            let p = text(b, items, near)
+            let out: Vec<V> = []
+            let from: u64 = 0
+            while potion.pattern.find(p, s, from) is .Some(m) { out.push(.Str(s[m.from..m.to].clone())); from = if m.to > m.from { m.to } else { potion.pattern.after(s, m.to) }; if from > s.len() || out.len() > 500 { break } }
+            return .List(move out)
+        }
+        "replace" | "replaceAll" => return .Str(potion.pattern.replace(text(b, items, near), text(a, items, near), text(arg(vs, 2), items, near), name == "replaceAll"))
+        "substring" => { let cs = letters(text(a, items, near)); let to = std.num.min(whole(b, 0), cs.len()); let end = if vs.len() > 2 { std.num.min(whole(vs[2], 0), cs.len()) } else { cs.len() }; let out: str = ""; for i in to..std.num.max(to, end) { out.push(cs[i]) }; return .Str(move out) }
+        "split" => { let out: Vec<V> = []; let by = text(b, items, near); if by == "" { for c in letters(text(a, items, near)) { out.push(.Str(c.clone())) } } else { for x in text(a, items, near).split(by) { out.push(.Str(x.clone())) } }; return .List(move out) }
+        "join" => { let out: str = ""; let by = text(b, items, near); let xs = listed(a); for i in 0..xs.len() { if i > 0 { out.push(by) }; out.push(text(xs[i], items, near)) }; return .Str(move out) }
+        "first" => { let xs = listed(a); return if xs.is_empty() { .Nil } else { xs[0].clone() } }
+        "last" => { let xs = listed(a); return if xs.is_empty() { .Nil } else { xs[xs.len() - 1].clone() } }
+        "at" => { let xs = listed(a); let x = num(b) ?? 0.0; let i = if x < 0.0 { x + xs.len().to_f64() } else { x }; return if i >= 0.0 && i < xs.len().to_f64() { xs[i.to_u64()].clone() } else { .Nil } }
+        "slice" => { let xs = listed(a); let lo = std.num.min(whole(b, xs.len()), xs.len()); let hi = if vs.len() > 2 { std.num.min(whole(vs[2], xs.len()), xs.len()) } else { xs.len() }; return .List(xs[lo..std.num.max(lo, hi)].to_vec()) }
+        "reverse" => { let xs = listed(a); let out: Vec<V> = []; for i in 0..xs.len() { out.push(xs[xs.len() - 1 - i].clone()) }; return .List(move out) }
+        "sort" => { let xs = listed(a); xs.sort_by({ x, y => order(x, y, items, near) }); return .List(move xs) }
+        "unique" => return .List(only(listed(a)))
+        "flat" => { let out: Vec<V> = []; for x in listed(a) { for y in listed(x) { out.push(y.clone()) } }; return .List(move out) }
+        _ => {}
+    }
+    if about_days(name, vs, items, near) is .Some(v) { return v.clone() }
+    let .Some(x) = num(a) else { return .Nil }
+    match name {
+        "abs" => .Num(potion.arith.abs(x))
+        "round" => .Num(potion.arith.round(x, (num(b) ?? 0.0).to_i64()))
+        "floor" => .Num(potion.arith.floor(x))
+        "ceil" => .Num(potion.arith.ceil(x))
+        "sqrt" => some(potion.arith.sqrt(x))
+        "cbrt" => some(potion.arith.cbrt(x))
+        "exp" => some(.Some(potion.arith.exp(x)))
+        "ln" => some(potion.arith.ln(x))
+        "log10" => some(match potion.arith.ln(x) { .Some(l) => .Some(potion.arith.round(l / 2.302585092994046, 13)), .None => .None })
+        "log2" => some(match potion.arith.ln(x) { .Some(l) => .Some(potion.arith.round(l / 0.6931471805599453, 13)), .None => .None })
+        "sign" => .Num(if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 })
+        _ => .Nil
+    }
+}
+
+priv fn letters(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() { let j = potion.pattern.after(s, i); out.push(s[i..j].clone()); i = j }
+    out
+}
+
+/// A place in a list. Before nought counts from the end.
+priv fn whole(v: V, len: u64) -> u64 {
+    let x = num(v) ?? 0.0
+    if x >= 0.0 { std.num.min(x, 1.0e9).to_u64() } else { let y = x + len.to_f64(); if y > 0.0 { y.to_u64() } else { 0 } }
+}
+
+// ---- dates
+
+priv fn minutes(unit: str) -> i64 { if unit.starts_with("minute") { 1 } else if unit.starts_with("hour") { 60 } else if unit.starts_with("day") { DAY } else if unit.starts_with("week") { 7 * DAY } else { 0 } }
+priv fn months(unit: str) -> i64 { if unit.starts_with("month") { 1 } else if unit.starts_with("quarter") { 3 } else if unit.starts_with("year") { 12 } else { 0 } }
+
+priv fn later(at: i64, n: i64, unit: str) -> i64 {
+    let m = months(unit)
+    if m == 0 { return at + n * minutes(unit) }
+    let day = date_at(at)
+    let .Some(d) = std.time.add_months_checked(day, n * m) else { return at }
+    std.time.days_from_civil(d) * DAY + at - div(at, DAY) * DAY
+}
+
+priv fn between(a: i64, b: i64, unit: str) -> i64 {
+    let m = months(unit)
+    // Part of a unit doesn't count, whichever way round they are.
+    if m == 0 { let u = minutes(unit); return if u == 0 { 0 } else { (a - b) / u } }
+    let x = date_at(a)
+    let y = date_at(b)
+    let n = (x.year.to_i64() - y.year.to_i64()) * 12 + x.month.to_i64() - y.month.to_i64()
+    if n > 0 && later(b, n, "months") > a { n -= 1 } else if n < 0 && later(b, n, "months") < a { n += 1 }
+    n / m
+}
+
+priv fn weekday(at: i64) -> i64 { let d = (div(at, DAY) + 3) % 7; if d < 0 { d + 8 } else { d + 1 } }
+
+/// The week of the year, counted from the one with the first Thursday in it.
+priv fn week(at: i64) -> i64 {
+    let thursday = div(at, DAY) + 4 - weekday(at)
+    let first = std.time.Date { month: 1, day: 1, ..date_at(thursday * DAY) }
+    (thursday - std.time.days_from_civil(first)) / 7 + 1
+}
+
+priv fn about_days(name: str, vs: [V], items: [potion.notion.Item], near: Near) -> Option<V> {
+    let a = arg(vs, 0)
+    let unit = text(arg(vs, 2), items, near)
+    match name {
+        "parseDate" => return .Some(span_of(text(a, items, near).replace(" ", "T")))
+        "fromTimestamp" => return match num(a) { .Some(x) => .Some(.Day(Span { a: potion.arith.floor(x / 60000.0).to_i64() + div(near.now.offset, 60), timed: true })), .None => .Some(.Nil) }
+        "minute" | "hour" | "day" | "date" | "week" | "month" | "year" | "dateAdd" | "dateSubtract" | "dateBetween" | "dateRange" | "dateStart" | "dateEnd" | "timestamp" | "formatDate" => {}
+        _ => return .None
+    }
+    let v = if a is .List(xs) { if xs.is_empty() { V.Nil } else { xs[0].clone() } } else { a.clone() }
+    let .Day(s) = v else { return .Some(.Nil) }
+    let d = date_at(s.a)
+    let t = s.a - div(s.a, DAY) * DAY
+    let out: V = match name {
+        "minute" => .Num((t % 60).to_f64())
+        "hour" => .Num((t / 60).to_f64())
+        "day" => .Num(weekday(s.a).to_f64())
+        "date" => .Num(d.day.to_f64())
+        "week" => .Num(week(s.a).to_f64())
+        "month" => .Num(d.month.to_f64())
+        "year" => .Num(d.year.to_f64())
+        "timestamp" => .Num((s.a - div(near.now.offset, 60)).to_f64() * 60000.0)
+        "dateStart" => .Day(Span { a: s.a, timed: s.timed })
+        "dateEnd" => .Day(Span { a: if s.ends { s.b } else { s.a }, timed: s.timed })
+        "formatDate" => .Str(dated(s.a, text(arg(vs, 1), items, near)))
+        "dateAdd" | "dateSubtract" => {
+            let n = potion.arith.floor(num(arg(vs, 1)) ?? 0.0).to_i64()
+            if name == "dateSubtract" { n = -n }
+            let small = unit.starts_with("minute") || unit.starts_with("hour")
+            .Day(Span { a: later(s.a, n, unit), timed: s.timed || small, b: if s.ends { later(s.b, n, unit) } else { 0 }, ends: s.ends })
+        }
+        "dateBetween" => if arg(vs, 1) is .Day(o) { .Num(between(s.a, o.a, unit).to_f64()) } else { .Nil }
+        _ => if arg(vs, 1) is .Day(o) { .Day(Span { a: s.a, timed: s.timed || o.timed, b: o.a, ends: true }) } else { .Nil }
+    }
+    .Some(move out)
+}
+
+/// A date written to a pattern such as `MMM D, YYYY`.
+priv fn dated(at: i64, form: str) -> str {
+    let d = date_at(at)
+    let t = at - div(at, DAY) * DAY
+    let h = t / 60
+    let h12 = if h % 12 == 0 { 12i64 } else { h % 12 }
+    let day = d.day.to_i64()
+    let wd = std.time.weekday(d)
+    let out: str = ""
+    let i: u64 = 0
+    while i < form.len() {
+        let c = form.byte(i)
+        if c == '[' { let end = (try form.find_from("]", i)).ok() ?? form.len(); out.push(form[i + 1..end]); i = std.num.min(end + 1, form.len()); continue }
+        let j = i
+        while j < form.len() && form.byte(j) == c { j += 1 }
+        if c >= 0x80 { j = potion.pattern.after(form, i) }
+        let run: str = form[i..j].clone()
+        if run == "D" && j < form.len() && form.byte(j) == 'o' { j += 1; run = "Do" }
+        out.push(match run {
+            "YYYY" | "yyyy" | "Y" | "y" => "${d.year}"
+            "YY" | "yy" => two(d.year.to_i64() % 100)
+            "MMMM" | "LLLL" => std.time.month_long(d.month)
+            "MMM" | "LLL" => std.time.month_short(d.month)
+            "MM" => two(d.month.to_i64())
+            "M" => "${d.month.to_i64()}"
+            "DD" | "dd" => two(day)
+            "D" | "d" => "$day"
+            "Do" => "$day${if day % 10 == 1 && day != 11 { "st" } else if day % 10 == 2 && day != 12 { "nd" } else if day % 10 == 3 && day != 13 { "rd" } else { "th" }}"
+            "dddd" | "EEEE" => std.time.weekday_long(wd)
+            "ddd" | "EEE" => std.time.weekday_long(wd)[..3].clone()
+            "E" => "${weekday(at)}"
+            "HH" => two(h)
+            "H" => "$h"
+            "hh" => two(h12)
+            "h" => "$h12"
+            "mm" => two(t % 60)
+            "m" => "${t % 60}"
+            "ss" => "00"
+            "A" => if h < 12 { "AM" } else { "PM" }
+            "a" => if h < 12 { "am" } else { "pm" }
+            "W" | "w" => "${week(at)}"
+            "Q" => "${(d.month.to_i64() + 2) / 3}"
+            "x" => "${at * 60000}"
+            "X" => "${at * 60}"
+            _ => run.clone()
+        })
+        i = j
+    }
+    out
+}
+
+// ---- putting the results in the tables
+
+/// What a computed column turned out to be: its kind, how to draw it, and each row's cell.
+struct Answer { item: u64, col: u64, kind: potion.table.ColKind = .Text, as: str = "", options: Vec<potion.table.Choice> = [], cells: Vec<str> = [], parts: Vec<Vec<potion.table.Part>> = [], face: potion.table.Face = potion.table.Face {} }
+
+/// The parts of a value that is people, pages or files, so that they are drawn as such.
+priv fn drawn(v: V, items: [potion.notion.Item], near: Near) -> Vec<potion.table.Part> {
+    let out: Vec<potion.table.Part> = []
+    for x in listed(v) {
+        let p: Option<potion.table.Part> = match x {
+            .Who(p) => .Some(p.clone())
+            .Item(p) => .Some(p.clone())
+            .Page(id) => {
+                let icon: str = ""
+                if near.rows.lookup(id) is .Some((i, r)) { if items[i].table is .Some(t) { icon = t.rows[r].icon.clone() } }
+                .Some(potion.table.Part { shown: page_name(id, items, near), json: "[\"‣\",[[\"p\",${potion.props.q(id)}]]]", icon: move icon })
+            }
+            _ => .None
+        }
+        if p is .Some(one) { if !out.is_empty() { out.push(potion.table.Part { shown: ",", json: "[\",\"]" }) }; out.push(one.clone()) }
+    }
+    out
+}
+
+/// The type a value would have if it were a column's own.
+priv fn sort_of(v: V) -> str {
+    match v {
+        .Num(_) => "number", .Yes(_) => "checkbox", .Day(_) => "date", .Page(_) => "relation", .Who(_) => "person", .Item(_) => "file"
+        .List(xs) => { for x in xs { let s = sort_of(x); if s == "relation" || s == "person" || s == "file" { return s } }; "text" }
+        _ => "text"
+    }
+}
+
+priv fn answer(items: [potion.notion.Item], near: Near, i: u64, c: u64) -> Answer {
+    let out = Answer { item: i, col: c }
+    let .Some(t) = items[i].table else { return out }
+    out.face = t.columns[c].face.clone()
+    let raw = items[i].defs.lookup(t.columns[c].id) ?? ""
+    let how = setting(raw, "aggregation")
+    let roll = potion.props.wire(t.columns[c]) == "rollup"
+    let vs: Vec<V> = []
+    for r in 0..t.rows.len() { vs.push(value(items, near, Here { item: i, row: r }, c)) }
+    // One type for the whole column: that of the first value there is, unless others say otherwise.
+    let as: str = ""
+    for v in vs { if blank(v) || v is .Nil { continue }; let s = sort_of(v); if as == "" { as = move s } else if as != s { as = "text" } }
+    if roll && (how == "" || how.starts_with("show_")) {
+        // Shown as the column it comes from shows it.
+        let by = setting(raw, "relation_property")
+        if t.columns.find_index({ x => x.id == by }) is .Some(k) { if near.dbs.lookup(t.columns[k].face.to) is .Some(o) { if items[o].table is .Some(far) {
+            let what = setting(raw, "target_property")
+            if far.columns.find_index({ x => x.id == what }) is .Some(j) {
+                let w = if far.columns[j].face.as != "" { far.columns[j].face.as.clone() } else { potion.props.wire(far.columns[j]) }
+                if potion.props.picks(w) { as = "multi_select"; out.options = far.columns[j].options.clone() }
+                if w == "number" || w == "date" { let f = far.columns[j].face.clone(); if out.face.format == "" { out.face.format = f.format.clone() }; out.face.date = f.date.clone(); out.face.time = f.time.clone() }
+            }
+        } } }
+    }
+    if roll && how.starts_with("percent") && out.face.format == "" { out.face.format = "percent" }
+    // Several numbers or days in one cell can only be words.
+    let single = !vs.any({ v => if v is .List(xs) { xs.len() > 1 } else { false } })
+    if as == "text" && single && roll { let first: str = ""; for v in vs { if v is .List(xs) { if !xs.is_empty() { let s = sort_of(xs[0]); if first == "" { first = move s } else if first != s { first = "text" } } } }; if first == "number" || first == "date" || first == "checkbox" { as = move first } }
+    out.kind = if as == "multi_select" { .Text } else { potion.props.kind_of(as) }
+    for v in vs {
+        let one = if v is .List(xs) { if single && xs.len() == 1 { xs[0].clone() } else { v.clone() } } else { v.clone() }
+        let ps = drawn(v, items, near)
+        out.cells.push(match as {
+            "number" => if one is .Num(x) { potion.props.bare(x) } else { "" }
+            "checkbox" => if one is .Yes(true) { "1" } else { "" }
+            "date" => if one is .Day(s) { cell_of(s) } else { "" }
+            _ => worded(v, items, near, out.face)
+        })
+        out.parts.push(move ps)
+    }
+    out.as = move as
+    out
+}
+
+/// A list of numbers or days, each in the column's own format.
+priv fn worded(v: V, items: [potion.notion.Item], near: Near, face: potion.table.Face) -> str {
+    let .List(xs) = v else { return text(v, items, near).replace("\n", " ") }
+    let out: str = ""
+    for x in xs {
+        let s = match x { .Num(n) => potion.props.number_text(n, face.format, face.places), .Day(d) => potion.props.date_text(cell_of(d), face.date, face.time, near.now), _ => text(x, items, near) }
+        if s == "" { continue }
+        if out != "" { out.push(", ") }
+        out.push(s)
+    }
+    out.replace("\n", " ")
+}
+
+/// Fills in every computed column.
+pub fn settle(mut items: Vec<potion.notion.Item>, now: potion.when.Now) {
+    let todo: Vec<(u64, u64)> = []
+    for i in 0..items.len() {
+        if items[i].table is .Some(t) { for c in 0..t.columns.len() { if t.columns[c].wire == "rollup" || t.columns[c].wire == "formula" { todo.push((i, c)) } } }
+    }
+    if todo.is_empty() { return }
+    let near = Near { now }
+    for i in 0..items.len() {
+        let .Some(t) = items[i].table else { continue }
+        let _ = near.dbs.put(items[i].raw.clone(), i)
+        for r in 0..t.rows.len() { if t.rows[r].id != "" { let _ = near.rows.put(t.rows[r].id.clone(), (i, r)) } }
+    }
+    for (i, c) in todo {
+        let .Some(t) = items[i].table else { continue }
+        if t.columns[c].wire == "formula" { let _ = near.codes.put("$i ${t.columns[c].id}", potion.formula.read(items[i].defs.lookup(t.columns[c].id) ?? "")) }
+    }
+    let done: Vec<Answer> = []
+    for (i, c) in todo { done.push(answer(items, near, i, c)) }
+    for a in done { place(mut items[a.item], a) }
+}
+
+priv fn place(mut x: potion.notion.Item, a: Answer) {
+    let .Some(t) = std.mem.take(mut x.table) else { return }
+    t.columns[a.col].kind = a.kind
+    t.columns[a.col].face = a.face.clone()
+    t.columns[a.col].face.as = a.as.clone()
+    t.columns[a.col].options = a.options.clone()
+    let id = t.columns[a.col].id.clone()
+    for r in 0..std.num.min(t.rows.len(), a.cells.len()) {
+        t.rows[r].cells[a.col] = a.cells[r].clone()
+        let rich = std.mem.take(mut t.rows[r].rich)
+        rich.retain({ k => k.col != id })
+        if !a.parts[r].is_empty() { rich.push(potion.table.Rich { col: id.clone(), text: a.cells[r].clone(), parts: a.parts[r].clone() }) }
+        t.rows[r].rich = move rich
+    }
+    x.table = .Some(move t)
+    x.print = x.printed()
+}

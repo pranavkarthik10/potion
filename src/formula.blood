@@ -1,0 +1,229 @@
+/// Notion's formula language: reads a formula into nodes. `reckon.blood` works them out.
+namespace potion.formula
+
+/// What a node is: `num`, `str`, `list`, `name`, `prop` (its text is the column's id or name),
+/// `call` (its text is the function, its first child what is before the dot, if there was one), or an operator.
+pub struct Node { pub what: str, pub text: str = "", pub num: f64 = 0.0, pub kids: Vec<u64> = [] }
+
+pub struct Code { pub nodes: Vec<Node> = [], pub top: u64 = 0, pub ok: bool = false }
+
+struct Word { kind: str, text: str = "", num: f64 = 0.0 }
+
+struct Reader { words: Vec<Word> = [], at: u64 = 0, code: Code = Code {}, bad: bool = false, deep: u64 = 0 }
+
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80 }
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// `id` stands in for the words of a column picked from the list.
+priv fn words(text: str, mut out: Vec<Word>) -> bool {
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let c = text.byte(i)
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' { i += 1; continue }
+        if c == '/' && i + 1 < n && text.byte(i + 1) == '*' {
+            let end = (try text.find_from("*/", i + 2)).ok() ?? n
+            i = std.num.min(end + 2, n)
+            continue
+        }
+        if c == '"' {
+            let s: str = ""
+            i += 1
+            let from = i
+            while i < n && text.byte(i) != '"' {
+                if text.byte(i) == '\\' && i + 1 < n {
+                    s.push(text[from..i])
+                    let e = text.byte(i + 1)
+                    let wide = text.floor_char_boundary(std.num.min(i + 5, n))
+                    let step = if e < 0x80 { i + 2 } else { std.num.max(wide, i + 2) }
+                    if e == 'n' { s.push("\n") } else if e == 't' { s.push("\t") } else if e < 0x80 { s.push(text[i + 1..i + 2]) } else { s.push(text[i + 1..step]) }
+                    i = step
+                    from = i
+                    continue
+                }
+                i += 1
+            }
+            if i >= n { return false }
+            s.push(text[from..i])
+            i += 1
+            out.push(Word { kind: "str", text: move s })
+            continue
+        }
+        if digit(c) || (c == '.' && i + 1 < n && digit(text.byte(i + 1))) {
+            let from = i
+            while i < n && (digit(text.byte(i)) || text.byte(i) == '.') { i += 1 }
+            let .Ok(x) = (try std.num.parse_f64(text[from..i])) else { return false }
+            out.push(Word { kind: "num", num: x })
+            continue
+        }
+        if letter(c) {
+            let from = i
+            while i < n && (letter(text.byte(i)) || digit(text.byte(i))) { i += 1 }
+            out.push(Word { kind: "name", text: text[from..i].clone() })
+            continue
+        }
+        let two: str = if i + 1 < n && text.byte(i + 1) < 0x80 { text[i..i + 2].clone() } else { "" }
+        if two == "==" || two == "!=" || two == ">=" || two == "<=" || two == "&&" || two == "||" { out.push(Word { kind: move two }); i += 2; continue }
+        out.push(Word { kind: text[i..i + 1].clone() })
+        i += 1
+    }
+    true
+}
+
+priv fn code_words(raw: str, mut out: Vec<Word>) -> bool fails { std.json.Bad } {
+    let c = std.json.Cursor.new(raw)
+    let .Some(f) = c.opt_field("formula2")? else { return false }
+    let .Some(code) = f.opt_field("code")? else { return false }
+    let segs = code
+    // Words can be cut across pieces where part of a formula was styled, so plain ones are joined first.
+    let text: str = ""
+    while segs.next_elem()? is .Some(seg) {
+        let json = std.text.from_utf8_lossy(seg.raw()?)
+        let prop = potion.props.mark_in(json, "fpp")
+        let value = potion.props.mark_in(json, "fv")
+        let first = seg
+        let said = if first.next_elem()? is .Some(t) { t.as_str()? } else { "" }
+        if prop != "" {
+            if !words(text, mut out) { return false }
+            text = ""
+            out.push(Word { kind: "prop", text: std.json.Cursor.new(prop).str_or("property", "")? })
+        } else if value != "" {
+            text.push(" ${std.json.Cursor.new(value).str_or("name", "current")?} ")
+        } else { text.push(said) }
+    }
+    words(text, mut out)
+}
+
+/// Reads the formula in a column's definition.
+pub fn read(raw: str) -> Code {
+    let r = Reader {}
+    let ws: Vec<Word> = []
+    let got: Option<bool> = try code_words(raw, mut ws)
+    if got != .Some(true) || ws.is_empty() { return Code {} }
+    r.words = move ws
+    let top = r.choose()
+    r.code.top = top
+    r.code.ok = !r.bad && r.at == r.words.len()
+    r.code.clone()
+}
+
+/// Reads a formula typed as text.
+pub fn parse(text: str) -> Code { read("{\"formula2\":{\"code\":[[${std.json.encode(text.clone())}]]}}") }
+
+priv fn Reader.peek(r: Reader) -> str { if r.at < r.words.len() { r.words[r.at].kind.clone() } else { "" } }
+priv fn Reader.named(r: Reader, name: str) -> bool { r.at < r.words.len() && r.words[r.at].kind == "name" && r.words[r.at].text == name }
+priv fn Reader.take(mut r: Reader, kind: str) -> bool { if r.peek() == kind { r.at += 1; true } else { false } }
+priv fn Reader.need(mut r: Reader, kind: str) { if !r.take(kind) { r.bad = true } }
+priv fn Reader.node(mut r: Reader, n: Node) -> u64 { r.code.nodes.push(n.clone()); r.code.nodes.len() - 1 }
+
+priv fn Reader.choose(mut r: Reader) -> u64 {
+    r.deep += 1
+    if r.deep > 200 { r.bad = true }
+    if r.bad { r.deep -= 1; return 0 }
+    let a = r.level(0)
+    if r.take("?") {
+        let b = r.choose()
+        r.need(":")
+        let c = r.choose()
+        a = r.node(Node { what: "call", text: "if", kids: [a, b, c] })
+    }
+    r.deep -= 1
+    a
+}
+
+priv fn Reader.op_at(mut r: Reader, level: u64) -> str {
+    let k = r.peek()
+    let hit: str = match level {
+        0 => if k == "||" || r.named("or") { "or" } else { "" }
+        1 => if k == "&&" || r.named("and") { "and" } else { "" }
+        2 => if k == "==" || k == "!=" { move k } else { "" }
+        3 => if k == ">" || k == "<" || k == ">=" || k == "<=" { move k } else { "" }
+        4 => if k == "+" || k == "-" { move k } else { "" }
+        _ => if k == "*" || k == "/" || k == "%" { move k } else { "" }
+    }
+    if hit != "" { r.at += 1 }
+    hit
+}
+
+priv fn Reader.level(mut r: Reader, n: u64) -> u64 {
+    if n > 5 { return r.unary() }
+    let a = r.level(n + 1)
+    while !r.bad {
+        let op = r.op_at(n)
+        if op == "" { return a }
+        let b = r.level(n + 1)
+        a = r.node(Node { what: move op, kids: [a, b] })
+    }
+    a
+}
+
+priv fn Reader.unary(mut r: Reader) -> u64 {
+    if r.bad { return 0 }
+    r.deep += 1
+    if r.deep > 200 { r.bad = true; return 0 }
+    let out: u64 = 0
+    if r.take("-") { let a = r.unary(); out = r.node(Node { what: "neg", kids: [a] }) }
+    else if r.take("+") { out = r.unary() }
+    else if r.peek() == "!" { r.at += 1; let a = r.unary(); out = r.node(Node { what: "not", kids: [a] }) }
+    else if r.named("not") && !(r.at + 1 < r.words.len() && r.words[r.at + 1].kind == "(") { r.at += 1; let a = r.unary(); out = r.node(Node { what: "not", kids: [a] }) }
+    else {
+        out = r.dotted()
+        if r.take("^") { let b = r.unary(); out = r.node(Node { what: "^", kids: [out, b] }) }
+    }
+    r.deep -= 1
+    out
+}
+
+priv fn Reader.args(mut r: Reader, mut kids: Vec<u64>, close: str) {
+    if r.take(close) { return }
+    while !r.bad {
+        kids.push(r.choose())
+        if r.take(",") { if r.take(close) { return }; continue }
+        r.need(close)
+        return
+    }
+}
+
+priv fn Reader.dotted(mut r: Reader) -> u64 {
+    let a = r.single()
+    while !r.bad && r.take(".") {
+        if r.at >= r.words.len() || r.words[r.at].kind != "name" {
+            // A column of the page before the dot.
+            if r.peek() == "prop" { let id = r.words[r.at].text.clone(); r.at += 1; a = r.node(Node { what: "prop", text: move id, kids: [a] }); continue }
+            r.bad = true
+            return a
+        }
+        let name = r.words[r.at].text.clone()
+        r.at += 1
+        let kids: Vec<u64> = [a]
+        if r.take("(") { r.args(mut kids, ")") }
+        a = r.called(name, kids)
+    }
+    a
+}
+
+/// `prop("Name")` is a column, and everything else a function.
+priv fn Reader.called(mut r: Reader, name: str, kids: [u64]) -> u64 {
+    if name == "prop" && !kids.is_empty() {
+        let last = r.code.nodes[kids[kids.len() - 1]].clone()
+        if last.what == "str" { return r.node(Node { what: "prop", text: last.text.clone(), kids: kids[..kids.len() - 1].to_vec() }) }
+    }
+    r.node(Node { what: "call", text: name.clone(), kids: kids.to_vec() })
+}
+
+priv fn Reader.single(mut r: Reader) -> u64 {
+    if r.at >= r.words.len() { r.bad = true; return 0 }
+    let w = r.words[r.at].clone()
+    r.at += 1
+    if w.kind == "num" { return r.node(Node { what: "num", num: w.num }) }
+    if w.kind == "str" { return r.node(Node { what: "str", text: w.text.clone() }) }
+    if w.kind == "prop" { return r.node(Node { what: "prop", text: w.text.clone() }) }
+    if w.kind == "(" { let a = r.choose(); r.need(")"); return a }
+    if w.kind == "[" { let kids: Vec<u64> = []; r.args(mut kids, "]"); return r.node(Node { what: "list", kids: move kids }) }
+    if w.kind == "name" {
+        if r.take("(") { let kids: Vec<u64> = []; r.args(mut kids, ")"); return r.called(w.text, kids) }
+        return r.node(Node { what: "name", text: w.text.clone() })
+    }
+    r.bad = true
+    0
+}

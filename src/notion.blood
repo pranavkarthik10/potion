@@ -414,6 +414,7 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
         item.print = item.printed()
         h.items.push(move item)
     }
+    potion.reckon.settle(mut h.items, over.now)
     h
 }
 

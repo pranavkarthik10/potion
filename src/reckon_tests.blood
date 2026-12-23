@@ -1,0 +1,77 @@
+namespace potion.reckon_tests
+
+priv const NOW: potion.when.Now = potion.when.Now { ns: 1798000000000000000, offset: 0 }
+
+priv fn page(s: str, id: str) -> str { "[\"‣\",[[\"p\",\"$id\",\"$s\"]]]" }
+
+/// Projects with costs, and a table of tasks that point at them.
+priv fn items(formula: str) -> Vec<potion.notion.Item> {
+    let far = potion.table.Table { title: "Projects", columns: [
+        potion.table.Column { name: "Name", kind: .Text, id: "title", wire: "title" }
+        potion.table.Column { name: "Cost", kind: .Number, id: "cost", wire: "number", face: potion.table.Face { format: "dollar" } }
+        potion.table.Column { name: "Ok", kind: .Check, id: "ok", wire: "checkbox" }
+        potion.table.Column { name: "Due", kind: .Date, id: "due", wire: "date" }
+        potion.table.Column { name: "Twice", kind: .Text, id: "tw", wire: "formula" }
+    ], rows: [
+        potion.table.Row { id: "p1", cells: ["Alpha", "10", "1", "2026-12-01", ""] }
+        potion.table.Row { id: "p2", cells: ["Beta", "2.5", "", "2026-12-11", ""] }
+    ] }
+    let near = potion.table.Table { title: "Tasks", columns: [
+        potion.table.Column { name: "Name", kind: .Text, id: "title", wire: "title" }
+        potion.table.Column { name: "Num", kind: .Number, id: "n", wire: "number" }
+        potion.table.Column { name: "Tags", kind: .Text, id: "tags", wire: "multi_select" }
+        potion.table.Column { name: "When", kind: .Date, id: "when", wire: "date" }
+        potion.table.Column { name: "Done", kind: .Check, id: "done", wire: "checkbox" }
+        potion.table.Column { name: "Project", kind: .Text, id: "rel", wire: "relation", face: potion.table.Face { to: "far" } }
+        potion.table.Column { name: "F", kind: .Text, id: "f", wire: "formula" }
+        potion.table.Column { name: "Sum", kind: .Text, id: "r1", wire: "rollup" }
+        potion.table.Column { name: "Names", kind: .Text, id: "r2", wire: "rollup" }
+        potion.table.Column { name: "Oks", kind: .Text, id: "r3", wire: "rollup" }
+        potion.table.Column { name: "First", kind: .Text, id: "r4", wire: "rollup" }
+        potion.table.Column { name: "Costs", kind: .Text, id: "r5", wire: "rollup" }
+        potion.table.Column { name: "Twices", kind: .Text, id: "r6", wire: "rollup" }
+    ], rows: [potion.table.Row { id: "t1", cells: ["Paint it", "7", "red, blue", "2026-12-22T09:30/2026-12-24T18:00", "1", "", "", "", "", "", "", "", ""] }, potion.table.Row { id: "t2", cells: ["", "", "", "", "", "", "", "", "", "", "", "", ""] }] }
+    let ps: Vec<potion.table.Part> = [potion.table.Part { shown: "Alpha", json: page("s", "p1") }, potion.table.Part { shown: ",", json: "[\",\"]" }, potion.table.Part { shown: "Beta", json: page("s", "p2") }]
+    potion.props.put(mut near, 0, 5, ps)
+    let a = potion.notion.Item { id: "far", raw: "far", table: .Some(move far) }
+    let b = potion.notion.Item { id: "near", raw: "near", table: .Some(move near) }
+    let _ = a.defs.put("tw", "{\"formula2\":{\"code\":[[\"‣\",[[\"fpp\",{\"property\":\"cost\"}]]],[\" * 2\"]]}}")
+    let _ = b.defs.put("f", "{\"formula2\":{\"code\":[[${std.json.encode(formula.clone())}]]}}")
+    for (id, what, how) in [("r1", "cost", "sum"), ("r2", "title", "show_original"), ("r3", "ok", "percent_checked"), ("r4", "due", "earliest_date"), ("r5", "cost", ""), ("r6", "tw", "sum")] {
+        let _ = b.defs.put(id.clone(), "{\"relation_property\":\"rel\",\"target_property\":\"$what\",\"aggregation\":\"$how\"}")
+    }
+    [move a, move b]
+}
+
+priv fn cell(c: u64, formula: str) -> str {
+    let xs = items(formula)
+    potion.reckon.settle(mut xs, NOW)
+    if xs[1].table is .Some(t) { t.rows[0].cells[c].clone() } else { "?" }
+}
+
+test "rollups follow the relation" {
+    assert cell(7, "1") == "12.5"
+    assert cell(8, "1") == "Alpha, Beta"
+    assert cell(9, "1") == "0.5"
+    assert cell(10, "1") == "2026-12-01"
+    assert cell(11, "1") == "$10.00, $2.50"
+    assert cell(12, "1") == "25"
+}
+
+test "formulas work out as Notion's do" {
+    let cases: Vec<(str, str)> = [
+        ("prop(\"Num\") * 2 + 1", "15"), ("1 + 2 * 3 ^ 2", "19"), ("-2 ^ 2", "-4"), ("(1 + 2) * 3", "9"), ("7 % 4", "3"), ("10 / 4", "2.5"), ("1 / 0", "")
+        ("\"a\" + 1 + true", "a1true"), ("prop(\"Name\").upper()", "PAINT IT"), ("if(prop(\"Done\"), \"yes\", \"no\")", "yes"), ("prop(\"Num\") > 5 and not prop(\"Done\")", "")
+        ("prop(\"Num\") > 5 ? \"big\" : \"small\"", "big"), ("ifs(prop(\"Num\") < 5, \"a\", prop(\"Num\") < 9, \"b\", \"c\")", "b"), ("!empty(prop(\"Num\"))", "1")
+        ("prop(\"Tags\").length()", "2"), ("prop(\"Tags\").map(upper(current)).join(\"-\")", "RED-BLUE"), ("prop(\"Tags\").includes(\"red\")", "1"), ("[3, 1, 2].sort().at(0)", "1"), ("[1,2,3,4].filter(current % 2 == 0).sum()", "6")
+        ("let(x, 3, x * x)", "9"), ("lets(a, 2, b, a + 1, a * b)", "6"), ("round(2.345, 2)", "2.35"), ("sqrt(2)", "1.414213562373"), ("cbrt(27)", "3"), ("ln(e())", "1"), ("log10(1000)", "3"), ("exp(0)", "1"), ("floor(-1.5)", "-2"), ("2 ^ 0.5 == sqrt(2)", "1")
+        ("prop(\"Project\").map(current.prop(\"Cost\")).sum()", "12.5"), ("prop(\"Project\").first().prop(\"Name\")", "Alpha"), ("prop(\"Project\").length()", "2")
+        ("formatDate(prop(\"When\"), \"YYYY-MM-DD HH:mm\")", "2026-12-22 09:30"), ("formatDate(prop(\"When\"), \"dddd, MMMM Do\")", "Tuesday, December 22nd"), ("dateBetween(dateEnd(prop(\"When\")), dateStart(prop(\"When\")), \"days\")", "2")
+        ("dateAdd(prop(\"When\"), 1, \"months\").month()", "1"), ("dateBetween(parseDate(\"2026-03-01\"), parseDate(\"2026-01-31\"), \"months\")", "1"), ("prop(\"When\").day()", "2"), ("week(parseDate(\"2026-01-01\"))", "1"), ("parseDate(\"2026-01-05\").week()", "2"), ("dateStart(prop(\"When\"))", "2026-12-22T09:30")
+        ("replaceAll(\"a1b22\", \"[0-9]+\", \"#\")", "a#b#"), ("test(\"hello\", \"^h.*o$\")", "1"), ("\"John Smith\".replace(\"(\\\\w+) (\\\\w+)\", \"$2 $1\")", "Smith John"), ("substring(\"héllo\", 1, 3)", "él"), ("padStart(\"7\", 3, \"0\")", "007"), ("\"a,b\".split(\",\").last()", "b")
+        ("prop(\"No such\")", ""), ("/* note */ 4", "4"), ("prop(\"Num\") +", ""), ("prop(\"F\")", "")
+    ]
+    let bad: str = ""
+    for (f, want) in cases { let got = cell(6, f); if got != want { bad.push("$f = $got, not $want\n") } }
+    assert bad == ""
+}

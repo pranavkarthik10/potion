@@ -42,6 +42,8 @@ pub struct Face {
     pub one: bool = false
     /// The choice a status has until somebody picks another.
     pub start: str = ""
+    /// For a column that is worked out: the type its cells turned out to be, which is how they are drawn.
+    pub as: str = ""
 }
 
 @derive(Eq, std.Json)

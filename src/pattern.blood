@@ -1,0 +1,220 @@
+/// The part of regular expressions people use in formulas: `.`, sets, `\d \w \s \b`, `* + ? {n,m}`,
+/// groups, `|`, `^` and `$`.
+namespace potion.pattern
+
+pub struct Hit { pub from: u64, pub to: u64, pub groups: Vec<(u64, u64)> = [] }
+
+/// The place just past the character at `i`.
+pub fn after(s: str, i: u64) -> u64 {
+    let j = i + 1
+    while j < s.len() && !s.is_char_boundary(j) { j += 1 }
+    j
+}
+
+/// The first match at or after `from`.
+pub fn find(p: str, s: str, from: u64) -> Option<Hit> {
+    let i = from
+    while i <= s.len() {
+        let g: Vec<(u64, u64)> = []
+        let left: u64 = 20000
+        if either(p, 0, p.len(), s, i, mut g, mut left) is .Some(to) { return .Some(Hit { from: i, to, groups: move g }) }
+        if i >= s.len() { return .None }
+        i = after(s, i)
+    }
+    .None
+}
+
+pub fn replace(p: str, s: str, with: str, all: bool) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while at <= s.len() {
+        let .Some(m) = find(p, s, at) else { break }
+        out.push(s[at..m.from])
+        let i: u64 = 0
+        while i < with.len() {
+            if with.byte(i) == '$' && i + 1 < with.len() {
+                let d = with.byte(i + 1)
+                if d == '&' { out.push(s[m.from..m.to]); i += 2; continue }
+                if d >= '1' && d <= '9' { let k = (d - '1').to_u64(); if k < m.groups.len() { out.push(s[m.groups[k].0..m.groups[k].1]) }; i += 2; continue }
+            }
+            let j = after(with, i)
+            out.push(with[i..j])
+            i = j
+        }
+        if m.to > m.from { at = m.to }
+        else if m.to < s.len() { let j = after(s, m.to); out.push(s[m.to..j]); at = j }
+        else { return out }
+        if !all { break }
+    }
+    if at <= s.len() { out.push(s[at..]) }
+    out
+}
+
+/// Where the piece of pattern that starts at `i` ends, before any repeat.
+priv fn piece(p: str, i: u64, end: u64) -> u64 {
+    let c = p.byte(i)
+    if c == '\\' { return std.num.min(if i + 1 < end { after(p, i + 1) } else { i + 1 }, end) }
+    if c == '[' {
+        let j = i + 1
+        if j < end && p.byte(j) == '^' { j += 1 }
+        if j < end && p.byte(j) == ']' { j += 1 }
+        while j < end && p.byte(j) != ']' { if p.byte(j) == '\\' { j += 1 }; j += 1 }
+        return std.num.min(j + 1, end)
+    }
+    if c == '(' {
+        let deep: u64 = 0
+        let j = i
+        while j < end {
+            let d = p.byte(j)
+            if d == '\\' { j += 2; continue }
+            if d == '[' { j = piece(p, j, end); continue }
+            if d == '(' { deep += 1 }
+            if d == ')' { deep -= 1; if deep == 0 { return j + 1 } }
+            j += 1
+        }
+        return end
+    }
+    std.num.min(after(p, i), end)
+}
+
+/// Tries each side of `|`. `rest` is only ever the end of the whole pattern or of a group.
+priv fn either(p: str, a: u64, b: u64, s: str, at: u64, mut g: Vec<(u64, u64)>, mut left: u64) -> Option<u64> {
+    let from = a
+    let i = a
+    while true {
+        if i >= b || p.byte(i) == '|' {
+            let had = g.len()
+            if row(p, from, i, s, at, mut g, mut left) is .Some(to) { return .Some(to) }
+            g.truncate(had)
+            if i >= b { return .None }
+            i += 1
+            from = i
+            continue
+        }
+        i = piece(p, i, b)
+    }
+    .None
+}
+
+/// Matches pieces one after the other, giving back what a repeat took when the rest needs it.
+priv fn row(p: str, a: u64, b: u64, s: str, at: u64, mut g: Vec<(u64, u64)>, mut left: u64) -> Option<u64> {
+    if left == 0 { return .None }
+    left -= 1
+    if a >= b { return .Some(at) }
+    let c = p.byte(a)
+    if c == '^' { return if at == 0 { row(p, a + 1, b, s, at, mut g, mut left) } else { .None } }
+    if c == '$' { return if at == s.len() { row(p, a + 1, b, s, at, mut g, mut left) } else { .None } }
+    let end = piece(p, a, b)
+    let lo: u64 = 1
+    let hi: u64 = 1
+    let next = end
+    if end < b {
+        let r = p.byte(end)
+        if r == '*' { lo = 0; hi = 5000; next = end + 1 } else if r == '+' { hi = 5000; next = end + 1 } else if r == '?' { lo = 0; next = end + 1 }
+        else if r == '{' {
+            let shut = (try p.find_from("}", end)).ok() ?? b
+            if shut < b {
+                let inner: str = p[end + 1..shut].clone()
+                let cut = (try inner.find(",")).ok()
+                let first: str = inner[..cut ?? inner.len()].clone()
+                let least: Option<u64> = try std.num.parse_u64(first)
+                if least is .Some(n) {
+                    lo = n
+                    hi = n
+                    if cut is .Some(k) { let last: str = inner[k + 1..].clone(); hi = if last == "" { 5000 } else { top_of(last, n) } }
+                    next = shut + 1
+                }
+            }
+        }
+    }
+    let lazy = next > end && next < b && p.byte(next) == '?'
+    if lazy { next += 1 }
+    // Every place it could stop, nearest first.
+    let stops: Vec<u64> = []
+    let pos = at
+    let n: u64 = 0
+    let marks: Vec<Vec<(u64, u64)>> = []
+    if lo == 0 { stops.push(at); marks.push(g.clone()) }
+    while n < hi {
+        let had = g.len()
+        let .Some(to) = single(p, a, end, s, pos, mut g, mut left) else { g.truncate(had); break }
+        n += 1
+        if n > 1 && g.len() > had && had > 0 { let last = g[g.len() - 1]; g.truncate(had); g[had - 1] = last }
+        if n >= lo { stops.push(to); marks.push(g.clone()) }
+        if to == pos { break }
+        pos = to
+    }
+    for k in 0..stops.len() {
+        let j = if lazy { k } else { stops.len() - 1 - k }
+        g = marks[j].clone()
+        if row(p, next, b, s, stops[j], mut g, mut left) is .Some(to) { return .Some(to) }
+    }
+    .None
+}
+
+priv fn top_of(s: str, or: u64) -> u64 { let n: Option<u64> = try std.num.parse_u64(s); n ?? or }
+
+priv fn space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+priv fn wordy(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' }
+
+/// Whether `\x` stands for a set that has `c` in it.
+priv fn class(x: u8, c: u8) -> Option<bool> {
+    if x == 'd' { .Some(c >= '0' && c <= '9') } else if x == 'D' { .Some(!(c >= '0' && c <= '9')) } else if x == 'w' { .Some(wordy(c)) } else if x == 'W' { .Some(!wordy(c)) } else if x == 's' { .Some(space(c)) } else if x == 'S' { .Some(!space(c)) } else { .None }
+}
+
+priv fn meant(x: u8) -> u8 { if x == 'n' { 10u8 } else if x == 't' { 9u8 } else { x } }
+
+priv fn single(p: str, a: u64, b: u64, s: str, at: u64, mut g: Vec<(u64, u64)>, mut left: u64) -> Option<u64> {
+    let c = p.byte(a)
+    if c == '(' {
+        let from = a + 1
+        let keeps = !(from + 1 < b && p.byte(from) == '?' && p.byte(from + 1) == ':')
+        if !keeps { from += 2 }
+        let slot = g.len()
+        if keeps { g.push((at, at)) }
+        let .Some(to) = either(p, from, if b > from { b - 1 } else { from }, s, at, mut g, mut left) else { return .None }
+        if keeps && slot < g.len() { g[slot] = (at, to) }
+        return .Some(to)
+    }
+    if c == '\\' && a + 1 < b && p.byte(a + 1) == 'b' {
+        let before = at > 0 && wordy(s.byte(at - 1))
+        let here = at < s.len() && wordy(s.byte(at))
+        return if before != here { .Some(at) } else { .None }
+    }
+    if at >= s.len() { return .None }
+    let to = after(s, at)
+    let x = s.byte(at)
+    let hit = if c == '.' { x != '\n' }
+        else if c == '\\' && a + 1 < b { class(p.byte(a + 1), x) ?? (x == meant(p.byte(a + 1))) }
+        else if c == '[' { within(p, a + 1, b - 1, s[at..to]) }
+        else { p[a..b] == s[at..to] }
+    if hit { .Some(to) } else { .None }
+}
+
+/// Whether a set such as `[a-z\d]` has a character in it.
+priv fn within(p: str, a: u64, b: u64, ch: str) -> bool {
+    let i = a
+    let flip = i < b && p.byte(i) == '^'
+    if flip { i += 1 }
+    let hit = false
+    while i < b {
+        if p.byte(i) == '\\' && i + 1 < b {
+            hit = hit || (class(p.byte(i + 1), ch.byte(0)) ?? (ch.len() == 1 && ch.byte(0) == meant(p.byte(i + 1))))
+            i += 2
+            continue
+        }
+        let j = after(p, i)
+        if j + 1 < b && p.byte(j) == '-' {
+            let k = after(p, j + 1)
+            let lo: str = p[i..j].clone()
+            let hi: str = p[j + 1..k].clone()
+            // UTF-8 keeps the order of characters.
+            if !(std.text.cmp(ch, lo) is .Less) && !(std.text.cmp(ch, hi) is .Greater) { hit = true }
+            i = k
+            continue
+        }
+        if p[i..j] == ch { hit = true }
+        i = j
+    }
+    hit != flip
+}

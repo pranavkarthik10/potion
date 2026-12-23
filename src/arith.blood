@@ -1,0 +1,77 @@
+/// The few sums formulas need that the language doesn't come with.
+namespace potion.arith
+
+pub fn floor(x: f64) -> f64 {
+    let size = if x < 0.0 { -x } else { x }
+    // Past this every f64 is whole.
+    if !(size < 4.0e15) { return x }
+    let w = size.to_u64().to_f64()
+    if x >= 0.0 { w } else if w == size { -w } else { -w - 1.0 }
+}
+pub fn ceil(x: f64) -> f64 { -floor(-x) }
+pub fn abs(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
+/// Halves go up, as they do in Notion.
+pub fn round(x: f64, places: i64) -> f64 {
+    let scale: f64 = 1.0
+    let n = if places < 0 { -places } else { places }
+    for _ in 0..std.num.min(n, 15i64) { scale *= 10.0 }
+    if places < 0 { return floor(x / scale + 0.5) * scale }
+    floor(x * scale + 0.5) / scale
+}
+
+priv const LN2: f64 = 0.6931471805599453
+
+pub fn ln(x: f64) -> Option<f64> {
+    if !(x > 0.0) || !x.is_finite() { return .None }
+    let m = x
+    let k: f64 = 0.0
+    while m > 1.5 { m /= 2.0; k += 1.0 }
+    while m < 0.75 { m *= 2.0; k -= 1.0 }
+    let t = (m - 1.0) / (m + 1.0)
+    let sum: f64 = 0.0
+    let p = t
+    let n: f64 = 1.0
+    for _ in 0..24 { sum += p / n; p *= t * t; n += 2.0 }
+    .Some(2.0 * sum + k * LN2)
+}
+
+pub fn exp(x: f64) -> f64 {
+    if x < -745.0 { return 0.0 }
+    let k = floor(x / LN2 + 0.5)
+    let r = x - k * LN2
+    let sum: f64 = 1.0
+    let p: f64 = 1.0
+    for i in 1..20u64 { p *= r / i.to_f64(); sum += p }
+    let n = if k < 0.0 { (-k).to_u64() } else { std.num.min(k.to_u64(), 1100u64) }
+    for _ in 0..n { if k < 0.0 { sum /= 2.0 } else { sum *= 2.0 } }
+    sum
+}
+
+pub fn pow(x: f64, y: f64) -> Option<f64> {
+    if y == floor(y) && abs(y) < 1024.0 {
+        let out: f64 = 1.0
+        for _ in 0..abs(y).to_u64() { out *= x }
+        return fine(if y < 0.0 { 1.0 / out } else { out })
+    }
+    if x == 0.0 { return .Some(0.0) }
+    let .Some(l) = ln(x) else { return .None }
+    fine(exp(y * l))
+}
+
+pub fn sqrt(x: f64) -> Option<f64> {
+    if x == 0.0 { return .Some(0.0) }
+    let .Some(g) = pow_part(x, 0.5) else { return .None }
+    for _ in 0..3 { g = (g + x / g) / 2.0 }
+    .Some(g)
+}
+
+pub fn cbrt(x: f64) -> Option<f64> {
+    if x == 0.0 { return .Some(0.0) }
+    let .Some(g) = pow_part(abs(x), 1.0 / 3.0) else { return .None }
+    for _ in 0..3 { g = (2.0 * g + abs(x) / (g * g)) / 3.0 }
+    .Some(if x < 0.0 { -g } else { g })
+}
+
+priv fn pow_part(x: f64, y: f64) -> Option<f64> { let .Some(l) = ln(x) else { return .None }; .Some(exp(y * l)) }
+/// Not a number, and what is past all numbers, are shown as nothing.
+pub fn fine(x: f64) -> Option<f64> { if x.is_finite() { .Some(x) } else { .None } }
