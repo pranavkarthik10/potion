@@ -299,7 +299,7 @@ priv fn toolbar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
                 word_button(mut v, p, "back", "Restore", potion.cmd.RESTORE)
                 if !m.notion { gap(mut v, "g2", 8.0); word_button(mut v, p, "erase", "Delete Forever…", potion.cmd.ERASE) }
             } else {
-                label(mut v, "when", if s.dirty || !s.net.out.is_empty() { "Saving…" } else { "Edited ${potion.when.brief(s.now, m.updated)}" }, .Hug, p.ink.soft, 13.0, ui.FACE_REGULAR)
+                label(mut v, "when", if s.dirty || s.hub.dirty || !s.net.out.is_empty() { "Saving…" } else { "Edited ${potion.when.brief(s.now, m.updated)}" }, .Hug, p.ink.soft, 13.0, ui.FACE_REGULAR)
                 gap(mut v, "g3", 8.0)
                 tool(mut v, p, "star", if m.pinned { "star.fill" } else { "star" }, if m.pinned { "Remove from Favorites" } else { "Add to Favorites" }, false, potion.cmd.PIN)
                 tool(mut v, p, "more", "ellipsis", "More", false, potion.cmd.MENU_MORE)
@@ -346,38 +346,6 @@ priv fn word_button(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, name: str,
     }
 }
 
-/// A database's name, and the buttons under it.
-priv fn database_head(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
-    let .Some(i) = s.index() else { return }
-    let x = s.title_x()
-    let board = s.desk.t.look is .Board
-    v.col("head", ui.Box { w: .Fill, h: .Fixed(potion.app.DB_HEAD) }) { mut v =>
-        v.stack("name", ui.Box { w: .Fill, h: .Fixed(66.0) }) { mut v =>
-            let font = ui.Font.sized(28.0, ui.FACE_BOLD)
-            let icon = s.icon_of(i)
-            if icon != "" { glyph(s, p, mut v, icon, true, potion.grid.GUT, 20.0, 32.0) }
-            if s.edit is .Some(e) && e.at is .Title { field(s, p, mut v, e.f, x, 14.0, s.body_w() - x - 30.0, 44.0, font, "New database", false) }
-            else { write(mut v, s.title_of(i), x, 14.0, s.body_w() - x - 30.0, 44.0, if s.desk.t.title == "" { p.ink.faint } else { p.ink.text }, 28.0, ui.FACE_BOLD) }
-            v.spacer("sp", .Fill, .Fill)
-        }
-        v.on_input { move ev => .Send(.Head { ev: move ev }) }
-        v.row("tabs", ui.Box { w: .Fill, h: .Fixed(38.0), align: .Center, pad: ui.Insets { left: potion.grid.GUT - 8.0, top: 0.0, right: 20.0, bottom: 4.0 } }) { mut v =>
-            half(mut v, p, "grid", "Table", "tablecells", !board, potion.cmd.GRID)
-            gap(mut v, "a", 4.0)
-            half(mut v, p, "board", "Board", "rectangle.split.3x1", board, potion.cmd.BOARD)
-            v.spacer("sp", .Fill, .Fixed(1.0))
-            if !s.frozen() {
-                let blue = v.style(ui.Style { radius: 6.0, bg: .Some(p.ink.accent), hover_bg: .Some(p.ink.accent.with_alpha(0.88)) })
-                v.row("add", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: blue, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-                    v.on_click(.Cmd { id: potion.cmd.ADD_ROW })
-                    v.describe(0, if board { "New Card" } else { "New Row" })
-                    label(mut v, "t", "New", .Hug, p.ink.on_accent, 14.0, ui.FACE_MEDIUM)
-                }
-            }
-        }
-    }
-}
-
 /// Text styles, floating by the selection.
 priv fn tools(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     let k = s.ed.blocks[s.ed.sel.caret.b].kind
@@ -403,17 +371,6 @@ priv fn tools(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     }
 }
 
-priv fn half(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, name: str, symbol: str, on: bool, id: i32) {
-    let st = v.style(ui.Style { radius: 14.0, bg: .Some(if on { p.ink.picked } else { ui.Color.clear() }), hover_bg: .Some(if on { p.ink.picked } else { p.ink.hover }) })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: st, pad: ui.Insets { left: 8.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
-        v.on_click(.Cmd { id })
-        v.describe(0, name)
-        v.system_symbol("i", symbol, 20.0, 12.5, 1, ui.IconTint.Color { color: if on { p.ink.text } else { p.ink.soft } })
-        gap(mut v, "g", 4.0)
-        label(mut v, "t", name, .Hug, if on { p.ink.text } else { p.ink.soft }, 14.0, ui.FACE_MEDIUM)
-    }
-}
-
 priv fn banner(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     let st = v.style(ui.Style { bg: .Some(p.ink.warn) })
     v.row("banner", ui.Box { h: .Fixed(36.0), align: .Center, style: st, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
@@ -436,8 +393,7 @@ priv fn body(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     v.stack("body", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
         if s.open == "" { empty(s, p, mut v); v.spacer("sp", .Fill, .Fill) }
         else if !s.is_table() { page(s, p, mut v); v.spacer("sp", .Fill, .Fill) }
-        else if s.desk.t.look is .Board { board(s, p, mut v); v.spacer("sp", .Fill, .Fill); ghost(s, p, mut v) }
-        else { grid(s, p, mut v) }
+        else { opened(s, p, mut v) }
     }
     v.on_input { move ev => .Send(.Body { ev: move ev }) }
 }
@@ -467,7 +423,8 @@ priv fn page(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
         if s.lay.blocks[b].hidden || top > view || top + s.lay.blocks[b].h < 0.0 { continue }
         block(s, p, mut v, b, cx, top)
     }
-    let live = s.typing && s.focused && !s.frozen()
+    let live = s.typing && s.focused && !s.frozen() && s.hub.inner == ""
+    if s.hub.faces.get_view(s.hub.inner) is .Some(f) && s.hub.inner != "" { lifted(s, p, mut v, f) }
     if live && s.blink && s.ed.sel.empty() && !s.ed.blocks[s.ed.sel.caret.b].kind.is_atom() { caret(s, p, mut v, cx, off) }
     scroll_bar(s, p, mut v)
 }
@@ -573,7 +530,8 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
         }
         .Media => { media(s, p, mut v, b, x, top, cw, caught || (s.typing && s.ed.sel.empty() && s.ed.sel.caret.b == b)); return }
         .Page => {
-            let on = caught || (s.typing && s.ed.sel.empty() && s.ed.sel.caret.b == b)
+            let on = caught || (s.typing && s.ed.sel.empty() && s.ed.sel.caret.b == b && s.hub.inner == "")
+            if s.framed(b) { framed(s, p, mut v, b, top, on); return }
             if s.inset(b) is .Some(n) { inset(s, p, mut v, b, n, x - l.inset, top, right - edge, on); return }
             if on { fill(mut v, edge - 4.0, top + 1.0, right - edge + 8.0, pl.h - 2.0, p.ink.select, 4.0) }
             else if s.on_page(s.x, s.y) is .Some(h) && h == b { fill(mut v, edge - 4.0, top + 1.0, right - edge + 8.0, pl.h - 2.0, p.ink.hover, 4.0) }
@@ -784,121 +742,6 @@ priv fn field(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f: po
 
 priv fn editing(s: potion.app.State, at: potion.app.Spot) -> bool { if s.edit is .Some(e) { e.at == at } else { false } }
 
-priv fn grid(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
-    let t = s.desk.t
-    let gut = potion.grid.GUT
-    let head = potion.grid.HEAD
-    let line = potion.grid.LINE
-    let bw = s.body_w()
-    let bh = s.body_h()
-    let (lo, hi, a, z) = potion.grid.range(s)
-    let any = !t.rows.is_empty()
-    let first = (s.scroll / line).to_u64()
-    let last = std.num.min(first + (bh / line).to_u64() + 2, t.rows.len())
-    let clip = v.style(ui.Style { clip_children: true })
-    v.col("grid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.row("heads", ui.Box { w: .Fill, h: .Fixed(head) }) { mut v =>
-            v.stack("corner", ui.Box { w: .Fixed(gut), h: .Fill }) { mut v =>
-                v.spacer("sp", .Fill, .Fill)
-            }
-            v.stack("names", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
-                fill(mut v, 0.0, 0.0, bw, 1.0, p.ink.rule, 0.0)
-                fill(mut v, 0.0, head - 1.0, bw, 1.0, p.ink.rule, 0.0)
-                let x = -s.sx
-                for c in 0..t.columns.len() {
-                    let w = t.columns[c].width.to_f32()
-                    let on = any && c >= a && c <= z
-                    if on { fill(mut v, x, 1.0, w, head - 2.0, p.ink.picked.with_alpha(0.55), 0.0) }
-                    if editing(s, .Head(c)) {
-                        outline(mut v, x, 0.0, w, head, p.ink.paper, p.ink.accent, 2.0, 2.0)
-                        if s.edit is .Some(e) { field(s, p, mut v, e.f, x + 10.0, 0.0, w - 18.0, head, ui.Font.sized(13.5, ui.FACE_REGULAR), "Name", false) }
-                    } else if t.columns[c].kind is .Number {
-                        write_right(mut v, t.columns[c].name, x + 10.0, 0.0, w - 20.0, head, if on { p.ink.text } else { p.ink.soft }, 13.5, ui.FACE_REGULAR)
-                    } else {
-                        write(mut v, t.columns[c].name, x + 10.0, 0.0, w - 18.0, head, if on { p.ink.text } else { p.ink.soft }, 13.5, ui.FACE_REGULAR)
-                    }
-                    x += w
-                    fill(mut v, x - 1.0, 0.0, 1.0, head, p.ink.rule, 0.0)
-                }
-                if !s.frozen() { write_mid(mut v, "+", x, 0.0, potion.grid.ADD, head - 2.0, p.ink.soft, 18.0, ui.FACE_REGULAR) }
-                v.spacer("sp", .Fill, .Fill)
-            }
-        }
-        v.row("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            v.stack("numbers", ui.Box { w: .Fixed(gut), h: .Fill, style: clip }) { mut v =>
-                for r in first..last {
-                    let y = r.to_f32() * line - s.scroll
-                    let on = r >= lo && r <= hi
-                    if on || (s.x > -1.0 && potion.grid.under(s) == .Some(r)) { write_mid(mut v, "${r + 1}", 0.0, y, gut, line, if on { p.ink.text } else { p.ink.soft }, 12.0, ui.FACE_REGULAR) }
-                }
-                v.spacer("sp", .Fill, .Fill)
-            }
-            v.stack("cells", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
-                cells(s, p, mut v, first, last)
-                v.spacer("sp", .Fill, .Fill)
-            }
-        }
-    }
-    totals(s, p, mut v)
-}
-
-priv fn cells(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, first: u64, last: u64) {
-    let t = s.desk.t
-    let line = potion.grid.LINE
-    let head = potion.grid.HEAD
-    let (lo, hi, a, z) = potion.grid.range(s)
-    let many = lo != hi || a != z
-    let foot = t.rows.len().to_f32() * line - s.scroll
-    let total: f32 = 0.0
-    for c in t.columns { total += c.width.to_f32() }
-    let over = potion.grid.hit(s, s.x, s.y)
-    let under = potion.grid.under(s)
-    let x = -s.sx
-    for c in 0..t.columns.len() {
-        let w = t.columns[c].width.to_f32()
-        if x + w > 0.0 && x < s.body_w() {
-            for r in first..last {
-                let y = r.to_f32() * line - s.scroll
-                if many && r >= lo && r <= hi && c >= a && c <= z { fill(mut v, x, y, w, line, p.ink.picked.with_alpha(0.35), 0.0) }
-                if editing(s, .Cell { r, c }) { continue }
-                let open = c == 0 && under is .Some(u) && u == r
-                cell(p, mut v, t, r, c, x, y, w - (if open || (c == 0 && t.rows[r].page != "") { 26.0 } else { 0.0 }), line)
-                if c == 0 && (open || t.rows[r].page != "") {
-                    if over is .Open(o) && o == r { fill(mut v, x + w - 29.0, y + 4.0, 25.0, line - 8.0, p.ink.hover, 5.0) }
-                    page_mark(mut v, x + w - 25.0, y + 8.0, if t.rows[r].page != "" { p.ink.soft } else { p.ink.faint })
-                }
-            }
-        }
-        x += w
-        fill(mut v, x - 1.0, 0.0, 1.0, std.num.max(foot, 0.0), p.ink.rule, 0.0)
-    }
-    for r in first..last { fill(mut v, 0.0, (r + 1).to_f32() * line - s.scroll - 1.0, total - s.sx, 1.0, p.ink.rule, 0.0) }
-    if !s.frozen() {
-        if over is .AddRow { fill(mut v, 0.0, foot, std.num.max(total - s.sx, 0.0), line, p.ink.hover, 0.0) }
-        write(mut v, "+  New page", 10.0 - s.sx, foot, 200.0, line, p.ink.soft, 13.0, ui.FACE_REGULAR)
-    }
-    // The selection's outline, over the grid lines.
-    if !t.rows.is_empty() && a < t.columns.len() {
-        let gut = potion.grid.GUT
-        let left = potion.grid.col_x(s, a) - gut
-        let right = potion.grid.col_x(s, z) - gut + t.columns[z].width.to_f32()
-        let y = potion.grid.row_y(s, lo) - head
-        let h = (hi - lo + 1).to_f32() * line
-        let strong = if s.typing { p.ink.accent } else { p.ink.faint }
-        if s.edit is .Some(e) && e.at is .Cell { r, c } {
-            let ex = potion.grid.col_x(s, c) - gut
-            let ey = potion.grid.row_y(s, r) - head
-            let ew = t.columns[c].width.to_f32()
-            outline(mut v, ex - 1.0, ey - 1.0, ew + 1.0, line + 1.0, p.ink.paper, p.ink.accent, 2.0, 2.0)
-            field(s, p, mut v, e.f, ex + 10.0, ey, ew - 18.0, line, ui.Font.sized(14.0, ui.FACE_REGULAR), if t.columns[c].kind is .Date { "Date" } else { "" }, t.columns[c].kind is .Number)
-        } else { outline(mut v, left - 1.0, y - 1.0, right - left + 1.0, h + 1.0, ui.Color.clear(), strong, 2.0, 2.0) }
-    }
-    let .Some((top, th)) = s.thumb() else { return }
-    let near = s.x > s.body_w() - 16.0 || s.drag is .Thumb { .. }
-    let w: f32 = if near { 8.0 } else { 6.0 }
-    fill(mut v, s.body_w() - potion.grid.GUT - w - 3.0, std.num.max(top - head, 0.0), w, th, p.ink.faint.with_alpha(if near { 0.75 } else { 0.40 }), w / 2.0)
-}
-
 priv fn pill(p: Pen, mut v: ui.View<potion.app.Msg>, name: str, color: u64, x: f32, y: f32, room: f32) {
     let (bg, fg) = potion.theme.tag(p.dark, color)
     let w = std.num.min(v.measure_text(name, ui.Font.sized(13.5, ui.FACE_REGULAR)) + 16.0, room)
@@ -941,8 +784,9 @@ priv fn totals(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     let n: u64 = 0
     let sum: f64 = 0.0
     for c in a..z + 1 {
-        if !(t.columns[c].kind is .Number) { continue }
-        for r in lo..hi + 1 { if potion.table.number(t.rows[r].cells[c]) is .Some(x) { n += 1; sum += x } }
+        let .Some(k) = potion.grid.col_of(s, c) else { continue }
+        if !(t.columns[k].kind is .Number) { continue }
+        for r in lo..hi + 1 { if potion.grid.row_of(s, r) is .Some(i) { if potion.table.number(t.rows[i].cells[k]) is .Some(x) { n += 1; sum += x } } }
     }
     if n < 2 { return }
     v.col("float", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 14.0 } }) { mut v =>
@@ -960,66 +804,3 @@ priv fn totals(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     }
 }
 
-priv fn board(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
-    let t = s.desk.t
-    let lane = potion.grid.LANE
-    let col = t.board_column()
-    let over = potion.grid.hit(s, s.x, s.y)
-    fill(mut v, 0.0, 0.0, s.body_w(), 1.0, p.ink.rule, 0.0)
-    for i in 0..s.lanes.len() {
-        let l = s.lanes[i]
-        let x = l.x - s.sx
-        let y = -s.scroll
-        let hot = s.over_lane is .Some(o) && o == i
-        fill(mut v, x - 7.0, y + 10.0, lane + 14.0, l.foot + 32.0, if hot { p.ink.picked.with_alpha(0.5) } else { p.ink.hover.scale_alpha(0.7) }, 12.0)
-        let name = if l.name == "" { if col is .Some(c) { "No ${t.columns[c].name}" } else { "All" } } else { l.name.clone() }
-        let tw = std.num.min(v.measure_text(name, ui.Font.sized(13.5, ui.FACE_REGULAR)) + 16.0, lane - 50.0)
-        pill(p, mut v, name, l.color, x + 2.0, y + 20.0, lane - 50.0)
-        write(mut v, "${l.count}", x + tw + 11.0, y + 20.0, 40.0, 21.0, p.ink.soft, 12.5, ui.FACE_REGULAR)
-        if !s.frozen() {
-            if over is .LaneAdd(o) && o == i { fill(mut v, x, y + l.foot, lane, 30.0, p.ink.hover, 7.0) }
-            write(mut v, "+  New page", x + 10.0, y + l.foot, lane - 20.0, 30.0, p.ink.soft, 13.0, ui.FACE_REGULAR)
-        }
-    }
-    let lifted: Option<u64> = if s.drag is .Card { row, moved: true, .. } { .Some(row) } else { .None }
-    for k in s.cards {
-        let x = k.at.x - s.sx
-        let y = k.at.y - s.scroll
-        if y > s.body_h() || y + k.at.h < 0.0 || (lifted is .Some(r) && r == k.row) { continue }
-        let on = over is .Card(r) && r == k.row
-        outline(mut v, x, y, lane, k.at.h, p.ink.card, if on { p.ink.faint } else { p.ink.rule }, 1.0, 9.0)
-        card(s, p, mut v, k.row, x, y, lane)
-    }
-    scroll_bar(s, p, mut v)
-}
-
-priv fn card(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, r: u64, x: f32, y: f32, w: f32) {
-    let t = s.desk.t
-    let name = if t.rows[r].cells[0] == "" { "Untitled" } else { t.rows[r].cells[0].clone() }
-    write(mut v, name, x + 12.0, y + 9.0, w - 24.0, 20.0, p.ink.text, 14.0, ui.FACE_MEDIUM)
-    let fy = y + 31.0
-    for c in potion.grid.card_fields(t, r, t.board_column()) {
-        let cell = t.rows[r].cells[c].clone()
-        if t.columns[c].kind is .Select {
-            let k = t.option_index(c, cell)
-            pill(p, mut v, cell, if k is .Some(i) { t.columns[c].options[i].color } else { 0 }, x + 11.0, fy - 1.0, w - 24.0)
-        } else if t.columns[c].kind is .Check || t.columns[c].kind is .Number {
-            write(mut v, "${t.columns[c].name}: ${potion.grid.shown(t, r, c)}", x + 12.0, fy, w - 24.0, 19.0, p.ink.soft, 12.5, ui.FACE_REGULAR)
-        } else { write(mut v, potion.grid.shown(t, r, c), x + 12.0, fy, w - 24.0, 19.0, p.ink.soft, 12.5, ui.FACE_REGULAR) }
-        fy += 20.0
-    }
-}
-
-/// The card being dragged, above everything.
-priv fn ghost(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
-    let .Card { row, dx, dy, moved: true } = s.drag else { return }
-    let h: f32 = 60.0
-    for k in s.cards { if k.row == row { h = k.at.h } }
-    v.col("ghost", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max(s.x - dx, 0.0), top: std.num.max(s.y - dy, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
-        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.ink.card), radius: 9.0, border_w: 1.0, border: .Some(p.ink.accent), shadow_blur: 20.0, shadow_dy: 8.0, shadow_alpha: 0.25 })
-        v.stack("card", ui.Box { w: .Fixed(potion.grid.LANE), h: .Fixed(h), style: st }) { mut v =>
-            card(s, p, mut v, row, 0.0, 0.0, potion.grid.LANE)
-            v.spacer("sp", .Fill, .Fill)
-        }
-    }
-}

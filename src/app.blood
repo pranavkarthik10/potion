@@ -5,8 +5,6 @@ pub const BAR: f32 = 52.0
 pub const SIDE: f32 = 248.0
 pub const COVER: f32 = 190.0
 pub const ICON: f32 = 68.0
-/// Height of a database's name and buttons, above its rows.
-pub const DB_HEAD: f32 = 112.0
 /// Shape of the cover band that is cut from a picture: height over width.
 pub const COVER_CROP: f32 = 0.24
 pub const DOC_END: f32 = 160.0
@@ -50,7 +48,9 @@ pub enum Drag {
     Thumb { grab: f32 }
     Cells
     Column { c: u64, from: f32, width: u64 }
+    /// A card on show, or rows on show held by their edge.
     Card { row: u64, dx: f32, dy: f32, moved: bool }
+    Rows { from: u64, y: f32, moved: bool }
 }
 
 /// The menu that `/` opens. `top` is the first of its rows on show.
@@ -67,9 +67,6 @@ pub fn Slash.from_row(m: Slash) -> u64 {
 pub enum Spot { Title, Head(u64), Cell { r: u64, c: u64 } }
 
 pub struct Edit { pub at: Spot, pub f: potion.field.Field }
-
-pub struct Card { pub row: u64, pub at: ui.Rect }
-pub struct Lane { pub name: str, pub color: u64, pub count: u64, pub x: f32, pub foot: f32 }
 
 pub struct State {
     /// The window, for measuring text.
@@ -136,9 +133,9 @@ pub struct State {
     pub cell: (u64, u64) = first()
     pub mark: (u64, u64) = first()
     pub sx: f32 = 0.0
-    pub cards: Vec<Card> = []
-    pub lanes: Vec<Lane> = []
+    /// The lane or day a dragged card is over, or the row that dragged rows would go before.
     pub over_lane: Option<u64> = .None
+    pub hub: Hub = Hub {}
 }
 
 priv fn first() -> (u64, u64) { (0, 0) }
@@ -151,7 +148,7 @@ pub fn State.side_w(s: State) -> f32 { if s.side { SIDE } else { 0.0 } }
 pub fn State.body_w(s: State) -> f32 { std.num.max(s.w - s.side_w(), 100.0) }
 pub fn State.body_h(s: State) -> f32 { std.num.max(s.h - s.top_h(), 50.0) }
 /// Height of everything above the page.
-pub fn State.top_h(s: State) -> f32 { BAR + s.banner_h() + (if s.open != "" && s.is_table() { DB_HEAD } else { 0.0 }) }
+pub fn State.top_h(s: State) -> f32 { BAR + s.banner_h() + (if s.open != "" && s.is_table() { s.db_head() } else { 0.0 }) }
 pub fn State.banner_h(s: State) -> f32 { if s.notice != "" || s.frozen() { 36.0 } else { 0.0 } }
 pub fn State.index(s: State) -> Option<u64> { if s.open == "" { .None } else { s.lib.index(s.open) } }
 pub fn State.is_table(s: State) -> bool { if s.index() is .Some(i) { s.lib.notes[i].table } else { false } }
@@ -212,10 +209,7 @@ pub fn State.column(s: State) -> (f32, f32) {
 pub fn State.content_h(s: State) -> f32 {
     if s.open == "" { return 0.0 }
     if !s.is_table() { return s.doc_top() + s.lay.height + DOC_END }
-    if s.desk.t.look is .Grid { return potion.grid.height(s) }
-    let h: f32 = 0.0
-    for l in s.lanes { h = std.num.max(h, l.foot) }
-    h + 80.0
+    potion.grid.height(s)
 }
 
 /// The scroll bar's thumb, as top and height, when there is something to scroll.
@@ -363,14 +357,21 @@ pub fn clamp(x: f32, hi: f32) -> f32 { std.num.max(std.num.min(x, hi), 0.0) }
 pub fn State.arrange(mut s: State) needs { potion.layout.Metrics } {
     if s.open == "" { return }
     if s.is_table() {
-        if s.desk.t.look is .Board { potion.grid.deal(mut s) }
+        let _ = s.reface()
         s.sx = clamp(s.sx, potion.grid.width(s) - s.body_w())
     } else {
         let (_x, w) = s.column()
+        let _ = s.reface()
         let insets = Map.new<str, potion.shape.Inset>()
         for b in 0..s.ed.blocks.len() { if s.inset(b) is .Some(n) { let _ = insets.put(s.ed.blocks[b].src.clone(), n) } }
         let x = s.lib.live.get_view(s.open)
         potion.layout.update_in(mut s.lay, s.ed, w, potion.shape.slots(s.ed, x, s.opened, insets, w))
+        // Databases in columns are laid out again now that their width is known.
+        if s.reface() {
+            for b in 0..s.ed.blocks.len() { if s.framed(b) { if s.inset(b) is .Some(n) { let _ = insets.put(s.ed.blocks[b].src.clone(), n) } } }
+            potion.layout.update_in(mut s.lay, s.ed, w, potion.shape.slots(s.ed, s.lib.live.get_view(s.open), s.opened, insets, w))
+        }
+        x = s.lib.live.get_view(s.open)
         // The caret is never left inside a closed toggle.
         if s.lay.blocks[s.ed.sel.caret.b].hidden {
             if x is .Some(item) { for f in potion.shape.folds_around(item, s.ed.blocks[s.ed.sel.caret.b].src) { let _ = s.opened.put(f.clone(), true) } }
@@ -393,6 +394,7 @@ priv fn State.reveal(mut s: State) needs { potion.layout.Metrics } {
 
 /// Notices edits: updates the list and starts the clock for saving.
 priv fn State.settle(mut s: State) {
+    s.settle_inner()
     let .Some(i) = s.index() else { return }
     let edits = if s.lib.notes[i].table { s.desk.edits } else { s.ed.edits }
     if edits == s.seen_edits { return }
@@ -406,6 +408,7 @@ priv fn State.settle(mut s: State) {
 
 /// Writes the open note if it has changed. On failure it stays unsaved, says so, and is tried again.
 pub fn State.save(mut s: State) -> bool needs { std.sys.Fs } {
+    s.save_inner()
     if !s.dirty { return true }
     let .Some(i) = s.index() else { s.dirty = false; return true }
     if s.lib.notes[i].notion { potion.sync.save(mut s, i); s.dirty = false; return true }
@@ -438,6 +441,7 @@ priv fn State.complain(mut s: State, what: str) { s.notice = what.clone() }
 /// Leaves the open note: saves it, or forgets it if nothing was ever written.
 pub fn State.leave(mut s: State) needs { std.sys.Fs } {
     s.finish_edit_quietly()
+    s.leave_inner()
     let _ = s.save()
     if s.index() is .Some(i) {
         let m = s.lib.notes[i]
@@ -464,6 +468,8 @@ pub fn State.show(mut s: State, id: str) needs { potion.layout.Metrics, std.sys.
     s.scroll = 0.0
     s.sx = 0.0
     s.goal = .None
+    s.hub.faces = Map.new()
+    s.hub.stay = []
     if s.lib.index(id) is .Some(i) {
         if s.lib.notes[i].table {
             match s.lib.read_table(i) {
@@ -538,7 +544,9 @@ pub fn State.make(mut s: State, table: bool, mut c: ui.Cmds<Msg>) needs { potion
 /// Gives a new database its first rows. One in Notion has its columns already.
 priv fn State.start_table(mut s: State) {
     let t = potion.table.Table.starter()
-    if s.is_notion() { t.columns = s.desk.t.columns.clone() }
+    if s.is_notion() { t.columns = s.desk.t.columns.clone(); t.views = s.desk.t.views.clone()
+        for r in mut t.rows { r.id = s.net.maker.uuid(); r.fresh = true; r.made = s.now.ns / 1_000_000 }
+    }
     s.desk = potion.table.Desk { t: move t }
 }
 
@@ -689,6 +697,7 @@ priv fn State.follow_notion(mut s: State) needs { potion.mac.Mac, std.sys.Fs } {
 priv fn State.catch_up(mut s: State) needs { potion.layout.Metrics, std.sys.Fs } {
     if !potion.sync.calm(s) { return }
     let changed = potion.sync.fresh_items(mut s)
+    if s.hub.note != "" && changed.contains(s.hub.note) { s.renew_inner() }
     if changed.contains(s.open) {
         // Keep the reader's place while the words change around it.
         let id = s.open.clone()
@@ -728,7 +737,7 @@ pub fn picture_url(url: str, block: str, space: str) -> str {
     out
 }
 
-priv fn State.ask_pic(mut s: State, url: str, block: str, space: str, max: f32, crop: f32, at: f32) needs { potion.mac.Mac } {
+pub fn State.ask_pic(mut s: State, url: str, block: str, space: str, max: f32, crop: f32, at: f32) needs { potion.mac.Mac } {
     if url == "" || !(url.contains("/") || url.contains(":")) || s.asked.contains(url) { return }
     let _ = s.asked.put(url.clone(), true)
     potion.mac.Mac.pic(picture_url(url, block, space), url, max, crop, at)
@@ -761,6 +770,7 @@ priv fn State.want_pics(mut s: State) needs { potion.mac.Mac } {
         if m.kind == "bookmark" { media.push((m.icon.clone(), id.clone(), 64.0)); media.push((m.cover.clone(), id.clone(), 480.0)) }
     }
     s.ask_pic(cover, raw, space, 2200.0, COVER_CROP, at)
+    s.want_art()
     for (icon, id) in boxes { s.ask_pic(icon, id, space, 96.0, 0.0, 0.0) }
     for (url, id, max) in media { s.ask_pic(url, id, space, max, 0.0, 0.0) }
 }
@@ -845,7 +855,7 @@ priv fn State.note_command(mut s: State, id: i32, on: str) needs { potion.layout
 }
 
 pub fn State.undo(mut s: State, back: bool) needs { potion.mac.Mac } {
-    let did = if s.is_table() { if back { s.desk.undo_once() } else { s.desk.redo_once() } } else { if back { s.ed.undo_once() } else { s.ed.redo_once() } }
+    let did = if s.in_desk() { if back { s.desk.undo_once() } else { s.desk.redo_once() } } else { if back { s.ed.undo_once() } else { s.ed.redo_once() } }
     if !did { potion.mac.Mac.beep() }
     potion.grid.keep_inside(mut s)
 }
@@ -908,7 +918,7 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         }
         _ => {
             if s.open == "" || (s.frozen() && id != potion.cmd.COPY && id != potion.cmd.ALL) { potion.mac.Mac.beep(); return }
-            if s.is_table() { potion.grid.run(mut s, id, mut c) } else { s.run_text(id, mut c) }
+            if s.in_desk() { potion.grid.run(mut s, id, mut c) } else { s.run_text(id, mut c) }
         }
     }
 }
@@ -967,7 +977,7 @@ pub fn State.tools_at(s: State) -> (f32, f32) {
     (std.num.max(std.num.min(cx + p.x - 6.0, cx + w - TOOLS_W), 8.0), y)
 }
 pub const TOOLS_W: f32 = 366.0
-pub fn State.shows_tools(s: State) -> bool { s.open != "" && !s.is_table() && !s.frozen() && !s.ed.sel.empty() && !(s.drag is .Text { .. }) && s.slash is .None && s.edit is .None }
+pub fn State.shows_tools(s: State) -> bool { s.open != "" && !s.in_desk() && !s.frozen() && !s.ed.sel.empty() && !(s.drag is .Text { .. }) && s.slash is .None && s.edit is .None }
 
 // ---- the slash menu
 
@@ -1147,6 +1157,7 @@ pub fn State.inset(s: State, b: u64) -> Option<potion.shape.Inset> {
     if n.wire != "collection_view" && n.wire != "table" { return .None }
     let .Some(d) = s.lib.live.get_view(s.ed.blocks[b].target) else { return .None }
     if d.dead { return .None }
+    if s.framed(b) { return .Some(potion.shape.Inset { frame: s.frame_h(s.ed.blocks[b].src) }) }
     if d.table is .Some(t) { .Some(potion.shape.Inset.new(t.rows.len(), d.simple, !d.simple || d.head != "")) } else { .None }
 }
 
@@ -1219,6 +1230,7 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
         }
     }
     if s.is_table() { potion.grid.down(mut s, ev, right, clicks, mut c); return }
+    if s.frame_down(ev, right, clicks, mut c) { return }
     s.end_composing()
     if right {
         if s.on_page(ev.x, ev.y) is .None {
@@ -1300,7 +1312,8 @@ priv fn State.body_move(mut s: State, ev: ui.InputEvent) needs { potion.layout.M
         }
         _ => {}
     }
-    if s.is_table() { potion.grid.moved(mut s, ev); return }
+    if s.is_table() || (s.hub.inner != "" && !(s.drag is .None)) { potion.grid.moved(mut s, ev); return }
+    if s.over_frame(ev.x, ev.y) is .Some(b) { s.cursor = s.frame_cursor(b, ev.x, ev.y); return }
     let hand = !(s.on_tick(ev.x, ev.y) is .None) || !(s.on_fold(ev.x, ev.y) is .None) || !(s.on_page(ev.x, ev.y) is .None) || s.on_link(ev.x, ev.y) != ""
     s.cursor = if hand { .Pointer } else if s.open == "" || ev.x > s.body_w() - 14.0 { .Default } else { .Text }
 }
@@ -1310,6 +1323,7 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
         .Wheel { dx, dy, .. } => {
             s.scroll = clamp(s.scroll + dy, s.content_h() - s.body_h())
             if s.is_table() { s.sx = clamp(s.sx + dx, potion.grid.width(s) - s.body_w()) }
+            else if dx != 0.0 { if s.over_frame(ev.x, ev.y) is .Some(b) { let at = s.ed.blocks[b].src.clone(); potion.grid.slide(mut s, at, dx) } }
             return
         }
         .Move => { s.body_move(ev); return }
@@ -1318,7 +1332,7 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
         .Blur => {
             s.typing = false
             s.slash = .None
-            if s.is_table() { potion.grid.commit(mut s) }
+            if s.in_desk() { potion.grid.commit(mut s) }
             return
         }
         .Cancel => { s.drag = .None; s.over_lane = .None; return }
@@ -1331,7 +1345,7 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
     match ev.kind {
         .Down { button, clicks } => { s.body_down(ev, !(button is .Left), clicks, mut c); s.arrange(); return }
         .Up { .. } => {
-            if s.is_table() { potion.grid.up(mut s, mut c) }
+            if s.in_desk() { potion.grid.up(mut s, mut c); s.arrange() }
             else if s.drag is .Text { .. } && s.ed.sel.empty() && !ev.mods.shift {
                 let url = s.on_link(ev.x, ev.y)
                 if url.starts_with(potion.md.PAGE_LINK) {
@@ -1347,7 +1361,7 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
         }
         _ => {}
     }
-    if s.is_table() { potion.grid.keyed(mut s, ev, mut c); s.arrange(); return }
+    if s.in_desk() { potion.grid.keyed(mut s, ev, mut c); s.arrange(); return }
     match ev.kind {
         .Text { text } => {
             if s.frozen() { potion.mac.Mac.beep(); return }
@@ -1483,11 +1497,12 @@ priv fn State.toolbar(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) need
 }
 
 /// The pointer on a database's name.
-priv fn State.head(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, std.sys.Fs } {
+priv fn State.head(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     match ev.kind {
-        .Move => s.cursor = if s.on_title(ev.x, ev.y) && !s.frozen() { .Text } else { .Default }
-        .Leave => s.cursor = .Default
+        .Move => { s.hub.hx = ev.x; s.hub.hy = ev.y; s.cursor = if !(s.on_bar(ev.x, ev.y) is .None) { .Pointer } else if s.on_title(ev.x, ev.y) && !s.frozen() { .Text } else { .Default } }
+        .Leave => { s.hub.hx = -1000.0; s.cursor = .Default }
         .Down { button, .. } => {
+            if s.on_bar(ev.x, ev.y) is .Some(k) { s.press_bar(k, !(button is .Left), mut c); return }
             if !(button is .Left) || !s.on_title(ev.x, ev.y) || s.frozen() { return }
             potion.grid.commit(mut s)
             s.edit = .Some(Edit { at: .Title, f: potion.field.Field.new(s.desk.t.title) })
@@ -1559,7 +1574,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
         .Tick => {
             s.blink = !s.blink
             s.follow_notion()
-            if s.dirty && s.now.ns - s.changed_at > SAVE_AFTER { let _ = s.save() }
+            if (s.dirty || s.hub.dirty) && s.now.ns - s.changed_at > SAVE_AFTER { let _ = s.save() }
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }
         .Wake => {

@@ -42,6 +42,8 @@ pub struct Net {
     /// What each saved page should read back as.
     hoped: Map<str, u64> = Map.new()
     pub want: str = ""
+    /// Databases drawn in the open page, whose rows are asked for after it.
+    line: Vec<str> = []
     loading: bool = false
     load_at: i64 = 0
     /// When each page was last read from the servers.
@@ -62,6 +64,7 @@ pub fn on(s: potion.app.State) -> bool { s.signed_in && s.net.user != "" }
 
 /// Picks up where the last run stopped.
 pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
+    s.wake_tabs()
     let text: Option<str> = try std.sys.Fs.read_text(file(s))
     let .Some(t) = text else { return }
     let .Ok(k) = (try std.json.decode<Kept>(t)) else { return }
@@ -105,7 +108,7 @@ pub fn save(mut s: potion.app.State, i: u64) needs { std.sys.Fs } {
     for o in p.ops { ops.push(o.clone()) }
     let next = p.item.clone()
     next.fresh = false
-    if id == s.open {
+    if id == s.open || id == s.hub.note {
         if next.table is .Some(t) { s.desk.t = t.clone() }
         else { for k in 0..s.ed.blocks.len() { s.ed.blocks[k].src = next.blocks[k].src.clone() } }
     }
@@ -136,6 +139,7 @@ pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
     }
     let last = s.net.loaded.lookup(s.open) ?? 0
     if s.net.want == "" && s.focused && s.is_notion() && now - last > LOOK_AGAIN * SECOND { s.net.want = s.open.clone() }
+    if s.net.want == "" { if s.net.line.try_pop() is .Some(id) { s.net.want = id } }
     if s.net.want != "" && !s.net.loading && now >= s.net.load_at { load(mut s) }
 }
 
@@ -158,6 +162,17 @@ priv fn load(mut s: potion.app.State) needs { potion.mac.Mac } {
             let space = q(x.space)
             post("queryCollection", "{\"source\":{\"type\":\"collection\",\"id\":${q(x.raw)},\"spaceId\":$space},\"collectionView\":{\"id\":${q(x.view_id)},\"spaceId\":$space},\"loader\":{\"type\":\"reducer\",\"reducers\":{\"collection_group_results\":{\"type\":\"results\",\"limit\":1000}},\"searchQuery\":\"\",\"userTimeZone\":\"UTC\"}}", "rows $id")
         }
+}
+
+/// Rows come without the database's views, so those are asked for by name.
+priv fn ask_views(s: potion.app.State, id: str) needs { potion.mac.Mac } {
+    let .Some(x) = s.lib.live.get_view(id) else { return }
+    let .Some(t) = x.table else { return }
+    let each: Vec<(str, str)> = [("collection", x.raw.clone())]
+    for v in t.views { each.push(("collection_view", v.id.clone())); if !each.any({ e => e.1 == v.home }) { each.push(("block", v.home.clone())) } }
+    let all: str = ""
+    for i in 0..each.len() { if i > 0 { all.push(",") }; all.push("{\"pointer\":{\"table\":${q(each[i].0)},\"id\":${q(each[i].1)},\"spaceId\":${q(x.space)}},\"version\":-1}") }
+    let _ = post("syncRecordValues", "{\"requests\":[$all]}", "find")
 }
 
 /// Asks who we are and what is in the sidebar.
@@ -330,6 +345,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.mac.Mac, std.sy
         let _ = s.net.loaded.put(id.clone(), s.now.ns)
         if !good { return }
         if !s.net.over.absorb(body).is_empty() { s.net.stale = true }
+        ask_views(s, id)
         let gone = missing_rows(s, id, body)
         if !gone.is_empty() && s.net.touched.is_empty() && s.net.out.is_empty() { s.net.touched = move gone; s.net.checks = 9 }
     } else if tag.starts_with("page ") {
@@ -344,6 +360,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.mac.Mac, std.sy
         if (more ?? "") != "" && n < 60 { s.net.loading = chunk(if x.table is .None { x.raw } else { x.block.id }, x.space, more ?? "", n + 1, id); return }
         let _ = s.net.loaded.put(id.clone(), s.now.ns)
         s.net.stale = true
+        if id == s.open { for d in s.framed_notes() { if !s.net.line.contains(d) && s.now.ns - (s.net.loaded.lookup(d) ?? 0) > 2 * LOOK_AGAIN * SECOND { s.net.line.push(d.clone()) } } }
         // Now that its view is known, a database can be asked for its rows.
         if !(x.table is .None) && !x.simple && x.view_id == "" { s.net.want = move id; s.net.load_at = s.now.ns + SECOND / 5 }
     }
@@ -357,7 +374,7 @@ priv fn settled(s: potion.app.State) -> bool {
 
 /// Whether the notes can be brought up to date without getting in the way of an edit.
 pub fn calm(s: potion.app.State) -> bool {
-    s.net.stale && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.dirty && s.edit is .None && s.slash is .None && s.composing == 0 && s.drag == potion.app.Drag.None
+    s.net.stale && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.dirty && !s.hub.dirty && s.edit is .None && s.slash is .None && s.composing == 0 && s.drag == potion.app.Drag.None
 }
 
 pub fn fresh_items(mut s: potion.app.State) -> Vec<str> {
@@ -434,7 +451,7 @@ pub fn make_table(mut s: potion.app.State, inside: bool) -> (str, str) needs { s
 /// The page behind a row. Every row in Notion is one, even with nothing in it.
 pub fn row_page(mut s: potion.app.State, r: u64) -> str {
     let row = s.desk.t.rows[r].clone()
-    let .Some(db) = s.lib.live.lookup(s.open) else { return "" }
+    let .Some(db) = s.lib.live.lookup(s.desk_note()) else { return "" }
     if row.id == "" || db.simple { return "" }
     let id = potion.notion.note_id(row.id)
     if !s.net.keep.contains(row.id) { s.net.keep.push(row.id.clone()) }
@@ -473,4 +490,4 @@ pub fn star(mut s: potion.app.State, i: u64) -> bool needs { std.sys.Fs } {
 }
 
 /// Whether everything typed is in Notion, and everything in Notion is shown.
-pub fn idle(s: potion.app.State) -> bool { !s.dirty && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.net.stale }
+pub fn idle(s: potion.app.State) -> bool { !s.dirty && !s.hub.dirty && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.net.stale }

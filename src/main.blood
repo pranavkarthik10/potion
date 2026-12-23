@@ -21,7 +21,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
     s.net.maker.seed = std.hash.xxh64(std.json.encode(seed ?? []), s.now.ns.to_u64())
     // `--snap page:Title out.png` draws one of your own Notion pages.
     let own: str = ""
-    if snap && args[1].starts_with("page:") {
+    if snap && (args[1].starts_with("page:") || args[1] == "quiet") {
         provide { potion.mac.Sys, potion.mac.Mac.Live } { if potion.mac.Mac.query(s.notion_db, potion.notion.QUERY) is .Got(t) { own = t.clone() } }
         s.lib.root = home.clone()
         potion.sync.wake(mut s)
@@ -128,7 +128,7 @@ priv fn caret_rect(s: potion.app.State) -> Option<ui.Rect> needs { potion.layout
     if !s.typing || s.open == "" || s.frozen() { return .None }
     let x = s.side_w()
     let y = s.top_h()
-    if s.is_table() {
+    if s.in_desk() {
         let (r, c) = s.cell
         return .Some(ui.Rect.new(x + potion.grid.col_x(s, c), y + potion.grid.row_y(s, r), 2.0, potion.grid.LINE))
     }
@@ -142,6 +142,6 @@ pub fn fonts(mut r: ui.app.Runner<ui.app.Main, potion.app.Msg>) needs { ui.Windo
     r.font(potion.layout.FACE_BOLD_ITALIC, ".AppleSystemUIFontItalic", 0)
 }
 
-pub fn staged(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { ui.WindowHost, potion.mac.Mac, std.sys.Fs } {
+pub fn staged(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { ui.WindowHost, potion.mac.Mac, std.sys.Fs, std.sys.Stdio } {
     provide { potion.layout.Metrics.Live(s.host) } { potion.snap.stage(mut s, scene, mut c) }
 }

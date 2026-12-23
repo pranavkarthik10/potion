@@ -1,0 +1,10 @@
+namespace potion.tree_tests
+
+test "settings come back whole, with their keys in order" {
+    let t = potion.tree.parse("{\"b\":[1,2.50,{\"z\":null,\"a\":\"q\\\"x\"}],\"a\":true}")
+    assert t.write() == "{\"a\":true,\"b\":[1,2.50,{\"a\":\"q\\\"x\",\"z\":null}]}"
+    t.set("c", potion.tree.words("hi"))
+    t.drop("b")
+    assert t.write() == "{\"a\":true,\"c\":\"hi\"}"
+    assert potion.tree.parse("nonsense").none() && potion.tree.parse("").none()
+}

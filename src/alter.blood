@@ -1,0 +1,383 @@
+/// Changes to a database's views. Each one edits only the setting it is about, so what this app
+/// doesn't know in a view's settings stays as Notion had it.
+namespace potion.alter
+
+priv fn format_of(v: potion.views.View) -> potion.tree.Tree { let t = potion.tree.parse(v.format); if t.none() { potion.tree.object() } else { t } }
+priv fn query_of(v: potion.views.View) -> potion.tree.Tree { let t = potion.tree.parse(v.query); if t.none() { potion.tree.object() } else { t } }
+
+pub fn format(mut v: potion.views.View, key: str, move value: potion.tree.Tree) {
+    let f = format_of(v)
+    if value.none() { f.drop(key) } else { f.set(key, move value) }
+    v.format = f.write()
+}
+
+pub fn query(mut v: potion.views.View, key: str, move value: potion.tree.Tree) {
+    let q = query_of(v)
+    if value.none() { q.drop(key) } else { q.set(key, move value) }
+    v.query = if q.keys().is_empty() { "" } else { q.write() }
+}
+
+priv fn make(pairs: [(str, str)]) -> potion.tree.Tree {
+    let o = potion.tree.object()
+    for (k, x) in pairs { o.set(k, potion.tree.words(x)) }
+    o
+}
+
+// ---- which views there are
+
+/// The view shown at `home`: the one asked for, or the first. Views of other blocks only when it has none.
+pub fn current(t: potion.table.Table, home: str, id: str) -> Option<u64> {
+    if t.views.find_index({ v => v.id == id && (v.home == home || home == "") }) is .Some(k) { return .Some(k) }
+    if t.views.find_index({ v => v.home == home }) is .Some(k) { return .Some(k) }
+    if t.views.is_empty() { .None } else { .Some(0) }
+}
+
+/// The tabs at `home`.
+pub fn tabs(t: potion.table.Table, home: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..t.views.len() { if t.views[k].home == home { out.push(k) } }
+    if out.is_empty() { for k in 0..t.views.len() { if t.views[k].home == t.views[0].home { out.push(k) } } }
+    out
+}
+
+/// Gives a database kept on this Mac the ids that views name things by, and its first view.
+pub fn begin(mut t: potion.table.Table, mut mk: potion.push.Maker) {
+    if !t.views.is_empty() { return }
+    for c in mut t.columns { if c.id == "" { c.id = mk.uuid()[0..4].clone() } }
+    for r in mut t.rows { if r.id == "" { r.id = mk.uuid() } }
+    let v = potion.views.View { id: mk.uuid(), wire: if t.look is .Board { "board" } else { "table" } }
+    prepare(t, mut v)
+    t.views.push(move v)
+}
+
+priv fn first(t: potion.table.Table, ok: |potion.table.Column| -> bool) -> str { for c in t.columns { if ok(c) { return c.id.clone() } }; "" }
+
+/// What a layout can't do without: something to group a board by, and dates for a calendar.
+pub fn lacks(t: potion.table.Table, wire: str) -> str {
+    if wire == "board" && first(t, { c => c.kind is .Select }) == "" { return "A board needs a Choice column to group by. Add one first." }
+    if (wire == "calendar" || wire == "timeline") && first(t, { c => potion.views.dated(c) }) == "" { return "A ${std.text.lower(potion.views.shape_name(wire))} needs a Date column. Add one first." }
+    ""
+}
+
+/// Fills in what a layout needs and doesn't have.
+priv fn prepare(t: potion.table.Table, mut v: potion.views.View) {
+    let p = v.plan()
+    match p.shape {
+        .Board => if p.group is .None { group(t, mut v, first(t, { c => c.kind is .Select })) }
+        .Calendar => if p.date == "" { let d = first(t, { c => potion.views.dated(c) }); query(mut v, "calendar_by", potion.tree.words(d)) }
+        .Timeline => if p.date == "" { let d = first(t, { c => potion.views.dated(c) }); query(mut v, "timeline_by", potion.tree.words(d)) }
+        .Gallery => if p.cover == "" { format(mut v, "gallery_cover", make([("type", "page_content")])) }
+        _ => {}
+    }
+}
+
+pub fn add(mut t: potion.table.Table, id: str, home: str, wire: str) -> u64 {
+    let v = potion.views.View { id: id.clone(), home: home.clone(), wire: wire.clone(), name: potion.views.shape_name(wire) }
+    // Which database it shows is said the way its neighbours say it.
+    for o in t.views { let c = format_of(o).at("collection_pointer"); if !c.none() { format(mut v, "collection_pointer", move c); break } }
+    prepare(t, mut v)
+    let at = t.views.len()
+    for k in 0..t.views.len() { if t.views[k].home == home { at = k + 1 } }
+    let _ = try t.views.insert(at, move v)
+    at
+}
+
+pub fn copy(mut t: potion.table.Table, k: u64, id: str) -> u64 {
+    let v = t.views[k].clone()
+    v.id = id.clone()
+    v.name = "${v.title()} (1)"
+    let _ = try t.views.insert(k + 1, move v)
+    k + 1
+}
+
+/// The last view of a block stays: Notion has no database without one.
+pub fn drop(mut t: potion.table.Table, k: u64) -> bool {
+    let home = t.views[k].home.clone()
+    let n: u64 = 0
+    for v in t.views { if v.home == home { n += 1 } }
+    if n < 2 { return false }
+    let _ = try t.views.remove(k)
+    true
+}
+
+pub fn turn(mut t: potion.table.Table, k: u64, wire: str) {
+    let v = t.views[k].clone()
+    let had = potion.views.shape_name(v.wire)
+    // The new layout shows what the old one did.
+    let f = format_of(v)
+    let list = f.at(potion.views.list_key(v.wire))
+    let to = potion.views.list_key(wire)
+    if f.at(to).none() && !list.none() { format(mut v, to, move list) }
+    if v.name == had { v.name = potion.views.shape_name(wire) }
+    v.wire = wire.clone()
+    prepare(t, mut v)
+    t.views[k] = move v
+}
+
+/// Moves a tab one place left or right among those of its block.
+pub fn slide(mut t: potion.table.Table, k: u64, right: bool) -> u64 {
+    let mine = tabs(t, t.views[k].home)
+    let .Some(i) = mine.find_index({ x => x == k }) else { return k }
+    if (right && i + 1 >= mine.len()) || (!right && i == 0) { return k }
+    let to = mine[if right { i + 1 } else { i - 1 }]
+    let v = t.views[k].clone()
+    t.views[k] = t.views[to].clone()
+    t.views[to] = move v
+    to
+}
+
+// ---- properties
+
+/// The view's list of properties with every column in it, so any one can be changed.
+priv fn listed(t: potion.table.Table, v: potion.views.View) -> Vec<potion.tree.Tree> {
+    let had = format_of(v).at(potion.views.list_key(v.wire))
+    let out = had.items()
+    let fresh = out.is_empty() && v.plan().shape is .Table
+    for c in 0..t.columns.len() {
+        let id = t.columns[c].id.clone()
+        if id == "" || out.any({ x => x.word("property") == id }) { continue }
+        let o = potion.tree.object()
+        o.set("property", potion.tree.words(id))
+        o.set("visible", .Yes(fresh || c == 0))
+        if fresh { o.set("width", potion.tree.number(if t.columns[c].width >= 60 { t.columns[c].width } else { 200 })) }
+        // The name goes first in a list that didn't have it.
+        if c == 0 { let _ = try out.insert(0, move o) } else { out.push(move o) }
+    }
+    out
+}
+
+priv fn relist(mut v: potion.views.View, move xs: Vec<potion.tree.Tree>) { let key = potion.views.list_key(v.wire); format(mut v, key, .List(move xs)) }
+
+pub fn set_prop(t: potion.table.Table, mut v: potion.views.View, id: str, key: str, move value: potion.tree.Tree) {
+    let xs = listed(t, v)
+    for x in mut xs { if x.word("property") == id { x.set(key, value.clone()) } }
+    relist(mut v, move xs)
+}
+
+pub fn show(t: potion.table.Table, mut v: potion.views.View, id: str, on: bool) { set_prop(t, mut v, id, "visible", .Yes(on)) }
+pub fn width(t: potion.table.Table, mut v: potion.views.View, id: str, w: u64) { set_prop(t, mut v, id, "width", potion.tree.number(w)) }
+
+pub fn wrap(mut v: potion.views.View, on: bool) {
+    format(mut v, "table_wrap", .Yes(on))
+    // A column's own setting goes before the table's.
+    let xs = format_of(v).at("table_properties").items()
+    if xs.any({ x => !x.at("wrap").none() }) { for x in mut xs { x.drop("wrap") }; format(mut v, "table_properties", .List(move xs)) }
+}
+
+/// Puts a property just before another in the view, or last.
+pub fn arrange(t: potion.table.Table, mut v: potion.views.View, id: str, before: str) {
+    if id == before { return }
+    let xs = listed(t, v)
+    let .Some(i) = xs.find_index({ x => x.word("property") == id }) else { return }
+    let .Some(x) = xs.try_remove(i) else { return }
+    let at = xs.find_index({ o => o.word("property") == before }) ?? xs.len()
+    let _ = try xs.insert(at, move x)
+    relist(mut v, move xs)
+}
+
+/// Lets every view that lists its columns know of a new one. It shows in the one it was made in.
+pub fn joined(mut t: potion.table.Table, k: u64, c: u64) {
+    let id = t.columns[c].id.clone()
+    let next = if c + 1 < t.columns.len() { t.columns[c + 1].id.clone() } else { "" }
+    let v = t.views[k].clone()
+    show(t, mut v, id, true)
+    if v.wire == "table" { width(t, mut v, id, 200) }
+    if next != "" { arrange(t, mut v, id, next) }
+    t.views[k] = move v
+}
+
+// ---- sorts
+
+pub fn sort(mut v: potion.views.View, id: str, down: bool) {
+    let xs = query_of(v).at("sort").items()
+    let s = make([("property", id.clone()), ("direction", if down { "descending" } else { "ascending" })])
+    if xs.find_index({ x => x.word("property") == id }) is .Some(i) { xs[i] = move s } else { xs.push(move s) }
+    query(mut v, "sort", .List(move xs))
+}
+
+pub fn unsort(mut v: potion.views.View, id: str) {
+    let xs = query_of(v).at("sort").items().filter({ x => id != "" && x.word("property") != id })
+    query(mut v, "sort", if xs.is_empty() { .Null } else { .List(move xs) })
+}
+
+// ---- filters
+
+/// A filter in the view's settings: in its own list (`own`), or a part of its main filter. `whole`
+/// when that part is a group of filters rather than one.
+pub struct Rule { pub own: bool = false, pub at: u64 = 0, pub whole: bool = false, pub node: potion.views.Node }
+
+pub fn rules(v: potion.views.View) -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    let main = query_of(v).at("filter")
+    if !main.none() {
+        let n = potion.views.node(main)
+        if n.join == "and" || n.kids.len() == 1 { for i in 0..n.kids.len() { out.push(Rule { at: i, whole: n.kids[i].join != "", node: n.kids[i].clone() }) } }
+        else if n.join != "" && !n.kids.is_empty() { out.push(Rule { at: 1_000_000, whole: true, node: n.clone() }) }
+        else if n.join == "" { out.push(Rule { at: 1_000_000, node: n.clone() }) }
+    }
+    let own = format_of(v).at("property_filters").items()
+    for i in 0..own.len() { let n = potion.views.node(own[i].at("filter")); out.push(Rule { own: true, at: i, whole: n.join != "", node: move n }) }
+    out
+}
+
+/// The test itself, as Notion writes it. `values` are `(kind, text)`; dates and ticks have their own shapes.
+priv fn test_of(c: potion.table.Column, ask: str, values: [(str, str)]) -> potion.tree.Tree {
+    let f = make([("operator", ask.clone())])
+    let each: Vec<potion.tree.Tree> = []
+    for (kind, text) in values {
+        let x = make([("type", kind.clone())])
+        let day = kind == "exact" && ask.starts_with("date_")
+        x.set("value", if day { make([("type", "date"), ("start_date", text.clone())]) } else if ask.starts_with("checkbox_") { .Yes(text == "true") } else if ask.starts_with("number_") { .Num(text.clone()) } else { potion.tree.words(text) })
+        each.push(move x)
+    }
+    // Choices can have several; everything else has one.
+    if !each.is_empty() { let list = c.kind is .Select || potion.views.many(c); f.set("value", if list { .List(move each) } else { each[0].clone() }) }
+    f
+}
+
+pub fn filter(mut v: potion.views.View, id: str, c: potion.table.Column, ask: str, values: [(str, str)]) {
+    let own = format_of(v).at("property_filters").items()
+    let f = make([("property", c.id.clone())])
+    f.set("filter", test_of(c, ask, values))
+    let o = make([("id", id.clone())])
+    o.set("filter", move f)
+    own.push(move o)
+    format(mut v, "property_filters", .List(move own))
+}
+
+/// Changes what one filter tests, or takes it away.
+pub fn refilter(mut v: potion.views.View, r: Rule, change: Option<potion.tree.Tree>) {
+    if r.own {
+        let xs = format_of(v).at("property_filters").items()
+        if r.at >= xs.len() { return }
+        if change is .Some(t) { let f = xs[r.at].at("filter"); f.set("filter", t.clone()); xs[r.at].set("filter", move f) } else { let _ = xs.try_remove(r.at) }
+        format(mut v, "property_filters", if xs.is_empty() { .Null } else { .List(move xs) })
+        return
+    }
+    let main = query_of(v).at("filter")
+    if r.at == 1_000_000 { if change is .Some(t) { main.set("filter", t.clone()); query(mut v, "filter", move main) } else { query(mut v, "filter", .Null) }; return }
+    let xs = main.at("filters").items()
+    if r.at >= xs.len() { return }
+    if change is .Some(t) { xs[r.at].set("filter", t.clone()) } else { let _ = xs.try_remove(r.at) }
+    if xs.is_empty() { query(mut v, "filter", .Null) } else { main.set("filters", .List(move xs)); query(mut v, "filter", move main) }
+}
+
+pub fn retest(mut v: potion.views.View, r: Rule, c: potion.table.Column, ask: str, values: [(str, str)]) { refilter(mut v, r, .Some(test_of(c, ask, values))) }
+
+/// The tests a column can be asked, by Notion's names and in words.
+pub fn asks(c: potion.table.Column) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = match c.kind {
+        .Number => [("number_equals", "="), ("number_does_not_equal", "≠"), ("number_greater_than", ">"), ("number_less_than", "<"), ("number_greater_than_or_equal_to", "≥"), ("number_less_than_or_equal_to", "≤")]
+        .Check => return [("checkbox_is", "Is")]
+        .Select => if c.wire == "status" { [("status_is", "Is"), ("status_is_not", "Is not")] } else { [("enum_is", "Is"), ("enum_is_not", "Is not")] }
+        _ => if potion.views.dated(c) { [("date_is", "Is"), ("date_is_before", "Is before"), ("date_is_after", "Is after"), ("date_is_on_or_before", "Is on or before"), ("date_is_on_or_after", "Is on or after"), ("date_is_within", "Is within")] }
+            else if potion.views.many(c) { [("enum_contains", "Contains"), ("enum_does_not_contain", "Does not contain")] }
+            else { [("string_contains", "Contains"), ("string_does_not_contain", "Does not contain"), ("string_is", "Is"), ("string_is_not", "Is not"), ("string_starts_with", "Starts with"), ("string_ends_with", "Ends with")] }
+    }
+    out.push(("is_empty", "Is empty"))
+    out.push(("is_not_empty", "Is not empty"))
+    out
+}
+
+/// One filter in words, such as `Status is Done`.
+pub fn tell(t: potion.table.Table, n: potion.views.Node) -> str {
+    if n.join != "" { return "${n.kids.len()} filters joined by ${n.join}" }
+    let .Some(c) = t.columns.find_index({ k => k.id == n.prop }) else { return if t.away.contains(n.prop) { "A property only Notion can filter" } else { "A deleted property" } }
+    let col = t.columns[c]
+    let how: str = n.ask.replace("_", " ")
+    for (k, w) in asks(col) { if k == n.ask { how = std.text.lower(w) } }
+    let out = "${col.name} $how"
+    for i in 0..n.want.len() {
+        let w = n.want[i]
+        out.push(if i == 0 { " " } else { ", " })
+        out.push(if w.kind == "relative" { if w.text == "custom" { "${w.way} ${w.count} ${w.unit}${if w.count == 1 { "" } else { "s" }}" } else { w.text.replace("_", " ") } } else if n.ask.starts_with("checkbox") { if w.text == "true" { "checked" } else { "unchecked" } } else if potion.views.dated(col) { potion.when.pretty(w.text) } else { w.text.clone() })
+    }
+    out
+}
+
+/// Fills a new row in so that it gets through the view's filters, where one plain value would do it.
+pub fn prefill(mut t: potion.table.Table, r: u64, p: potion.views.Plan, now: i64) {
+    let each: Vec<potion.views.Node> = []
+    for n in p.filters { flat(n, mut each) }
+    for n in each {
+        let .Some(c) = t.columns.find_index({ k => k.id == n.prop }) else { continue }
+        if t.columns[c].locked || t.rows[r].cells[c] != "" || n.want.is_empty() { continue }
+        let w = n.want[0].clone()
+        match n.ask {
+            "enum_is" | "status_is" | "enum_contains" => {
+                let name = if w.kind == "is_group" { match t.columns[c].options.find_index({ o => o.group == w.text }) { .Some(i) => t.columns[c].options[i].name.clone(), .None => "" } } else { w.text.clone() }
+                if name != "" && (t.option_index(c, name) is .Some(_)) { t.rows[r].cells[c] = move name }
+            }
+            "checkbox_is" => if w.text == "true" { t.rows[r].cells[c] = "1" }
+            "number_equals" | "string_is" => t.rows[r].cells[c] = w.text.clone()
+            "date_is" => if t.columns[c].kind is .Date { if potion.views.span(w, now) is .Some((a, _z)) { t.rows[r].cells[c] = potion.views.iso(a) } }
+            _ => {}
+        }
+    }
+}
+
+priv fn flat(n: potion.views.Node, mut out: Vec<potion.views.Node>) {
+    if n.join == "" { out.push(n.clone()) } else if n.join == "and" || n.kids.len() == 1 { for k in n.kids { flat(k, mut out) } }
+}
+
+// ---- groups
+
+/// Groups by a property, or by none.
+pub fn group(t: potion.table.Table, mut v: potion.views.View, id: str) {
+    let board = v.wire == "board"
+    let by = if board { "board_columns_by" } else { "collection_group_by" }
+    let slots = if board { "board_columns" } else { "collection_groups" }
+    if format_of(v).at(by).word("property") == id && id != "" { return }
+    format(mut v, slots, .Null)
+    let .Some(c) = t.columns.find_index({ k => k.id == id }) else { format(mut v, by, .Null); return }
+    let col = t.columns[c]
+    let kind = if col.wire != "" { col.wire.clone() } else if col.kind is .Select { "select" } else if col.kind is .Check { "checkbox" } else if col.kind is .Date { "date" } else if col.kind is .Number { "number" } else { "text" }
+    let g = make([("property", id.clone()), ("type", kind.clone())])
+    if kind == "status" { g.set("groupBy", potion.tree.words("option")) }
+    if potion.views.dated(col) { g.set("groupBy", potion.tree.words("month")) }
+    g.set("sort", make([("type", if col.kind is .Select || potion.views.many(col) { "manual" } else { "ascending" })]))
+    format(mut v, by, move g)
+}
+
+/// Hides or shows one group, listing the groups in the order they are in.
+pub fn hide(t: potion.table.Table, mut v: potion.views.View, all: [str], key: str, on: bool) {
+    let .Some(g) = v.plan().group else { return }
+    let .Some(c) = t.columns.find_index({ k => k.id == g.prop }) else { return }
+    let slots = if v.wire == "board" { "board_columns" } else { "collection_groups" }
+    let xs = format_of(v).at(slots).items()
+    let had = xs.len()
+    let keys: Vec<str> = []
+    for s in g.slots { keys.push(s.key.clone()) }
+    for k in all {
+        if keys.contains(k) { continue }
+        let value = make([("type", t.columns[c].wire.clone())])
+        if k != "" { value.set("value", if t.columns[c].kind is .Check { .Yes(k == "true") } else { potion.tree.words(k) }) }
+        let s = make([("property", g.prop.clone())])
+        s.set("value", move value)
+        xs.push(move s)
+        keys.push(k.clone())
+    }
+    let n: u64 = 0
+    for x in mut xs {
+        if x.word("property") != g.prop { continue }
+        if n < keys.len() && keys[n] == key { if on { x.set("hidden", .Yes(true)) } else { x.set("hidden", .Yes(false)) } }
+        n += 1
+    }
+    let _ = had
+    format(mut v, slots, .List(move xs))
+}
+
+// ---- the order of rows
+
+/// Puts rows just before another in a view, or last. Rows it names that aren't here keep their places.
+pub fn place(mut t: potion.table.Table, k: u64, ids: [str], before: str) {
+    let all = t.views[k].manual(t)
+    let order = t.views[k].order.clone()
+    let had = Map.new<str, bool>()
+    for id in order { let _ = had.put(id.clone(), true) }
+    for r in all { let id = t.rows[r].id.clone(); if id != "" && !had.contains(id) { order.push(id) } }
+    order = order.filter({ id => !ids.any({ x => x == id }) })
+    let at = if before == "" { order.len() } else { order.find_index({ id => id == before }) ?? order.len() }
+    for i in 0..ids.len() { let _ = try order.insert(at + i, ids[i].clone()) }
+    t.views[k].order = move order
+}

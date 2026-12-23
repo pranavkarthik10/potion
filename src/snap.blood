@@ -54,13 +54,23 @@ pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> 
     0
 }
 
-pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs } {
+pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs, std.sys.Stdio } {
+    if scene == "quiet" {
+        // Draws nothing of interest: it says what saving your real pages untouched would send.
+        let (pages, noisy) = potion.bench.loud(s)
+        for n in noisy { std.sys.Stdio.eprintln("would change $n") }
+        std.sys.Stdio.eprintln("$pages pages, ${noisy.len()} would change")
+        return
+    }
     if scene.starts_with("page:") {
-        // `page:Title::300` scrolls down first.
-        let mark = (try scene.find("::")).ok() ?? scene.len()
-        let down: Option<f64> = try std.num.parse_f64(scene[std.num.min(mark + 2, scene.len())..])
+        // `page:Title::300` scrolls down first, `page:Title#2::300` also shows the second view of its first database.
+        let end = (try scene.find("::")).ok() ?? scene.len()
+        let mark = (try scene.find("#")).ok() ?? end
+        let tab: Option<u64> = if mark < end { try std.num.parse_u64(scene[mark + 1..end]) } else { .None }
+        let down: Option<f64> = try std.num.parse_f64(scene[std.num.min(end + 2, scene.len())..])
         s.list()
         for m in s.lib.notes { if m.title == scene[5..mark] { let id = m.id.clone(); s.show(id); break } }
+        if tab is .Some(n) { turn_to(mut s, n) }
         s.scroll = (down ?? 0.0).to_f32()
         s.arrange()
         return
@@ -77,10 +87,18 @@ pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>
     let first = s.lib.notes[0].id.clone()
     let table = s.lib.notes[1].id.clone()
     match scene {
-        "table" | "sum" | "board" | "edit" => {
+        "table" | "sum" | "board" | "edit" | "calendar" | "timeline" | "list" | "gallery" => {
             s.show(table)
             s.typing = true
-            if scene == "board" { s.desk.t.look = .Board; s.arrange() }
+            if scene == "board" { potion.grid.run(mut s, potion.cmd.BOARD, mut c); s.arrange() }
+            if ["calendar", "timeline", "list", "gallery"].any({ k => k == scene }) {
+                // Asking for a menu gives it views, and here no menu comes.
+                potion.tabs.press(mut s, .Add, false, 0.0, 0.0, mut c)
+                potion.tabs.act(mut s, .Make(scene.clone()), 0.0, 0.0)
+                s.arrange()
+                for i in 1..4u64 { let prop = s.desk.t.columns[i].id.clone(); potion.tabs.act(mut s, .Show { id: prop, on: true }, 0.0, 0.0) }
+                s.arrange()
+            }
             if scene == "sum" { s.cell = (2, 3); s.mark = (0, 3) }
             if scene == "edit" { s.cell = (1, 0); s.mark = (1, 0); s.edit = .Some(potion.app.Edit { at: .Cell { r: 1, c: 0 }, f: potion.field.Field.new("Book flights to Lisbon and") }) }
         }
@@ -107,6 +125,15 @@ pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>
         _ => { s.show(first); s.typing = true }
     }
     if s.dirty { let _ = s.save() }
+}
+
+/// Shows the `n`th view, counted from one, of the open database or of the first one in the open page.
+priv fn turn_to(mut s: potion.app.State, n: u64) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs } {
+    s.arrange()
+    if !s.is_table() { for b in 0..s.ed.blocks.len() { if s.framed(b) { let _ = s.enter(b); break } } }
+    let tabs: Vec<u64> = []
+    if s.face() is .Some(f) { for b in f.bar { if b.what is .Tab(k) { tabs.push(k) } } }
+    if n > 0 && n <= tabs.len() { potion.tabs.show(mut s, tabs[n - 1]) }
 }
 
 priv fn older(mut s: potion.app.State, text: str, at: i64) needs { std.sys.Fs } {

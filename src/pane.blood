@@ -1,0 +1,548 @@
+/// Draws databases in their views, filling the window or inside a page. Paint first, then icons and
+/// pictures, as a container takes no paint once it holds something.
+namespace potion.view
+
+/// A window onto something larger, cut off at its edges. Gives how far down its top is hidden.
+priv fn pane(mut v: ui.View<potion.app.Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<potion.app.Msg>, f32|) {
+    if y + h <= 0.0 || w < 1.0 { return }
+    let top = std.num.max(y, 0.0)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max(x, 0.0), top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("in", ui.Box { w: .Fixed(w), h: .Fixed(y + h - top), style: clip }) { mut v => body(mut v, y - top); v.spacer("sp", .Fill, .Fill) }
+    }
+}
+
+// ---- tabs and buttons
+
+/// `px`, `py` is where the pointer is.
+priv fn face_bar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f: potion.face.Face, x: f32, y: f32, px: f32, py: f32) {
+    let over: Option<potion.face.Press> = if py >= y && py < y + potion.face.BAR { f.pressed(px - x) } else { .None }
+    for b in f.bar {
+        let hot = over is .Some(o) && o == b.what
+        let bx = x + b.x
+        if b.what is .New {
+            fill(mut v, bx, y + 5.0, b.w, 28.0, if hot { p.ink.accent.with_alpha(0.88) } else { p.ink.accent }, 6.0)
+            write_mid(mut v, b.name, bx, y + 5.0, b.w, 28.0, p.ink.on_accent, 14.0, ui.FACE_MEDIUM)
+            continue
+        }
+        let tab = b.what is .Tab(_)
+        if b.on && tab { fill(mut v, bx, y + 5.0, b.w, 28.0, p.ink.picked, 14.0) } else if hot { fill(mut v, bx, y + 5.0, b.w, 28.0, p.ink.hover, if tab { 14.0 } else { 6.0 }) }
+        if tab { write(mut v, b.name, bx + 31.0, y + 5.0, b.w - 38.0, 28.0, if b.on { p.ink.text } else { p.ink.soft }, 14.0, ui.FACE_MEDIUM) }
+        else if b.what is .More { write(mut v, b.name, bx + 8.0, y + 5.0, b.w, 28.0, p.ink.soft, 14.0, ui.FACE_REGULAR) }
+    }
+    if f.note != "" { write(mut v, f.note, x + 24.0, y + potion.face.BAR - 1.0, 900.0, 22.0, p.ink.soft, 12.5, ui.FACE_REGULAR) }
+    for b in f.bar {
+        let bx = x + b.x
+        let color = if b.on && b.what is .Tab(_) { p.ink.text } else if b.on { p.ink.accent } else { p.ink.soft }
+        if b.what is .Tab(_) {
+            let own = b.icon != "" && (!(b.icon.contains("/") || b.icon.contains(":")) || s.pics.contains(b.icon))
+            if own { glyph(s, p, mut v, b.icon, true, bx + 10.0, y + 11.0, 16.0) } else { mark(mut v, b.symbol, .Symbol, bx + 9.0, y + 10.0, 18.0, color) }
+        } else if b.symbol != "" { mark(mut v, b.symbol, .Symbol, bx + 4.0, y + 9.0, 20.0, color) }
+    }
+    if f.note != "" { mark(mut v, "info.circle", .Symbol, x + 2.0, y + potion.face.BAR + 2.0, 17.0, p.ink.soft) }
+}
+
+/// A database's name, its tabs and buttons.
+priv fn database_head(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let .Some(i) = s.index() else { return }
+    let x = s.title_x()
+    v.stack("head", ui.Box { w: .Fill, h: .Fixed(s.db_head()) }) { mut v =>
+        let font = ui.Font.sized(28.0, ui.FACE_BOLD)
+        if s.edit is .Some(e) && e.at is .Title { field(s, p, mut v, e.f, x, 14.0, s.body_w() - x - 30.0, 44.0, font, "New database", false) }
+        else { write(mut v, s.title_of(i), x, 14.0, s.body_w() - x - 30.0, 44.0, if s.desk.t.title == "" { p.ink.faint } else { p.ink.text }, 28.0, ui.FACE_BOLD) }
+        if s.hub.faces.get_view("") is .Some(f) { face_bar(s, p, mut v, f, potion.grid.GUT, potion.app.NAME_H, s.hub.hx, s.hub.hy) }
+        let icon = s.icon_of(i)
+        if icon != "" { glyph(s, p, mut v, icon, true, potion.grid.GUT, 20.0, 32.0) }
+        v.spacer("sp", .Fill, .Fill)
+    }
+    v.on_input { move ev => .Send(.Head { ev: move ev }) }
+}
+
+/// A database in the page it is in.
+priv fn framed(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u64, top: f32, on: bool) {
+    let at = s.ed.blocks[b].src.clone()
+    let to = s.ed.blocks[b].target.clone()
+    let .Some(f) = s.hub.faces.get_view(at) else { return }
+    let .Some(d) = s.lib.live.get_view(to) else { return }
+    let .Some(kept) = d.table else { return }
+    let t = if s.hub.inner == at { s.desk.t.clone() } else { kept.clone() }
+    let q = potion.grid.port(s, at)
+    if on { fill(mut v, q.left - 4.0, top + 1.0, q.w + 8.0, s.lay.blocks[b].h - 2.0, p.ink.select, 4.0) }
+    let k = s.lib.index(to)
+    let icon = if k is .Some(i) { s.icon_of(i) } else { "" }
+    let title = if t.title.trim() != "" { t.title.clone() } else { "Untitled" }
+    write(mut v, title, q.left + (if icon != "" { 30.0 } else { 0.0 }), top + 6.0, q.w - 32.0, 30.0, p.ink.text, 18.5, ui.FACE_SEMIBOLD)
+    if f.shape is .Table | .Other { edge(s, p, mut v, at, f, q.left - potion.grid.GUT, q.y) }
+    if icon != "" { glyph(s, p, mut v, icon, true, q.left, top + 10.0, 22.0) }
+    pane(mut v, "bar$b", q.left, q.y - f.top(), q.w, f.top()) { mut v, dy => face_bar(s, p, mut v, f, 0.0, dy, s.x - q.left, s.y - q.y + f.top() + dy) }
+    pane(mut v, "db$b", q.left, q.y, q.w, f.h + 2.0) { mut v, dy => shape(s, p, mut v, at, f, t, q.x - q.left, dy, dy, s.body_h()) }
+}
+
+/// The open database, under its name.
+priv fn opened(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let .Some(f) = s.hub.faces.get_view("") else { return }
+    let gut = potion.grid.GUT
+    let clip = v.style(ui.Style { clip_children: true })
+    if !(f.shape is .Table | .Other) {
+        fill(mut v, gut, 0.0, s.body_w() - gut * 2.0, 1.0, p.ink.rule, 0.0)
+        pane(mut v, "all", gut - 8.0, 1.0, s.body_w() - gut + 8.0, s.body_h()) { mut v, _dy => shape(s, p, mut v, "", f, s.desk.t, 8.0 - s.sx, 7.0 - s.scroll, 0.0, s.body_h()) }
+        lifted(s, p, mut v, f)
+        v.stack("bars", ui.Box { w: .Fill, h: .Fill }) { mut v => scroll_bar(s, p, mut v); v.spacer("sp", .Fill, .Fill) }
+        return
+    }
+    let head = potion.face.HEAD
+    v.col("grid", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("heads", ui.Box { w: .Fill, h: .Fixed(head) }) { mut v =>
+            v.spacer("corner", .Fixed(gut), .Fixed(1.0))
+            v.stack("names", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => heads(s, p, mut v, "", f, s.desk.t, -s.sx, 0.0); v.spacer("sp", .Fill, .Fill) }
+        }
+        v.row("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.stack("edge", ui.Box { w: .Fixed(gut), h: .Fill, style: clip }) { mut v => edge(s, p, mut v, "", f, 0.0, -s.scroll - head); v.spacer("sp", .Fill, .Fill) }
+            v.stack("cells", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v => lines(s, p, mut v, "", f, s.desk.t, -s.sx, -s.scroll - head, s.body_h()); v.spacer("sp", .Fill, .Fill) }
+        }
+    }
+    v.stack("bars", ui.Box { w: .Fill, h: .Fill }) { mut v => scroll_bar(s, p, mut v); v.spacer("sp", .Fill, .Fill) }
+    totals(s, p, mut v)
+}
+
+/// Whatever the view is, with its top left at `x`, `y`. `tall` is how much shows.
+priv fn shape(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32, dy: f32, tall: f32) {
+    let _ = dy
+    match f.shape {
+        .Board => board(s, p, mut v, at, f, t, x, y, tall)
+        .Gallery => gallery(s, p, mut v, at, f, t, x, y, tall)
+        .Calendar => calendar(s, p, mut v, at, f, t, x, y, tall)
+        .Timeline => timeline(s, p, mut v, at, f, t, x, y, tall)
+        .List => lines(s, p, mut v, at, f, t, x, y, tall)
+        _ => { lines(s, p, mut v, at, f, t, x, y, tall); heads(s, p, mut v, at, f, t, x, y) }
+    }
+}
+
+priv fn working(s: potion.app.State, at: str) -> bool { s.hub.inner == at && (at != "" || s.is_table()) }
+
+// ---- tables and lists
+
+priv fn heads(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32) {
+    let head = potion.face.HEAD
+    let live = working(s, at)
+    let (_lo, _hi, a, z) = potion.grid.range(s)
+    let wide = if at == "" { 4000.0 } else { f.w }
+    let hot = if s.y >= 0.0 && s.x > 0.0 { potion.grid.hit_in(s, at, s.x, s.y) } else { potion.face.Hit.None }
+    fill(mut v, 0.0, y + head - 1.0, wide, 1.0, p.ink.rule, 0.0)
+    if at == "" { fill(mut v, 0.0, y, wide, 1.0, p.ink.rule, 0.0) } else { fill(mut v, 0.0, y, wide, 1.0, p.ink.rule, 0.0) }
+    for i in 0..f.cols.len() {
+        let k = f.cols[i]
+        let on = live && at == "" && !f.rows.is_empty() && i >= a && i <= z
+        let cx = x + k.x
+        if on { fill(mut v, cx, y + 1.0, k.w, head - 2.0, p.ink.picked.with_alpha(0.55), 0.0) } else if hot == potion.face.Hit.Head(i) { fill(mut v, cx, y + 1.0, k.w, head - 2.0, p.ink.hover, 0.0) }
+        if live && editing(s, .Head(k.c)) {
+            outline(mut v, cx, y, k.w, head, p.ink.paper, p.ink.accent, 2.0, 2.0)
+            if s.edit is .Some(e) { field(s, p, mut v, e.f, cx + 10.0, y, k.w - 18.0, head, ui.Font.sized(13.5, ui.FACE_REGULAR), "Name", false) }
+        } else { write(mut v, t.columns[k.c].name, cx + 31.0, y, k.w - 38.0, head, p.ink.soft, 13.5, ui.FACE_REGULAR) }
+        fill(mut v, cx + k.w - 1.0, y, 1.0, head, p.ink.rule, 0.0)
+    }
+    if !s.frozen() { write_mid(mut v, "+", x + f.w - potion.face.ADD, y, potion.face.ADD, head - 2.0, p.ink.soft, 18.0, ui.FACE_REGULAR) }
+    for k in f.cols { if !(live && editing(s, .Head(k.c))) { mark(mut v, kind_mark(t.columns[k.c]), .Symbol, x + k.x + 9.0, y + 7.0, 18.0, p.ink.faint) } }
+}
+
+priv fn kind_mark(c: potion.table.Column) -> str {
+    match c.wire { "title" => "textformat", "multi_select" => "list.bullet", "status" => "circle.dotted", "url" => "link", "email" => "at", "phone_number" => "phone", "person" => "person", "file" => "paperclip", "date" => potion.grid.kind_symbol(.Date), "relation" => "arrow.up.right", "created_time" | "last_edited_time" => "clock", _ => if c.kind is .Text { "text.alignleft" } else { potion.grid.kind_symbol(c.kind) } }
+}
+
+/// The edge left of the rows: the handle of the one under the pointer.
+priv fn edge(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, x: f32, y: f32) {
+    if s.x < 0.0 { return }
+    let .Some(r) = potion.grid.under_in(s, at) else { return }
+    let (top, _h) = f.row_at(r)
+    if y + top < -20.0 { return }
+    mark(mut v, "circle.grid.2x2.fill", .Symbol, x + potion.grid.GUT - 22.0, y + top + 7.0, 18.0, p.ink.faint)
+}
+
+priv fn group_head(p: Pen, mut v: ui.View<potion.app.Msg>, g: potion.views.Bucket, x: f32, y: f32, hot: bool) {
+    if hot { fill(mut v, x - 2.0, y + 8.0, 24.0, 24.0, p.ink.hover, 4.0) }
+    let w = group_name(p, mut v, g, x + 26.0, y + 9.0, 300.0)
+    write(mut v, "${g.rows.len()}", x + w + 34.0, y + 9.0, 60.0, 21.0, p.ink.soft, 13.0, ui.FACE_REGULAR)
+}
+
+/// The arrows of the groups that show, painted after everything else.
+priv fn folds(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, x: f32, y: f32, tall: f32) {
+    for l in f.lines {
+        if y + l.y > tall { break }
+        if y + l.y + l.h < 0.0 { continue }
+        if l.kind is .Head(g) { mark(mut v, if s.hub.shut.lookup("$at ${f.groups[g].key}") ?? false { "chevron.right" } else { "chevron.down" }, .Symbol, x + 3.0, y + l.y + 13.0, 14.0, p.ink.soft) }
+    }
+}
+
+/// The name of a group, in its colour when it is a choice. Gives its width.
+priv fn group_name(p: Pen, mut v: ui.View<potion.app.Msg>, g: potion.views.Bucket, x: f32, y: f32, room: f32) -> f32 {
+    let name = if g.name != "" { g.name.clone() } else { "Untitled" }
+    let w = std.num.min(v.measure_text(name, ui.Font.sized(13.5, ui.FACE_REGULAR)) + 16.0, room)
+    if g.choice { pill(p, mut v, name, g.color, x, y, room) } else { write(mut v, name, x, y, room, 21.0, p.ink.text, 14.0, ui.FACE_MEDIUM) }
+    w
+}
+
+priv fn lines(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32, tall: f32) {
+    let live = working(s, at)
+    let list = f.shape is .List
+    let hot = potion.grid.hit_in(s, at, s.x, s.y)
+    let under = potion.grid.under_in(s, at)
+    let (lo, hi, a, z) = potion.grid.range(s)
+    let many = live && (lo != hi || a != z)
+    let end = if list { f.w } else { f.w - potion.face.ADD }
+    let first = first_line(f, -y)
+    let icons: Vec<(str, f32, f32)> = []
+    for i in first..f.lines.len() {
+        let l = f.lines[i]
+        let ly = y + l.y
+        if ly > tall { break }
+        match l.kind {
+            .Head(g) => group_head(p, mut v, f.groups[g], x, ly, hot == potion.face.Hit.Fold(g))
+            .Add(g) => {
+                if hot == potion.face.Hit.AddRow(g) { fill(mut v, std.num.max(x, 0.0), ly, std.num.min(end, end + x), l.h, p.ink.hover, 0.0) }
+                write(mut v, "+  New page", x + 10.0, ly, 200.0, l.h, p.ink.soft, 13.5, ui.FACE_REGULAR)
+                if !list { fill(mut v, x, ly + l.h - 1.0, end, 1.0, p.ink.rule, 0.0) }
+            }
+            .More(g) => {
+                if hot == potion.face.Hit.More(g) { fill(mut v, std.num.max(x, 0.0), ly, end, l.h, p.ink.hover, 0.0) }
+                let n = left_of(f, g)
+                write(mut v, "↓  Load ${std.num.min(n, 50)} more", x + 10.0, ly, 260.0, l.h, p.ink.soft, 13.5, ui.FACE_REGULAR)
+            }
+            .Row(d) => {
+                let r = f.rows[d]
+                if r >= t.rows.len() { continue }
+                let row = t.rows[r]
+                if list { list_row(s, p, mut v, f, t, r, x, ly, l.h, under == .Some(d), mut icons); continue }
+                for c in 0..f.cols.len() {
+                    let k = f.cols[c]
+                    let cx = x + k.x
+                    if cx + k.w < 0.0 { continue }
+                    if cx > 3000.0 { break }
+                    if many && d >= lo && d <= hi && c >= a && c <= z { fill(mut v, cx, ly, k.w, l.h, p.ink.picked.with_alpha(0.35), 0.0) }
+                    fill(mut v, cx + k.w - 1.0, ly, 1.0, l.h, p.ink.rule, 0.0)
+                    if live && (d, c) == s.cell && editing(s, .Cell { r, c: k.c }) { continue }
+                    let shift: f32 = 0.0
+                    if k.c == 0 && row.icon != "" { icons.push((row.icon.clone(), cx + potion.face.PAD, ly + 7.0)); shift = 24.0 }
+                    let open = k.c == 0 && under == .Some(d)
+                    if f.breaks.get_view(potion.face.slot(d, c)) is .Some(ends) {
+                        let from: u64 = 0
+                        for n in 0..ends.len() {
+                            write(mut v, row.cells[k.c][from..ends[n]], cx + potion.face.PAD + shift, ly + 6.0 + n.to_f32() * potion.face.TEXT, k.w - potion.face.PAD - shift, potion.face.TEXT, p.ink.text, 14.0, if k.c == 0 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                            from = ends[n]
+                        }
+                    } else if k.wrap && potion.views.many(t.columns[k.c]) { pills(p, mut v, t, r, k.c, cx, ly + 5.0, k.w) }
+                    else { cell(p, mut v, t, r, k.c, cx + shift, ly, k.w - shift - (if open { 58.0 } else { 0.0 }), potion.face.LINE) }
+                    if open {
+                        let on = hot == potion.face.Hit.Open(d)
+                        outline(mut v, cx + k.w - 62.0, ly + 4.0, 56.0, 24.0, if on { p.ink.hover } else { p.ink.paper }, p.ink.rule, 1.0, 5.0)
+                        write_mid(mut v, "OPEN", cx + k.w - 62.0, ly + 4.0, 56.0, 24.0, p.ink.soft, 11.5, ui.FACE_MEDIUM)
+                    }
+                }
+                fill(mut v, x, ly + l.h - 1.0, end, 1.0, p.ink.rule, 0.0)
+            }
+        }
+    }
+    if live && s.drag is .Rows { moved: true, .. } {
+        if s.over_lane is .Some(to) { let gy = if to < f.rows.len() { let (top, _h) = f.row_at(to); top } else if to > 0 { let (top, h) = f.row_at(to - 1); top + h } else { 0.0 }; fill(mut v, x, y + gy - 2.0, end, 4.0, p.ink.accent.with_alpha(0.5), 2.0) }
+    }
+    if live && !list && !f.rows.is_empty() && a < f.cols.len() && z < f.cols.len() && hi < f.rows.len() { chosen(s, p, mut v, f, t, x, y) }
+    folds(s, p, mut v, at, f, x, y, tall)
+    for (icon, ix, iy) in icons { glyph(s, p, mut v, icon, false, ix, iy, 18.0) }
+}
+
+/// How many rows of a group are not shown yet.
+priv fn left_of(f: potion.face.Face, g: u64) -> u64 { let n: u64 = 0; for o in f.of { if o == g { n += 1 } }; if f.groups[g].rows.len() > n { f.groups[g].rows.len() - n } else { 0 } }
+
+priv fn first_line(f: potion.face.Face, y: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = f.lines.len()
+    while lo < hi { let m = (lo + hi) / 2; if f.lines[m].y + f.lines[m].h < y { lo = m + 1 } else { hi = m } }
+    lo
+}
+
+/// The outline of the selection, or the cell being typed in, over the lines.
+priv fn chosen(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32) {
+    let (lo, hi, a, z) = potion.grid.range(s)
+    if s.edit is .Some(e) && e.at is .Cell { c: real, .. } {
+        let (r, c) = s.cell
+        let k = f.cols[std.num.min(c, f.cols.len() - 1)]
+        let (top, h) = f.row_at(r)
+        outline(mut v, x + k.x - 1.0, y + top - 1.0, k.w + 1.0, h + 1.0, p.ink.paper, p.ink.accent, 2.0, 2.0)
+        field(s, p, mut v, e.f, x + k.x + 10.0, y + top, k.w - 18.0, potion.face.LINE, ui.Font.sized(14.0, ui.FACE_REGULAR), if t.columns[real].kind is .Date { "Date" } else { "" }, t.columns[real].kind is .Number)
+        return
+    }
+    if s.edit is .Some(_) { return }
+    let (top, _h) = f.row_at(lo)
+    let (last, h) = f.row_at(hi)
+    let left = f.cols[a].x
+    outline(mut v, x + left - 1.0, y + top - 1.0, f.cols[z].x + f.cols[z].w - left + 1.0, last + h - top + 1.0, ui.Color.clear(), if s.typing { p.ink.accent } else { p.ink.faint }, 2.0, 2.0)
+}
+
+/// Choices over as many lines as they need.
+priv fn pills(p: Pen, mut v: ui.View<potion.app.Msg>, t: potion.table.Table, r: u64, c: u64, x: f32, y: f32, w: f32) {
+    if t.rows[r].cells[c] == "" { return }
+    let room = w - potion.face.PAD * 2.0 + 4.0
+    let at: f32 = 0.0
+    let line: f32 = 0.0
+    for one in t.rows[r].cells[c].split(", ") {
+        let n = std.num.min(v.measure_text(one, ui.Font.sized(13.5, ui.FACE_REGULAR)) + 22.0, room)
+        if at > 0.0 && at + n - 6.0 > room { at = 0.0; line += 25.0 }
+        let k = t.option_index(c, one)
+        pill(p, mut v, one, if k is .Some(i) { t.columns[c].options[i].color } else { 0 }, x + potion.face.PAD - 2.0 + at, y + line, room)
+        at += n
+    }
+}
+
+/// A row of a list: its name, and what else is shown of it at the right.
+priv fn list_row(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f: potion.face.Face, t: potion.table.Table, r: u64, x: f32, y: f32, h: f32, hot: bool, mut icons: Vec<(str, f32, f32)>) {
+    if hot { fill(mut v, x, y + 1.0, f.w, h - 2.0, p.ink.hover, 4.0) }
+    let row = t.rows[r]
+    let right = x + f.w - 8.0
+    for i in 0..f.cols.len() {
+        let k = f.cols[f.cols.len() - 1 - i]
+        if k.c == 0 || row.cells[k.c] == "" { continue }
+        let w = std.num.min(worth(mut v, t, r, k.c), 220.0)
+        if right - w < x + f.w * 0.4 { break }
+        right -= w
+        cell_small(p, mut v, t, r, k.c, right, y + (h - 21.0) / 2.0, w)
+        right -= 12.0
+    }
+    icons.push((row.icon.clone(), x + 6.0, y + 7.0))
+    let name = if row.cells[0] == "" { "Untitled" } else { row.cells[0].clone() }
+    write(mut v, name, x + 30.0, y, right - x - 36.0, h, if row.cells[0] == "" { p.ink.soft } else { p.ink.text }, 14.0, ui.FACE_MEDIUM)
+    let _ = s
+}
+
+// ---- cards
+
+/// Width of a value drawn small.
+priv fn worth(mut v: ui.View<potion.app.Msg>, t: potion.table.Table, r: u64, c: u64) -> f32 {
+    let col = t.columns[c]
+    let text = small_text(t, r, c)
+    let w = v.measure_text(text, ui.Font.sized(12.5, ui.FACE_REGULAR))
+    if potion.views.many(col) { w * 1.08 + potion.views.parts(t.rows[r].cells[c]).len().to_f32() * 20.0 } else if col.kind is .Select { w * 1.08 + 18.0 } else { w + 2.0 }
+}
+
+priv fn small_text(t: potion.table.Table, r: u64, c: u64) -> str { if t.columns[c].kind is .Check { "✓ ${t.columns[c].name}" } else { potion.grid.shown(t, r, c) } }
+
+/// A value as a card or list shows it.
+priv fn cell_small(p: Pen, mut v: ui.View<potion.app.Msg>, t: potion.table.Table, r: u64, c: u64, x: f32, y: f32, w: f32) {
+    let col = t.columns[c]
+    let text = t.rows[r].cells[c].clone()
+    if col.kind is .Select { let k = t.option_index(c, text); pill(p, mut v, text, if k is .Some(i) { col.options[i].color } else { 0 }, x, y, w); return }
+    if potion.views.many(col) {
+        let at = x
+        for one in text.split(", ") {
+            if at > x + w - 24.0 { break }
+            let k = t.option_index(c, one)
+            pill(p, mut v, one, if k is .Some(i) { col.options[i].color } else { 0 }, at, y, x + w - at)
+            at += v.measure_text(one, ui.Font.sized(13.5, ui.FACE_REGULAR)) + 21.0
+        }
+        return
+    }
+    write(mut v, small_text(t, r, c), x, y, w, 21.0, p.ink.soft, 12.5, ui.FACE_REGULAR)
+}
+
+/// The box and words of a card.
+priv fn card(p: Pen, mut v: ui.View<potion.app.Msg>, f: potion.face.Face, t: potion.table.Table, k: potion.face.Card, x: f32, y: f32, hot: bool) {
+    let r = f.rows[k.row]
+    let row = t.rows[r]
+    let w = k.at.w
+    fill(mut v, x, y + 1.0, w, k.at.h, ui.Color.from_rgb(0, if p.dark { 0.25 } else { 0.06 }), 9.0)
+    outline(mut v, x, y, w, k.at.h, if hot { if p.dark { p.ink.well } else { p.ink.code } } else { p.ink.card }, p.ink.rule, 1.0, 9.0)
+    if k.cover > 0.0 { fill(mut v, x + 1.0, y + 1.0, w - 2.0, k.cover - 1.0, p.ink.code, 8.0); fill(mut v, x, y + k.cover, w, 1.0, p.ink.rule, 0.0) }
+    let shift = if row.icon != "" { 22.0 } else { 0.0 }
+    let ty = y + k.cover + 10.0
+    let none = row.cells[0] == ""
+    let n: u64 = 1
+    if f.breaks.get_view(potion.face.slot(k.row, 0)) is .Some(ends) && !none {
+        let from: u64 = 0
+        for i in 0..ends.len() { write(mut v, row.cells[0][from..ends[i]], x + 12.0 + shift, ty + i.to_f32() * potion.face.TEXT, w - 20.0 - shift, potion.face.TEXT, p.ink.text, 14.0, ui.FACE_MEDIUM); from = ends[i] }
+        n = ends.len()
+    } else { write(mut v, if none { "Untitled" } else { row.cells[0] }, x + 12.0 + shift, ty, w - 20.0 - shift, potion.face.TEXT, if none { p.ink.soft } else { p.ink.text }, 14.0, ui.FACE_MEDIUM) }
+    let fy = ty + n.to_f32() * potion.face.TEXT + 2.0
+    for c in potion.face.fields(f, t, r) { cell_small(p, mut v, t, r, c, x + 12.0, fy, w - 24.0); fy += 23.0 }
+}
+
+/// What a card has that isn't paint: its picture and its icon.
+priv fn card_art(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f: potion.face.Face, t: potion.table.Table, k: potion.face.Card, x: f32, y: f32) {
+    let r = f.rows[k.row]
+    if k.cover > 0.0 { if s.pics.get_view(potion.face.picture(f, t, r)) is .Some(pic) { filled(mut v, pic, x + 1.0, y + 1.0, k.at.w - 2.0, k.cover - 1.0) } }
+    if t.rows[r].icon != "" { glyph(s, p, mut v, t.rows[r].icon, false, x + 11.0, y + k.cover + 11.0, 17.0) }
+}
+
+/// A picture that fills a box and is cut off evenly at its edges.
+priv fn filled(mut v: ui.View<potion.app.Msg>, pic: potion.app.Pic, x: f32, y: f32, w: f32, h: f32) {
+    let iw = std.num.max(w, h * pic.w / pic.h)
+    let ih = std.num.max(h, w * pic.h / pic.w)
+    let id = pic.id
+    let clip = v.style(ui.Style { clip_children: true, radius: 8.0 })
+    let right = w + (iw - w) / 2.0
+    let low = h + (ih - h) / 2.0
+    pane(mut v, "pic${(x * 4.0).to_i64()} ${(y * 4.0).to_i64()}", x, y, w, h) { mut v, dy => inside(mut v, id, iw, ih, right, low + dy, clip) }
+}
+
+/// A picture whose bottom right corner is at `right`, `low`.
+priv fn inside(mut v: ui.View<potion.app.Msg>, id: ui.ImageId, iw: f32, ih: f32, right: f32, low: f32, clip: ui.StyleId) {
+    v.row("r", ui.Box { w: .Fixed(right), h: .Fixed(std.num.max(low, 1.0)), justify: .End, align: .End, style: clip }) { mut v => v.image("i", ui.Size { w: iw, h: ih }, id) }
+}
+
+priv fn cards(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32, tall: f32) {
+    let hot = potion.grid.hit_in(s, at, s.x, s.y)
+    let up: Option<u64> = if working(s, at) && s.drag is .Card { row, moved: true, .. } { .Some(row) } else { .None }
+    let on: Vec<u64> = []
+    for i in 0..f.cards.len() {
+        let k = f.cards[i]
+        let ky = y + k.at.y
+        if ky > tall || ky + k.at.h < 0.0 || x + k.at.x > 3000.0 || x + k.at.x + k.at.w < 0.0 || f.rows[k.row] >= t.rows.len() || up == .Some(i) { continue }
+        on.push(i)
+        card(p, mut v, f, t, k, x + k.at.x, ky, hot == potion.face.Hit.Card(i))
+    }
+    for i in on { card_art(s, p, mut v, f, t, f.cards[i], x + f.cards[i].at.x, y + f.cards[i].at.y) }
+}
+
+priv fn board(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32, tall: f32) {
+    let hot = potion.grid.hit_in(s, at, s.x, s.y)
+    let w = potion.face.LANE
+    for i in 0..f.lanes.len() {
+        let l = f.lanes[i]
+        let g = f.groups[l.group]
+        let lx = x + l.x
+        let (bg, _fg) = potion.theme.tag(p.dark, g.color)
+        let over = working(s, at) && s.over_lane == .Some(i)
+        fill(mut v, lx, y + 6.0, w, l.foot + (if s.frozen() { 2.0 } else { 32.0 }), if over { p.ink.picked } else if g.choice && g.color != 0 { bg.with_alpha(if p.dark { 0.16 } else { 0.30 }) } else { p.ink.code }, 10.0)
+        let gw = group_name(p, mut v, g, lx + 10.0, y + 15.0, w - 60.0)
+        write(mut v, "${g.rows.len()}", lx + gw + 18.0, y + 15.0, 40.0, 21.0, p.ink.soft, 13.0, ui.FACE_REGULAR)
+        for n in f.lines { if n.kind == potion.face.Kind.More(l.group) { write(mut v, "↓  Load more", lx + 18.0, y + n.y, w - 30.0, n.h, p.ink.soft, 13.0, ui.FACE_REGULAR) } }
+        if !s.frozen() {
+            if hot == potion.face.Hit.LaneAdd(i) { fill(mut v, lx + 8.0, y + l.foot, w - 16.0, 30.0, p.ink.hover, 7.0) }
+            write(mut v, "+  New page", lx + 18.0, y + l.foot, w - 30.0, 30.0, p.ink.soft, 13.5, ui.FACE_REGULAR)
+        }
+    }
+    if !f.hidden.is_empty() {
+        let hx = x + f.lanes.len().to_f32() * (w + potion.face.LANE_GAP) + 12.0
+        write(mut v, "Hidden groups", hx, y + 15.0, 170.0, 21.0, p.ink.soft, 13.0, ui.FACE_MEDIUM)
+        for i in 0..f.hidden.len() {
+            let hy = y + potion.face.LANE_TOP + i.to_f32() * 30.0
+            if hot == potion.face.Hit.Unhide(i) { fill(mut v, hx - 6.0, hy, 176.0, 28.0, p.ink.hover, 6.0) }
+            let gw = group_name(p, mut v, f.hidden[i], hx, hy + 3.0, 130.0)
+            write(mut v, "${f.hidden[i].rows.len()}", hx + gw + 8.0, hy + 3.0, 30.0, 21.0, p.ink.soft, 13.0, ui.FACE_REGULAR)
+        }
+    }
+    cards(s, p, mut v, at, f, t, x, y, tall)
+}
+
+priv fn gallery(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32, tall: f32) {
+    let hot = potion.grid.hit_in(s, at, s.x, s.y)
+    for l in f.lines {
+        if l.kind is .Head(g) { group_head(p, mut v, f.groups[g], x, y + l.y, hot == potion.face.Hit.Fold(g)) }
+        if l.kind is .More(g) { write(mut v, "↓  Load ${std.num.min(left_of(f, g), 50)} more", x + 6.0, y + l.y, 200.0, l.h, p.ink.soft, 13.5, ui.FACE_REGULAR) }
+    }
+    for i in 0..f.lanes.len() {
+        let l = f.lanes[i]
+        let w = if f.cards.is_empty() { 230.0 } else { f.cards[0].at.w }
+        outline(mut v, x + l.x, y + l.foot, w, 42.0, if hot == potion.face.Hit.LaneAdd(i) { p.ink.hover } else { ui.Color.clear() }, p.ink.rule, 1.0, 9.0)
+        write(mut v, "+  New page", x + l.x + 14.0, y + l.foot, w - 20.0, 42.0, p.ink.soft, 13.5, ui.FACE_REGULAR)
+    }
+    cards(s, p, mut v, at, f, t, x, y, tall)
+    folds(s, p, mut v, at, f, x, y, tall)
+}
+
+// ---- days
+
+/// The month, and the buttons to go to another.
+priv fn turns(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, x: f32, y: f32) {
+    let hot = potion.grid.hit_in(s, at, s.x, s.y)
+    write(mut v, f.when, x + 6.0, y + 4.0, 300.0, 26.0, p.ink.text, 15.0, ui.FACE_SEMIBOLD)
+    let w = v.measure_text(f.when, ui.Font.sized(15.0, ui.FACE_SEMIBOLD))
+    if f.undated > 0 { write(mut v, "No date (${f.undated})", x + w + 20.0, y + 4.0, 200.0, 26.0, p.ink.soft, 13.0, ui.FACE_REGULAR) }
+    for b in f.turn {
+        if hot == potion.face.Hit.Turn(b.what) { fill(mut v, x + b.x, y + 4.0, b.w, 26.0, p.ink.hover, 5.0) }
+        write_mid(mut v, match b.what { .Back => "‹", .Next => "›", _ => b.name }, x + b.x, y + (if b.what is .Today { 4.0 } else { 2.0 }), b.w, 26.0, if b.what is .Today { p.ink.text } else { p.ink.soft }, if b.what is .Today { 13.5 } else { 20.0 }, ui.FACE_REGULAR)
+    }
+}
+
+priv fn calendar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32, tall: f32) {
+    turns(s, p, mut v, at, f, x, y)
+    let cw = f.w / 7.0
+    let names: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    for i in 0..7u64 { write_mid(mut v, names[i], x + i.to_f32() * cw, y + 38.0, cw, 20.0, p.ink.soft, 12.0, ui.FACE_REGULAR) }
+    let today = potion.views.today(s.now)
+    let tint = if p.dark { ui.Color.from_rgb(0x202020, 1.0) } else { ui.Color.from_rgb(0xfbfaf9, 1.0) }
+    let last = y
+    for i in 0..f.days.len() {
+        let d = f.days[i]
+        let dx = x + d.at.x
+        let dy = y + d.at.y
+        last = dy + d.at.h
+        if dy > tall || dy + d.at.h < 0.0 { continue }
+        if i % 7 == 0 || i % 7 == 6 { fill(mut v, dx, dy, cw, d.at.h, tint, 0.0) }
+        if working(s, at) && s.over_lane == .Some(i) && s.drag is .Card { .. } { fill(mut v, dx, dy, cw, d.at.h, p.ink.select, 0.0) }
+        fill(mut v, dx, dy, cw, 1.0, p.ink.rule, 0.0)
+        fill(mut v, dx, dy, 1.0, d.at.h, p.ink.rule, 0.0)
+        let date = potion.views.date_of(d.day)
+        let text = if date.day == 1 { "${std.time.month_short(date.month)} 1" } else { "${date.day.to_u64()}" }
+        if d.day == today { fill(mut v, dx + cw - 31.0, dy + 4.0, 24.0, 24.0, potion.theme.named(p.dark, "red") ?? p.ink.accent, 12.0); write_mid(mut v, "${date.day.to_u64()}", dx + cw - 31.0, dy + 4.0, 24.0, 24.0, p.ink.on_accent, 13.5, ui.FACE_REGULAR) }
+        else { write_right(mut v, text, dx, dy + 4.0, cw - 10.0, 24.0, if d.faded { p.ink.faint } else { p.ink.text }, 13.5, ui.FACE_REGULAR) }
+    }
+    fill(mut v, x, last, f.w, 1.0, p.ink.rule, 0.0)
+    fill(mut v, x + f.w - 1.0, y + 62.0, 1.0, last - y - 62.0, p.ink.rule, 0.0)
+    spans(s, p, mut v, at, f, t, x, y, tall)
+}
+
+/// Rows on the days they are on.
+priv fn spans(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32, tall: f32) {
+    let hot = potion.grid.hit_in(s, at, s.x, s.y)
+    let lifted: Option<u64> = if working(s, at) && s.drag is .Card { row, moved: true, .. } { .Some(row) } else { .None }
+    let icons: Vec<(str, f32, f32)> = []
+    for i in 0..f.cards.len() {
+        let k = f.cards[i]
+        let kx = x + k.at.x
+        let ky = y + k.at.y
+        let r = f.rows[k.row]
+        if ky > tall || ky + k.at.h < 0.0 || r >= t.rows.len() || lifted == .Some(i) { continue }
+        outline(mut v, kx, ky, k.at.w, k.at.h, if hot == potion.face.Hit.Card(i) { p.ink.hover } else { p.ink.card }, p.ink.rule, 1.0, 5.0)
+        let row = t.rows[r]
+        let shift = if row.icon != "" { 20.0 } else { 0.0 }
+        // In a timeline a name can run on past a short bar.
+        let room = if f.shape is .Timeline { std.num.max(k.at.w, 260.0) } else { k.at.w }
+        write(mut v, "${if k.ahead { "‹ " } else { "" }}${if row.cells[0] == "" { "Untitled" } else { row.cells[0] }}", kx + 7.0 + shift, ky, room - 12.0 - shift, 26.0, if row.cells[0] == "" { p.ink.soft } else { p.ink.text }, 12.5, ui.FACE_MEDIUM)
+        if shift > 0.0 { icons.push((row.icon.clone(), kx + 6.0, ky + 5.5)) }
+        if f.shape is .Timeline { continue }
+        let fy = ky + 23.0
+        let n: u64 = 0
+        for c in potion.face.fields(f, t, r) { if n == 3 { break }; cell_small(p, mut v, t, r, c, kx + 7.0, fy, k.at.w - 12.0); fy += 20.0; n += 1 }
+    }
+    for (icon, ix, iy) in icons { glyph(s, p, mut v, icon, false, ix, iy, 15.0) }
+}
+
+priv fn timeline(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32, tall: f32) {
+    let today = potion.views.today(s.now)
+    for d in f.days {
+        let dx = x + d.at.x
+        if dx > 3000.0 || dx + d.at.w < 0.0 { continue }
+        if d.faded { fill(mut v, dx, y + d.at.y, d.at.w, d.at.h, p.ink.code, 0.0) }
+        let date = potion.views.date_of(d.day)
+        if date.day == 1 { fill(mut v, dx, y + 40.0, 1.0, d.at.h + 22.0, p.ink.rule, 0.0); write(mut v, std.time.month_long(date.month), dx + 6.0, y + 40.0, 160.0, 20.0, p.ink.text, 12.5, ui.FACE_MEDIUM) }
+        if d.day == today { fill(mut v, dx + 7.0, y + 62.0, 22.0, 20.0, potion.theme.named(p.dark, "red") ?? p.ink.accent, 10.0); fill(mut v, dx + d.at.w / 2.0, y + 82.0, 1.5, d.at.h - 20.0, potion.theme.named(p.dark, "red") ?? p.ink.accent, 0.0) }
+        write_mid(mut v, "${date.day.to_u64()}", dx, y + 62.0, d.at.w, 20.0, if d.day == today { p.ink.on_accent } else { p.ink.soft }, 12.0, ui.FACE_REGULAR)
+    }
+    fill(mut v, x, y + 83.0, f.w, 1.0, p.ink.rule, 0.0)
+    // The month and its buttons stay put while the days go by.
+    turns(s, p, mut v, at, f, if at == "" { x + s.sx } else { x + (s.hub.slid.lookup(at) ?? 0.0) }, y)
+    spans(s, p, mut v, at, f, t, x, y, tall)
+}
+
+/// The card being dragged, above everything.
+priv fn lifted(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f: potion.face.Face) {
+    let .Card { row, dx, dy, moved: true } = s.drag else { return }
+    if row >= f.cards.len() || f.rows[f.cards[row].row] >= s.desk.t.rows.len() { return }
+    let k = f.cards[row]
+    v.col("ghost", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max(s.x - dx, 0.0), top: std.num.max(s.y - dy, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.ink.card), radius: 9.0, border_w: 1.0, border: .Some(p.ink.accent), shadow_blur: 20.0, shadow_dy: 8.0, shadow_alpha: 0.25 })
+        v.stack("card", ui.Box { w: .Fixed(k.at.w), h: .Fixed(k.at.h), style: st }) { mut v =>
+            if f.shape is .Board | .Gallery { card(p, mut v, f, s.desk.t, k, 0.0, 0.0, false); card_art(s, p, mut v, f, s.desk.t, k, 0.0, 0.0) }
+            else { write(mut v, s.desk.t.rows[f.rows[k.row]].cells[0], 8.0, 0.0, k.at.w - 12.0, 26.0, p.ink.text, 12.5, ui.FACE_MEDIUM) }
+            v.spacer("sp", .Fill, .Fill)
+        }
+    }
+}

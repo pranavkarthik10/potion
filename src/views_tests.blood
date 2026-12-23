@@ -1,0 +1,151 @@
+/// What filters, sorts and groups give, checked against what Notion's server gave for the same data.
+namespace potion.views_tests
+
+priv fn day(n: u64) -> str { "2026-12-${if n < 10 { "0" } else { "" }}$n" }
+
+priv fn column(id: str, wire: str, kind: potion.table.ColKind, names: [str]) -> potion.table.Column {
+    let c = potion.table.Column { name: id.clone(), id: id.clone(), wire: wire.clone(), kind }
+    for n in names { c.options.push(potion.table.Choice { name: n.clone() }) }
+    c
+}
+
+/// The twelve made-up chores the server was asked about.
+priv fn chores() -> potion.table.Table {
+    let t = potion.table.Table { columns: [
+        column("title", "title", .Text, [])
+        column("st", "select", .Select, ["Todo", "Doing", "Done"])
+        column("tg", "multi_select", .Text, ["home", "work"])
+        column("nu", "number", .Number, [])
+        column("ck", "checkbox", .Check, [])
+        column("da", "date", .Date, [])
+        column("tx", "text", .Text, [])
+    ] }
+    let st: Vec<str> = ["Todo", "Doing", "Done"]
+    let tg: Vec<str> = ["home", "work", "home, work"]
+    for i in 0..12u64 {
+        t.rows.push(potion.table.Row { id: "r${i + 1}", cells: [
+            "Chore ${i + 1}"
+            if i % 4 != 0 { st[i % 3].clone() } else { "" }
+            if i % 2 == 1 { tg[i % 3].clone() } else { "" }
+            "${(i * 7) % 10}"
+            if i % 3 == 0 { "1" } else { "" }
+            if i % 5 != 0 { day(2 * i + 1) } else { "" }
+            if i % 4 == 0 { "some much longer words" } else { "short" }
+        ] })
+    }
+    t
+}
+
+priv fn got(v: potion.views.View) -> str {
+    let t = chores()
+    let out: str = ""
+    for r in v.rows(t, v.plan(), today(), []) { if out != "" { out.push(",") }; out.push("${r + 1}") }
+    out
+}
+
+priv fn today() -> i64 { potion.views.day_in("2026-12-23") ?? 0 }
+
+priv fn asks(prop: str, op: str, value: str) -> str {
+    got(potion.views.View { query: "{\"filter\":{\"operator\":\"and\",\"filters\":[{\"property\":\"$prop\",\"filter\":{\"operator\":\"$op\"${if value == "" { "" } else { ",\"value\":$value" }}}}]}}" })
+}
+
+priv fn exact(x: str) -> str { "{\"type\":\"exact\",\"value\":\"$x\"}" }
+priv fn on(x: str) -> str { "{\"type\":\"exact\",\"value\":{\"type\":\"date\",\"start_date\":\"$x\"}}" }
+priv fn relative(x: str) -> str { "{\"type\":\"relative\",\"value\":\"$x\"}" }
+priv fn custom(way: str) -> str { "{\"type\":\"relative\",\"value\":\"custom\",\"direction\":\"$way\",\"unit\":\"week\",\"count\":1}" }
+
+test "choices filter as Notion's server does" {
+    assert asks("st", "enum_is", exact("Done")) == "3,6,12"
+    assert asks("st", "enum_is_not", exact("Done")) == "1,2,4,5,7,8,9,10,11"
+    assert asks("st", "is_empty", "") == "1,5,9"
+    assert asks("tg", "enum_contains", exact("home")) == "4,6,10,12"
+    assert asks("tg", "enum_does_not_contain", exact("home")) == "1,2,3,5,7,8,9,11"
+    assert asks("tg", "enum_contains", "[${exact("home")},${exact("work")}]") == "2,4,6,8,10,12"
+}
+
+test "numbers, ticks and words filter as Notion's server does" {
+    assert asks("nu", "number_greater_than", exact("4")) == "2,5,6,8,9,12"
+    assert asks("nu", "number_less_than", "{\"type\":\"exact\",\"value\":4}") == "1,4,7,10,11"
+    assert asks("nu", "number_equals", exact("4")) == "3"
+    assert asks("nu", "number_greater_than_or_equal_to", exact("4")) == "2,3,5,6,8,9,12"
+    assert asks("ck", "checkbox_is", "{\"type\":\"exact\",\"value\":true}") == "1,4,7,10"
+    assert asks("tx", "string_contains", exact("LONGER")) == "1,5,9"
+    assert asks("title", "string_contains", exact("1")) == "1,10,11,12"
+}
+
+test "dates filter as Notion's server does" {
+    assert asks("da", "date_is_before", on("2026-12-09")) == "2,3,4"
+    assert asks("da", "date_is_after", on("2026-12-09")) == "7,8,9,10,12"
+    assert asks("da", "date_is_on_or_before", on("2026-12-09")) == "2,3,4,5"
+    assert asks("da", "date_is_on_or_after", on("2026-12-09")) == "5,7,8,9,10,12"
+    assert asks("da", "is_empty", "") == "1,6,11"
+    assert asks("da", "date_is", relative("today")) == "12"
+    assert asks("da", "date_is_before", relative("today")) == "2,3,4,5,7,8,9,10"
+    assert asks("da", "date_is_within", relative("the_past_week")) == "9,10,12"
+    assert asks("da", "date_is_within", relative("the_next_week")) == "12"
+    assert asks("da", "date_is_within", relative("this_week")) == "12"
+    assert asks("da", "date_is_within", relative("the_past_month")) == "2,3,4,5,7,8,9,10,12"
+    assert asks("da", "date_is_after", relative("one_week_ago")) == "9,10,12"
+    assert asks("da", "date_is_relative_to", custom("past")) == "9,10,12"
+    assert asks("da", "date_is_relative_to", custom("next")) == ""
+}
+
+test "a filter this app can't work out hides nothing and says so" {
+    let v = potion.views.View { query: "{\"filter\":{\"operator\":\"and\",\"filters\":[{\"property\":\"nu\",\"filter\":{\"operator\":\"number_is_prime\",\"value\":${exact("1")}}}]}}" }
+    assert got(v) == "1,2,3,4,5,6,7,8,9,10,11,12"
+    assert v.plan().odd(chores()) == ["nu"]
+    // Each kind of filter that is understood isn't complained about.
+    let fine = potion.views.View { query: "{\"filter\":{\"operator\":\"and\",\"filters\":[{\"property\":\"da\",\"filter\":{\"operator\":\"date_is\",\"value\":${relative("today")}}},{\"property\":\"gone\",\"filter\":{\"operator\":\"x\",\"value\":${exact("1")}}}]}}" }
+    assert fine.plan().odd(chores()).len() == 0
+}
+
+test "nested and separate filters all count" {
+    let either = "{\"operator\":\"or\",\"filters\":[{\"property\":\"st\",\"filter\":{\"operator\":\"enum_is\",\"value\":${exact("Done")}}},{\"property\":\"ck\",\"filter\":{\"operator\":\"checkbox_is\",\"value\":{\"type\":\"exact\",\"value\":true}}}]}"
+    assert got(potion.views.View { query: "{\"filter\":$either}" }) == "1,3,4,6,7,10,12"
+    assert got(potion.views.View { query: "{\"filter\":{\"operator\":\"and\",\"filters\":[$either]}}", format: "{\"property_filters\":[{\"id\":\"a\",\"filter\":{\"property\":\"nu\",\"filter\":{\"operator\":\"number_greater_than\",\"value\":${exact("4")}}}}]}" }) == "6,12"
+}
+
+priv fn sorted(prop: str, way: str) -> str {
+    let order: Vec<str> = []
+    for n in [3u64, 6, 9, 5, 8, 1, 4, 2, 11, 10, 12, 7] { order.push("r$n") }
+    got(potion.views.View { order: order, query: "{\"sort\":[{\"property\":\"$prop\",\"direction\":\"$way\"}]}" })
+}
+
+test "sorting gives the order Notion's server gives" {
+    assert sorted("st", "ascending") == "4,10,7,8,2,11,3,6,12,9,5,1"
+    assert sorted("st", "descending") == "3,6,12,8,2,11,4,10,7,9,5,1"
+    assert sorted("tg", "ascending") == "6,4,10,12,8,2,3,9,5,1,11,7"
+    assert sorted("tg", "descending") == "8,2,6,4,10,12,3,9,5,1,11,7"
+    assert sorted("nu", "ascending") == "1,11,4,7,10,3,6,9,2,12,5,8"
+    assert sorted("da", "ascending") == "2,3,4,5,7,8,9,10,12,6,1,11"
+    assert sorted("da", "descending") == "12,10,9,8,7,5,4,3,2,6,1,11"
+    assert sorted("ck", "ascending") == "3,6,9,5,8,2,11,12,1,4,10,7"
+    assert sorted("tx", "ascending") == "3,6,8,4,2,11,10,12,7,9,5,1"
+    assert sorted("title", "ascending") == "1,2,3,4,5,6,7,8,9,10,11,12"
+}
+
+priv fn dealt(format: str) -> str {
+    let v = potion.views.View { wire: "board", format: format.clone() }
+    let t = chores()
+    let p = v.plan()
+    let out: str = ""
+    if p.group is .Some(g) { for b in potion.views.buckets(t, g, v.rows(t, p, today(), []), today()) { out.push("${b.name}${if b.hidden { "-" } else { "" }}:${b.rows.len()} ") } }
+    out
+}
+
+test "a board's groups keep their order and stay hidden" {
+    assert dealt("{\"board_columns_by\":{\"property\":\"st\",\"type\":\"select\",\"sort\":{\"type\":\"manual\"}},\"board_columns\":[{\"property\":\"st\",\"value\":{\"type\":\"select\",\"value\":\"Done\"}},{\"property\":\"st\",\"hidden\":true,\"value\":{\"type\":\"select\"}},{\"property\":\"st\",\"value\":{\"type\":\"select\",\"value\":\"Todo\"}}]}") == "Done:3 No st-:3 Todo:3 Doing:3 "
+    assert dealt("{\"board_columns_by\":{\"property\":\"ck\",\"type\":\"checkbox\"}}") == "Unchecked:8 Checked:4 "
+    assert dealt("{\"board_columns_by\":{\"property\":\"tg\",\"type\":\"multi_select\"}}") == "No tg:6 home:4 work:4 "
+    assert dealt("{\"board_columns_by\":{\"property\":\"da\",\"type\":\"date\",\"groupBy\":\"month\"}}") == "December 2026:9 No da:3 "
+}
+
+test "columns follow the view's list" {
+    let v = potion.views.View { format: "{\"table_properties\":[{\"property\":\"nu\",\"visible\":true,\"width\":90},{\"property\":\"st\",\"visible\":false},{\"property\":\"title\",\"visible\":true,\"wrap\":true}]}" }
+    let c = v.plan().columns(chores())
+    assert c.len() == 2
+    assert c[0].0 == 3 && c[0].1 == 90 && !c[0].2
+    assert c[1].0 == 0 && c[1].1 == 280 && c[1].2
+    assert potion.views.View {}.plan().columns(chores()).len() == 7
+    assert potion.views.View { wire: "gallery" }.plan().columns(chores()).len() == 1
+}
