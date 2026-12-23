@@ -113,6 +113,8 @@ pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { p
     if ask(mut s, mut r) { s.around.rack.run = .Some(move r); return }
     let p = potion.recipes.plan(r.known, r.seat, potion.templates.moment(s), mut s.net.maker)
     if p.why != "" { s.notice = "This button can only be run in Notion: ${p.why}. Nothing was done."; return }
+    let note = potion.recipes.summary(r.known, r.seat, p)
+    if note != "" && !potion.mac.Mac.confirm("Run this button?", note, "Run") { return }
     r.plan = .Some(move p)
     r.at = 0
     s.around.rack.run = .Some(move r)

@@ -458,3 +458,39 @@ priv fn bare(t: potion.tree.Tree) -> potion.tree.Tree {
     day.drop("date_format")
     .List([bits[0].clone(), move day])
 }
+
+/// The question belongs to Potion, even when the author supplied another one.
+pub fn summary(k: Known, s: Seat, p: Plan) -> str {
+    let out: str = ""
+    let page = k.at(s.page)
+    let title = flat(page.at("properties").at("title"))
+    let here = if title == "" { "this page" } else { q(title) }
+    for d in p.steps {
+        match d {
+            .Edit { props, .. } => out.push("Change ${fields(k.at(page.word("parent_id")), props)} on $here.\n")
+            .Insert { from, .. } => out.push("Insert ${from.len()} ${if from.len() == 1 { "block" } else { "blocks" }} on $here.\n")
+            .Add { coll, props, stencil, .. } => {
+                let db = k.at(coll)
+                let name = flat(db.at("name"))
+                let where = if coll == "" { "Private" } else if name == "" { coll.clone() } else { q(name) }
+                out.push("Create a page in $where")
+                if stencil != "" { out.push(" from a template") }
+                if !props.is_empty() { out.push(" and set ${fields(db, props)}") }
+                out.push(".\n")
+            }
+            .Web(url) => out.push("Open ${q(url)} in your browser.\n")
+            .Go(_) | .Ask { .. } => {}
+        }
+    }
+    out.trim()
+}
+
+priv fn fields(db: potion.tree.Tree, props: [(str, potion.tree.Tree)]) -> str {
+    let out: str = ""
+    for (key, _v) in props {
+        let name = db.at("schema").at(key).word("name")
+        if out != "" { out.push(", ") }
+        out.push(q(if name == "" { key.clone() } else { name.clone() }))
+    }
+    out
+}
