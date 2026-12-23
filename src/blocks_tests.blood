@@ -394,3 +394,51 @@ test "what Notion finds out about a bookmark doesn't end undo" {
         assert s.ed.undo_once() && drawn(s) == "0 Body"
     }
 }
+
+priv fn at(mut s: potion.app.State, b: u64, o: u64) { s.caret_to(potion.doc.Pos { b, o }, false) }
+
+test "Return, Tab and Backspace in toggles, callouts and columns" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let none = ui.Mods {}
+        let shift = ui.Mods { shift: true }
+        // An open toggle takes a new line inside, a closed one after it.
+        let open = b(.Toggle, 0, "T")
+        open.open = true
+        let s = begin([open.clone(), b(.Body, 1, "in"), b(.Body, 0, "after")])
+        at(mut s, 1, 1); key(mut s, .Enter, none)
+        assert drawn(s) == "0 Toggle T, 1 Body, 1 Body in, 0 Body after"
+        s = begin([b(.Toggle, 0, "T"), b(.Body, 1, "in"), b(.Body, 0, "after")])
+        at(mut s, 1, 1); key(mut s, .Enter, none)
+        assert drawn(s) == "0 Toggle T, 1 Body in, 0 Toggle, 0 Body after"
+        // Tab goes into the toggle above, Shift-Tab comes out, and an empty last line leaves by Return.
+        s = begin([open.clone(), b(.Body, 1, "in"), b(.Body, 0, "after")])
+        at(mut s, 3, 0); key(mut s, .Tab, none)
+        assert drawn(s) == "0 Toggle T, 1 Body in, 1 Body after"
+        key(mut s, .Tab, shift)
+        assert drawn(s) == "0 Toggle T, 1 Body in, 0 Body after"
+        at(mut s, 2, 2); key(mut s, .Enter, none); key(mut s, .Enter, none)
+        assert drawn(s) == "0 Toggle T, 1 Body in, 0 Body, 0 Body after"
+        // Backspace at the start of a toggle makes it text and keeps what is in it.
+        s = begin([open.clone(), b(.Body, 1, "in")])
+        at(mut s, 1, 0); key(mut s, .Backspace, none)
+        assert drawn(s) == "0 Body T, 1 Body in"
+        // The first line of a callout: Backspace takes the box away. Return on an empty last line leaves it.
+        s = begin([b(.Box, 0, ""), b(.Body, 1, "a"), b(.Body, 1, "b")])
+        at(mut s, 3, 1); key(mut s, .Enter, none)
+        assert drawn(s) == "0 Box, 1 Body a, 1 Body b, 1 Body"
+        key(mut s, .Enter, none)
+        assert drawn(s) == "0 Box, 1 Body a, 1 Body b, 0 Body"
+        at(mut s, 2, 0); key(mut s, .Backspace, none)
+        assert drawn(s) == "0 Body a, 0 Body b, 0 Body"
+        // Nothing typed at the edge of a column joins the one beside it, or leaves the row.
+        let row = [b(.Columns, 0, ""), b(.Column, 1, ""), b(.Body, 2, "l"), b(.Column, 1, ""), b(.Body, 2, "r"), b(.Body, 0, "z")]
+        s = begin(row)
+        let was = drawn(s)
+        at(mut s, 5, 0); key(mut s, .Backspace, none); key(mut s, .Tab, shift)
+        assert drawn(s) == was
+        at(mut s, 5, 1); key(mut s, .Enter, none)
+        assert drawn(s) == "0 Columns, 1 Column, 2 Body l, 1 Column, 2 Body r, 2 Body, 0 Body z"
+        key(mut s, .Enter, none)
+        assert drawn(s) == "0 Columns, 1 Column, 2 Body l, 1 Column, 2 Body r, 2 Body, 2 Body, 0 Body z"
+    }
+}
