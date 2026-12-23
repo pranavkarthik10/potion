@@ -107,12 +107,36 @@ pub fn text(was: str, theirs: str, mine: str) -> str {
         if kt is .Some(_) { jt += 1 }
         if km is .Some(_) { jm += 1 }
         if kt is .Some(x) && km is .Some(y) {
-            let how = if m[y].how == a[i].how { t[x].how.clone() } else { m[y].how.clone() }
+            let how = looks(a[i].how, t[x].how, m[y].how).0
             out.push(Bit { t: a[i].t.clone(), how: move how })
         }
     }
     write(out)
 }
+
+/// How a letter looks after two people changed that: every style either gave it, less what either took away.
+/// And whether both gave it something it can have only one of, such as an address.
+priv fn looks(was: str, theirs: str, mine: str) -> (str, bool) {
+    if theirs == mine || mine == was { return (theirs.clone(), false) }
+    if theirs == was { return (mine.clone(), false) }
+    let (a, t, m) = (marks(was), marks(theirs), marks(mine))
+    let out = t.filter({ x => m.contains(x) || !a.contains(x) })
+    let two = false
+    for x in m {
+        if a.contains(x) || out.contains(x) { continue }
+        // Bold and the like say no more than their name, so they are never two of one kind.
+        let name = head(x)
+        if out.any({ y => head(y) == name && !a.contains(y) }) { two = true }
+        out.retain({ y => head(y) != name })
+        out.push(x.clone())
+    }
+    if out.is_empty() { return ("", two) }
+    let all: str = ""
+    for x in out { if all != "" { all.push(",") }; all.push(x) }
+    ("[$all]", two)
+}
+priv fn marks(how: str) -> Vec<str> { let out: Vec<str> = []; for x in potion.tree.parse(how).items() { out.push(x.write()) }; out }
+priv fn head(mark: str) -> str { let t = potion.tree.parse(mark).items(); if t.is_empty() { "" } else { t[0].text() } }
 
 /// The words alone, for tests and messages.
 pub fn words(text: str) -> str { let out: str = ""; for b in bits(text) { out.push(b.t) }; out }
@@ -139,6 +163,8 @@ pub fn clash(was: str, theirs: str, mine: str) -> bool {
         if kt is .Some(k) { while jt < k { said_t.push(t[jt].t); jt += 1; new_t = true } }
         if km is .Some(k) { while jm < k { said_m.push(m[jm].t); jm += 1; new_m = true } }
         if i < a.len() {
+            // Two addresses for the same words can't be put together either.
+            if kt is .Some(x) && km is .Some(y) { if looks(a[i].how, t[x].how, m[y].how).1 { return true } }
             if kt is .Some(_) { said_t.push(a[i].t); jt += 1 } else { new_t = true; less = true }
             if km is .Some(_) { said_m.push(a[i].t); jm += 1 } else { new_m = true; less = true }
         }
@@ -184,6 +210,19 @@ pub fn holds(was: str, next: str, now: str) -> Found {
         let near: str = ""
         for k in i.saturating_sub(4)..std.num.min(to + 4, n.len()) { near.push(n[k].t) }
         if near.len() < 5 || count(after, near) <= count(before, near) { sure = false }
+        i = to
+    }
+    // What was taken out has to be out as well, or only a part of the change is there.
+    let o = bits(was)
+    let kept = went(o, n)
+    i = 0
+    while i < o.len() {
+        if kept[i] is .Some(_) { i += 1; continue }
+        let to = i
+        while to < o.len() && kept[to] is .None { to += 1 }
+        let near: str = ""
+        for k in i.saturating_sub(4)..std.num.min(to + 4, o.len()) { near.push(o[k].t) }
+        if count(after, near) >= count(before, near) { sure = false }
         i = to
     }
     // Taking the same words away twice does no harm.

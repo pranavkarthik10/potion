@@ -161,7 +161,7 @@ pub fn passed(mut s: potion.app.State) needs { std.sys.Fs } {
     let these: Vec<(str, str, str)> = []
     let _: Option<()> = try touched_by(t.ops, mut these)
     for (table, id, space) in these {
-        t.seen.push(Seen { id: id.clone(), ver: s.net.over.version(table, id) })
+        t.seen.push(Seen { id: id.clone(), ver: std.num.max(s.net.over.version(table, id), s.around.live.looked.lookup(id) ?? -1) })
         if !s.net.touched.any({ y => y.1 == id }) { s.net.touched.push((table.clone(), id.clone(), space.clone())) }
     }
     for x in std.mem.take(mut s.net.also) { if !s.net.touched.any({ y => y.1 == x.1 }) { s.net.touched.push(x.clone()) } }

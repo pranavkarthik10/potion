@@ -142,8 +142,8 @@ priv fn relating(c: potion.table.Column, space: str) -> str {
 }
 
 /// Whether two values say the same, where Notion has several ways to say nothing.
-priv fn same(a: str, b: str) -> bool { a == b || (nothing(a) && nothing(b)) }
-priv fn nothing(v: str) -> bool { v == "null" || v == "[]" || v == "[[\"\"]]" || v == "[[\"No\"]]" }
+priv fn same(wire: str, a: str, b: str) -> bool { a == b || (nothing(wire, a) && nothing(wire, b)) }
+priv fn nothing(wire: str, v: str) -> bool { v == "null" || v == "[]" || v == "[[\"\"]]" || (wire == "checkbox" && v == "[[\"No\"]]") }
 
 /// The type, choices, groups and settings of a column that was already there.
 priv fn alter(old: potion.notion.Item, o: potion.table.Column, c: potion.table.Column, mut item: potion.notion.Item, mut ops: Vec<str>) {
@@ -243,7 +243,7 @@ priv fn rows(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, mu
             for k in 0..t.columns.len() {
                 if t.columns[k].locked { t.rows[r].cells[k] = ""; continue }
                 let v = potion.props.value(t.columns[k], t.rows[r], k)
-                if !nothing(v) { props.push("${q(t.columns[k].id)}:$v") }
+                if !nothing(t.columns[k].wire, v) { props.push("${q(t.columns[k].id)}:$v") }
                 potion.props.start(mut t, r, k)
             }
             let all = list(props)
@@ -265,8 +265,8 @@ priv fn rows(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, mu
             // Nothing to say about an empty cell of a new column.
             // A row or column brought back may have been changed after the moment it is brought back to, so all of it is said.
             let again = at is .None || (from[k] is .None && old.defs.contains(t.columns[k].id))
-            if same(had, has) || (had == "" && nothing(has) && !again) { continue }
-            if t.columns[k].wire == "title" { ops.push(set_text(id, sp, if nothing(has) { "[]" } else { has })) } else { props.push("${q(t.columns[k].id)}:$has") }
+            if same(t.columns[k].wire, had, has) || (had == "" && nothing(t.columns[k].wire, has) && !again) { continue }
+            if t.columns[k].wire == "title" { ops.push(set_text(id, sp, if nothing("title", has) { "[]" } else { has })) } else { props.push("${q(t.columns[k].id)}:$has") }
         }
         if !props.is_empty() { let all = list(props); ops.push(set_props(id, sp, "{${all[1..all.len() - 1]}}")) }
     }

@@ -67,6 +67,8 @@ pub struct Over {
     pub ahead: Vec<str> = []
     /// What records were before the ones that came since the pages were last made from them.
     pub before: Map<str, Rec> = Map.new()
+    /// Those that came for the first time since then.
+    pub born: Map<str, bool> = Map.new()
 }
 
 /// Where a block of a page sits in Notion, and its type there.
@@ -236,6 +238,15 @@ pub fn Over.absorb(mut o: Over, answer: str) -> Vec<str> {
     got
 }
 
+/// The same, saying whether it was a whole answer with records in it.
+pub fn Over.absorb_whole(mut o: Over, answer: str) -> bool {
+    let got: Vec<str> = []
+    if !((try o.absorb_in(answer, mut got)) is .Ok(_)) { return false }
+    let has = try records_in(answer)
+    has is .Ok(true)
+}
+priv fn records_in(answer: str) -> bool fails { std.json.Bad } { !(std.json.Cursor.new(answer).opt_field("recordMap")? is .None) }
+
 priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.json.Bad } {
     let .Some(all) = std.json.Cursor.new(answer).opt_field("recordMap")? else { return }
     for (table, t) in [("block", "b"), ("collection", "c"), ("collection_view", "v"), ("notion_user", "u"), ("discussion", "d"), ("comment", "m")] {
@@ -251,7 +262,7 @@ priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.
             let key = "$t ${r.id}"
             match o.at.lookup(key) {
                 .Some(i) => if o.recs[i].ver < r.ver { got.push(r.id.clone()); if !o.before.contains(key) { let _ = o.before.put(key.clone(), o.recs[i].clone()) }; o.recs[i] = move r }
-                .None => { let _ = o.at.put(move key, o.recs.len()); got.push(r.id.clone()); o.recs.push(move r) }
+                .None => { let _ = o.born.put(key.clone(), true); let _ = o.at.put(move key, o.recs.len()); got.push(r.id.clone()); o.recs.push(move r) }
             }
         }
     }

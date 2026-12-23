@@ -90,8 +90,9 @@ priv fn write(mut s: potion.app.State, x: potion.notion.Item, t: potion.table.Ta
     let p = potion.push.table(mut s.net.maker, x, t, user, s.now.ns / 1_000_000)
     if p.ops.is_empty() { return }
     if s.lib.index(x.id) is .Some(i) { s.lib.notes[i].describe_table(t); s.lib.notes[i].updated = s.now.ns }
+    let (bases, ups) = potion.clash.made_from(mut s, x, p.ops)
     potion.sync.sent(mut s, p.item.clone())
-    potion.sync.send(mut s, x.id, x.space, p.ops.clone())
+    potion.sync.send_with(mut s, x.id, x.space, p.ops.clone(), bases, ups)
     follow(mut s, x.id, true)
 }
 

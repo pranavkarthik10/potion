@@ -397,6 +397,9 @@ pub fn expect_other(mut s: potion.app.State, page: str) { let _ = s.net.hoped.re
 pub fn keep_out(mut s: potion.app.State) needs { std.sys.Fs } { keep(mut s) }
 
 /// Notion won't take an edit. The page goes back to what Notion has, and what was typed is kept as a note.
+/// The same for one that can’t be compared with what is there.
+pub fn turned_down(mut s: potion.app.State) needs { std.sys.Fs } { refused(mut s) }
+
 priv fn refused(mut s: potion.app.State) needs { std.sys.Fs } {
     let page = s.net.out[0].page.clone()
     let left: Vec<Tx> = []

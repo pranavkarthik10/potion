@@ -27,8 +27,8 @@ pub struct Live {
     /// The save whose texts were compared with Notion's, and whether that is being asked.
     checked: str = ""
     checking: bool = false
-    /// Every text a block is known to have had here, so that an old answer isn't taken for a change.
-    had: Map<str, Vec<u64>> = Map.new()
+    /// The version each record had in Notion when it was last looked at before a save.
+    pub looked: Map<str, i64> = Map.new()
     /// What each block was last sent as, until the page is read back.
     pub sent: Map<str, str> = Map.new()
     /// The same for the save that is about to go: what, what it will be, and what it was in Notion.
@@ -174,27 +174,12 @@ pub fn read(mut s: potion.app.State, good: bool, body: str) needs { potion.mac.M
 
 // ---- before a save
 
-/// Every value a thing is known to have had here.
-pub fn note(mut s: potion.app.State, b: Base) { had(mut s, b, b.was); had(mut s, b, b.next) }
-pub fn had(mut s: potion.app.State, b: Base, text: str) { know(mut s, b.name(), text) }
 /// The save that was compared last is in Notion.
 pub fn arrived(mut s: potion.app.State) {
-    for (id, text, theirs) in std.mem.take(mut s.around.live.hopes) {
-        know(mut s, id, theirs)
-        know(mut s, id, text)
+    for (id, text, _) in std.mem.take(mut s.around.live.hopes) {
         let _ = s.around.live.sent.put(id.clone(), text.clone())
     }
 }
-priv fn know(mut s: potion.app.State, name: str, text: str) {
-    let id = name.clone()
-    let all = s.around.live.had.lookup(id) ?? []
-    let print = std.hash.xxh64(text, 5)
-    if all.contains(print) { return }
-    all.push(print)
-    if all.len() > 200 { let _ = all.try_remove(0) }
-    let _ = s.around.live.had.put(id, move all)
-}
-pub fn knew(s: potion.app.State, b: Base, text: str) -> bool { (s.around.live.had.lookup(b.name()) ?? []).contains(std.hash.xxh64(text, 5)) }
 pub fn Base.name(b: Base) -> str { if b.key == "" { b.id.clone() } else { "${b.id} ${b.key}" } }
 
 /// Whether the first save in line can go. If not, its texts are first compared with Notion's.
@@ -205,9 +190,6 @@ pub fn ready(mut s: potion.app.State) -> bool needs { potion.mac.Mac } {
     if s.around.live.checking { return false }
     let about = potion.clash.asks(t)
     if about.is_empty() { return true }
-    // After a restart the texts in line are all there is to go by.
-    for o in s.net.done.clone() { for b in o.bases { note(mut s, b) } }
-    for o in s.net.out.clone() { for b in o.bases { note(mut s, b) } }
     let each: str = ""
     for (table, id) in about { if each != "" { each.push(",") }; each.push("{\"pointer\":{\"table\":${q(table)},\"id\":${q(id)},\"spaceId\":${q(t.space)}},\"version\":-1}") }
     s.around.live.checking = potion.mac.Mac.notion_post("syncRecordValues", "{\"requests\":[$each]}", "around check ${t.id}")
@@ -217,15 +199,27 @@ pub fn ready(mut s: potion.app.State) -> bool needs { potion.mac.Mac } {
 /// Forgets the comparison, when a save has to be sent again later.
 pub fn recheck(mut s: potion.app.State) { s.around.live.checked = "" }
 
+/// Whether what Notion says about a thing is from before a save of it that already arrived.
+pub fn lags(s: potion.app.State, id: str, ver: i64) -> bool { s.net.done.any({ t => t.seen.any({ z => z.id == id && z.ver >= ver }) }) }
+
 /// What Notion has before a save. Changes made there meanwhile are put together with it, or kept to choose from.
 pub fn check(mut s: potion.app.State, id: str, code: str, body: str) needs { potion.mac.Mac, std.sys.Fs } {
     s.around.live.checking = false
     if s.net.out.is_empty() || s.net.out[0].id != id { return }
     if code == "0" || code == "429" || code.starts_with("5") { potion.sync.later(mut s); return }
     if code == "401" { potion.sync.sign_in_again(mut s); return }
-    s.around.live.checked = id.clone()
-    if code != "200" { return }
+    if code != "200" {
+        // Notion won't say what it has. Nothing is sent over what can't be seen, so after a few tries it is put aside.
+        if s.net.tries < 4 { potion.sync.later(mut s) } else { potion.sync.turned_down(mut s) }
+        return
+    }
+    // An answer cut short, or without some of what was asked for, is no answer yet.
     let fresh = potion.notion.Over {}
-    let _ = fresh.absorb(body)
+    let whole = fresh.absorb_whole(body)
+    let about = potion.clash.asks(s.net.out[0])
+    if !whole || (s.net.tries < 3 && about.any({ a => !body.contains(a.1) })) { potion.sync.later(mut s); return }
+    s.around.live.checked = id.clone()
+    // What Notion had just before this save, to tell an answer from before it by.
+    for (table, one) in about { let _ = s.around.live.looked.put(one.clone(), fresh.version(table, one)) }
     potion.clash.settle(mut s, fresh)
 }

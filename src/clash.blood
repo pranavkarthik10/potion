@@ -33,7 +33,29 @@ priv fn made_in(ops: [str]) -> Vec<(str, str)> {
 
 /// Two values that say the same.
 priv fn same(a: str, b: str) -> bool { a == b || (nothing(a) && nothing(b)) }
-priv fn nothing(v: str) -> bool { v == "" || v == "null" || v == "[]" || v == "[[\"\"]]" || v == "[[\"No\"]]" }
+priv fn nothing(v: str) -> bool { v == "" || v == "null" || v == "[]" || v == "[[\"\"]]" }
+/// The same for a box to tick, where not ticked is nothing. Anywhere else “No” is a word like any other.
+priv fn alike(mut s: potion.app.State, r: potion.notion.Rec, key: str, a: str, b: str) -> bool {
+    if same(a, b) { return true }
+    let no = "[[\"No\"]]"
+    if !(a == no && nothing(b)) && !(b == no && nothing(a)) { return false }
+    if key == "properties\x01checked" { return true }
+    let (up, within) = r.up_of()
+    if within != "collection" || !key.starts_with("properties\x01") { return false }
+    let .Some(db) = shown(mut s, "collection", up, []) else { return false }
+    db.column(key[11..]).0 == "checkbox"
+}
+
+priv fn said_in(t: str) -> str { let out: str = ""; for l in t.split("\n") { if !l.starts_with("+") { out.push("$l\n") } }; out }
+
+/// Whether a block that is deleted here is in Notion as it was: the same words, and nothing new in it.
+priv fn as_left(was: str, theirs: str) -> bool {
+    if said_in(was) != said_in(theirs) { return false }
+    let had: Vec<str> = []
+    for l in was.split("\n") { had.push(l.clone()) }
+    for l in theirs.split("\n") { if l.starts_with("+") && !had.contains(l) { return false } }
+    true
+}
 
 priv fn space_record(t: str) -> bool { t == "page" || t == "collection_view_page" || t == "collection_view" || t == "alias" }
 
@@ -72,7 +94,6 @@ pub fn made_from(mut s: potion.app.State, x: potion.notion.Item, ops: [str]) -> 
             let was = potion.merge.plain(potion.push.segments(x.blocks[i], x.links))
             let (ver, own) = bare(mut s, table, id, "", was)
             let b = potion.live.Base { id: id.clone(), was: move was, next: move next, ver, own }
-            potion.live.note(mut s, b)
             out.push(move b)
         } else if cmd == "updateBlockPropertyValue" {
             let to = args.at("primitiveOp").at("args")
@@ -90,7 +111,7 @@ pub fn made_from(mut s: potion.app.State, x: potion.notion.Item, ops: [str]) -> 
 /// The version Notion's own record has here, and whether it says something else than what is on show.
 priv fn bare(mut s: potion.app.State, table: str, id: str, key: str, was: str) -> (i64, bool) {
     let .Some(r) = shown(mut s, table, id, []) else { return (0, true) }
-    (r.version_of(), !same(r.value(key), was))
+    (r.version_of(), !alike(mut s, r, key, r.value(key), was))
 }
 
 priv fn valued(t: potion.tree.Tree) -> str { if t.none() { "" } else { t.write() } }
@@ -99,16 +120,15 @@ priv fn add(mut s: potion.app.State, mut out: Vec<potion.live.Base>, table: str,
     // Without knowing what it was there is nothing to compare.
     let .Some(r) = shown(mut s, table, id, ahead) else { return }
     let was = r.value(key)
-    if same(was, next) && key != "" { return }
+    if key != "" && alike(mut s, r, key, was, next) { return }
     let (ver, own) = bare(mut s, table, id, key, was)
     let b = potion.live.Base { id: id.clone(), was: move was, next: next.clone(), table: table.clone(), key: key.clone(), ver, own }
-    potion.live.note(mut s, b)
     out.push(move b)
 }
 
 /// A block that is deleted, and all in it. Pages go to the Trash, where nothing is lost.
 priv fn going(mut s: potion.app.State, mut out: Vec<potion.live.Base>, top: str, id: str, ahead: [str], deep: u64) {
-    if deep > 30 || out.len() > 600 { return }
+    if deep > 200 || out.len() > 5000 { return }
     let .Some(r) = shown(mut s, "block", id, ahead) else { return }
     if space_record(r.kind_of()) { return }
     let ver = match shown(mut s, "block", id, []) { .Some(z) => z.version_of(), .None => 0i64 }
@@ -146,7 +166,7 @@ pub fn settle(mut s: potion.app.State, fresh: potion.notion.Over) needs { std.sy
     if t.tried {
         // All of it arrived or none, so one thing it made is proof enough.
         let made = made_in(t.ops)
-        if !made.is_empty() { if fresh.version(made[0].0, made[0].1) >= 0 { potion.sync.passed(mut s); return } }
+        if !made.is_empty() { if fresh.version(made[0].0, made[0].1) >= 0 { s.around.live.looked = Map.new(); potion.sync.passed(mut s); return } }
     }
     s.around.live.hopes = []
     let was = t.ops.clone()
@@ -209,21 +229,22 @@ priv fn one(mut s: potion.app.State, fresh: potion.notion.Over, mut t: potion.sy
     let .Some(r) = got else { return }
     let theirs = if ver <= b.ver { if gone { b.was.clone() } else { s.around.live.sent.lookup(b.name()) ?? b.was } } else { r.value(key) }
     if gone {
-        if r.gone() || theirs == b.was || !t.ops.any({ o => o.contains(on) && o.contains("\"alive\":false") }) { return }
+        if r.gone() || potion.live.lags(s, b.id, ver) || as_left(b.was, theirs) || !t.ops.any({ o => o.contains(on) && o.contains("\"alive\":false") }) { return }
         raise(mut s, mut t, potion.live.Base { id: on.clone(), was: b.was.clone(), key: "alive" }, potion.merge.plain(r.value("")))
         return
     }
     // It can also lag behind the save before this one. Then what was sent is what Notion has.
-    if theirs != b.was && b.own && potion.live.knew(s, b, theirs) { theirs = s.around.live.sent.lookup(b.name()) ?? b.was }
+    if theirs != b.was && potion.live.lags(s, b.id, ver) { theirs = s.around.live.sent.lookup(b.name()) ?? b.was }
     let will = b.next.clone()
     let n = s.around.live.hopes.len()
     s.around.live.hopes.push((b.name(), move will, theirs.clone()))
-    if same(theirs, b.was) || same(theirs, b.next) { return }
+    if alike(mut s, r, key, theirs, b.was) || alike(mut s, r, key, theirs, b.next) { return }
     let sort = sort_of(mut s, r, key)
     // What was sent before may have arrived, and have been written on since. It isn't sent over that again.
     if t.tried && sort is .Words {
         let there = potion.merge.holds(b.was, b.next, theirs)
-        if there == .Yes { t.ops = put(t.ops, b, .None); s.around.live.hopes[n].1 = theirs.clone(); return }
+        // What was just looked at has this save in it already.
+        if there == .Yes { let _ = s.around.live.looked.remove(b.id); t.ops = put(t.ops, b, .None); s.around.live.hopes[n].1 = theirs.clone(); return }
         if there == .Unsure { let _ = s.around.live.hopes.try_pop(); raise(mut s, mut t, b, theirs); return }
     }
     let both = match sort {

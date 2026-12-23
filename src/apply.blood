@@ -186,6 +186,8 @@ pub fn Over.shown(o: Over, local: str, at: Map<str, (u64, u64)>, table: str, id:
     if o.before.lookup(key) is .Some(r) { recs.push(r.clone()) }
     else {
         if o.at.lookup(key) is .Some(i) { recs.push(o.recs[i].clone()) }
+        // One that came for the first time since isn't what the page was made from, when the Mac had an older one.
+        if o.born.contains(key) && at.contains(key) { recs = [] }
         if at.lookup(key) is .Some(p) {
             let got = try std.json.decode<Rec>(local[p.0..p.1].clone())
             if got is .Ok(r) { if recs.is_empty() || recs[0].ver < r.ver { recs = [r.clone()] } }
@@ -211,7 +213,9 @@ pub fn Rec.value(r: Rec, key: str) -> str {
         let names = props.keys()
         names.sort_by({ a, b => std.text.cmp(a, b) })
         let out: str = ""
-        for k in names { let v = potion.merge.plain(json(props.at(k))); if v != "[]" && v != "[[\"No\"]]" { out.push("$k $v\n") } }
+        for k in names { let v = potion.merge.plain(json(props.at(k))); if v != "[]" && !(k == "checked" && v == "[[\"No\"]]") { out.push("$k $v\n") } }
+        // And what was put in it.
+        for k in list_of(r.kids) { out.push("+$k\n") }
         return out
     }
     if key == "name" { return potion.merge.plain(r.name) }
@@ -227,6 +231,22 @@ pub fn Over.shown_now(mut o: Over, still: Map<str, bool>) {
     let left = Map.new<str, Rec>()
     for k in o.before.keys() { if still.contains(k[2..]) { if o.before.lookup(k) is .Some(r) { let _ = left.put(k.clone(), r.clone()) } } }
     o.before = move left
+    for k in o.born.keys() { if !still.contains(k[2..]) { let _ = o.born.remove(k) } }
+}
+
+/// The Notion app's records are about to be read anew. What the page on show was made from is kept until it is made again.
+pub fn Over.moving(mut o: Over, local: str, at: Map<str, (u64, u64)>, new: str) {
+    let now = places(new)
+    for key in now.keys() {
+        let .Some(to) = now.lookup(key) else { continue }
+        let .Some(p) = at.lookup(key) else { continue }
+        if o.before.contains(key) || local[p.0..p.1] == new[to.0..to.1] { continue }
+        let got = try std.json.decode<Rec>(local[p.0..p.1].clone())
+        let .Ok(old) = got else { continue }
+        let was = old.clone()
+        if !o.born.contains(key) { if o.at.lookup(key) is .Some(i) { if o.recs[i].ver >= was.ver { was = o.recs[i].clone() } } }
+        let _ = o.before.put(key.clone(), move was)
+    }
 }
 pub fn Rec.kind_of(r: Rec) -> str { r.kind.clone() }
 pub fn Rec.up_of(r: Rec) -> (str, str) { (r.up.clone(), r.within.clone()) }
