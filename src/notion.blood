@@ -65,6 +65,8 @@ pub struct Over {
     pub now: potion.when.Now = potion.when.Now {}
     /// Operations Notion hasn't had yet, or that weren't read back, to show the records with.
     pub ahead: Vec<str> = []
+    /// What records were before the ones that came since the pages were last made from them.
+    pub before: Map<str, Rec> = Map.new()
 }
 
 /// Where a block of a page sits in Notion, and its type there.
@@ -245,7 +247,7 @@ priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.
             if r.id == "" { continue }
             let key = "$t ${r.id}"
             match o.at.lookup(key) {
-                .Some(i) => if o.recs[i].ver < r.ver { got.push(r.id.clone()); o.recs[i] = move r }
+                .Some(i) => if o.recs[i].ver < r.ver { got.push(r.id.clone()); if !o.before.contains(key) { let _ = o.before.put(key.clone(), o.recs[i].clone()) }; o.recs[i] = move r }
                 .None => { let _ = o.at.put(move key, o.recs.len()); got.push(r.id.clone()); o.recs.push(move r) }
             }
         }

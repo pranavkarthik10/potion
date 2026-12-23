@@ -116,3 +116,82 @@ pub fn text(was: str, theirs: str, mine: str) -> str {
 
 /// The words alone, for tests and messages.
 pub fn words(text: str) -> str { let out: str = ""; for b in bits(text) { out.push(b.t) }; out }
+
+priv fn gap(t: str) -> bool { t == " " || t == "\n" || t == "\t" || t == "\u{a0}" }
+
+/// Whether both changed the same words, so that putting the two together would make something neither
+/// wrote. Adding beside each other is no clash, and nor is making the same change.
+pub fn clash(was: str, theirs: str, mine: str) -> bool {
+    let a = bits(was)
+    let t = bits(theirs)
+    let m = bits(mine)
+    if a.is_empty() { return !t.is_empty() && !m.is_empty() && plain(theirs) != plain(mine) }
+    let to_t = went(a, t)
+    let to_m = went(a, m)
+    let (jt, jm) = (0u64, 0u64)
+    // What has become of the words since the last space both kept.
+    let said_t: str = ""
+    let said_m: str = ""
+    let (new_t, new_m, less) = (false, false, false)
+    for i in 0..a.len() + 1 {
+        let kt = if i < a.len() { to_t[i] } else { Option<u64>.Some(t.len()) }
+        let km = if i < a.len() { to_m[i] } else { Option<u64>.Some(m.len()) }
+        if kt is .Some(k) { while jt < k { said_t.push(t[jt].t); jt += 1; new_t = true } }
+        if km is .Some(k) { while jm < k { said_m.push(m[jm].t); jm += 1; new_m = true } }
+        if i < a.len() {
+            if kt is .Some(_) { said_t.push(a[i].t); jt += 1 } else { new_t = true; less = true }
+            if km is .Some(_) { said_m.push(a[i].t); jm += 1 } else { new_m = true; less = true }
+        }
+        let ends = i == a.len() || (gap(a[i].t) && kt is .Some(_) && km is .Some(_))
+        if !ends { continue }
+        if new_t && new_m && less && said_t != said_m { return true }
+        said_t = ""
+        said_m = ""
+        new_t = false
+        new_m = false
+        less = false
+    }
+    false
+}
+
+/// Whether everything one change added is still in a text, and everything it took away is gone. Then it has
+/// arrived, whatever was changed after.
+pub fn holds(was: str, next: str, now: str) -> bool {
+    let a = bits(was)
+    let n = bits(next)
+    let z = bits(now)
+    let from = went(a, n)
+    let on = went(n, z)
+    let old = Vec.filled<bool>(n.len(), false)
+    let less = false
+    for f in from { if f is .Some(k) { old[k] = true } else { less = true } }
+    let more = false
+    for i in 0..n.len() { if !old[i] { more = true; if on[i] is .None { return false } } }
+    // Something only taken away can't be told from this, unless nothing else changed.
+    if !more && less { return plain(next) == plain(now) }
+    more
+}
+
+/// The things in a list of people, pages or choices. Choices are words with commas between them.
+priv fn things(value: str, words: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in potion.tree.parse(value).items() {
+        let first = x.items()
+        if first.is_empty() { continue }
+        if words { for w in first[0].text().split(",") { if w != "" && !out.contains(w) { out.push(w.clone()) } } }
+        else if first[0].text() == "‣" { out.push(x.write()) }
+    }
+    out
+}
+
+/// Two people's changes to such a list: what either added is in it, what either took out is not.
+pub fn lists(was: str, theirs: str, mine: str, words: bool) -> str {
+    let a = things(was, words)
+    let m = things(mine, words)
+    let out = things(theirs, words).filter({ x => m.contains(x) || !a.contains(x) })
+    for x in m { if !a.contains(x) && !out.contains(x) { out.push(x.clone()) } }
+    if out.is_empty() { return "" }
+    let all: str = ""
+    for i in 0..out.len() { if i > 0 { all.push(if words { "," } else { ",[\",\"]," }) }; all.push(out[i]) }
+    if words { "[[${std.json.encode(all)}]]" } else { "[$all]" }
+}

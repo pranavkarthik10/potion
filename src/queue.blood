@@ -1,0 +1,17 @@
+/// What waits to be sent: kept on disk so that a quit or a crash at any moment loses nothing, folded
+/// so that a long time without a connection stays small, and shown as if it had arrived.
+namespace potion.sync
+
+/// The folder for files that wait to be uploaded. They are copies, so the originals can move or go.
+priv fn waiting_dir(root: str) -> str { "$root/.uploads" }
+
+/// Writes a file whole or not at all, for this user only.
+pub fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = std.path.OsPath.from_str("$path.new")
+    let _ = try std.sys.Fs.remove_os(tmp)
+    let fd = std.sys.Fs.open_mode_os(tmp, .CreateNew, 384)?
+    let wrote = try { std.sys.Fs.write_all(fd, text)?; std.sys.Fs.sync(fd, .Ordered)? }
+    std.sys.Fs.close(move fd)?
+    if wrote is .Err(e) { let _ = try std.sys.Fs.remove_os(tmp); fail e }
+    std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(path))?
+}

@@ -159,3 +159,62 @@ priv fn go_ahead(mut recs: Vec<Rec>, ops: [str]) {
     }
     for o in ops { let _ = play(mut recs, mut at, o, true) }
 }
+
+// ---- one record, as it is shown here
+
+/// JSON as Notion would write it, for an operation.
+pub fn json_of(t: potion.tree.Tree) -> str { let out: str = ""; as_is(t, mut out); out }
+
+/// Where each record is in the Notion app's own, by kind and id.
+pub fn places(local: str) -> Map<str, (u64, u64)> {
+    let out = Map.new<str, (u64, u64)>()
+    let from: u64 = 0
+    while from < local.len() {
+        let to = (try local.find_from("\n", from)).ok() ?? local.len()
+        // Each starts as {"t":"b","id":"…"
+        if to > from + 16 { if (try local.find_from("\"", from + 15)) is .Ok(end) { if end < to { let _ = out.put("${local[from + 6..from + 7]} ${local[from + 15..end]}", (from, to)) } } }
+        from = to + 1
+    }
+    out
+}
+
+/// A record as the page on show was made from it: before what arrived since, and with `ops`, which are
+/// on their way, done.
+pub fn Over.shown(o: Over, local: str, at: Map<str, (u64, u64)>, table: str, id: str, ops: [str]) -> Option<Rec> {
+    let key = "${letter_of(table)} $id"
+    let recs: Vec<Rec> = []
+    if o.before.lookup(key) is .Some(r) { recs.push(r.clone()) }
+    else {
+        if o.at.lookup(key) is .Some(i) { recs.push(o.recs[i].clone()) }
+        if at.lookup(key) is .Some(p) {
+            let got = try std.json.decode<Rec>(local[p.0..p.1].clone())
+            if got is .Ok(r) { if recs.is_empty() || recs[0].ver < r.ver { recs = [r.clone()] } }
+        }
+    }
+    let where = Map.new<str, u64>()
+    if !recs.is_empty() { let _ = where.put(key.clone(), 0) }
+    for x in ops { if x.contains(id) { let _ = play(mut recs, mut where, x, true) } }
+    let .Some(i) = where.lookup(key) else { return .None }
+    .Some(recs[i].clone())
+}
+
+/// A record as the servers last gave it.
+pub fn Over.record(o: Over, table: str, id: str) -> Option<Rec> { if o.at.lookup("${letter_of(table)} $id") is .Some(i) { .Some(o.recs[i].clone()) } else { .None } }
+
+/// One thing a record says, always written the same way. `key` is empty for its text, or a field and what is
+/// wanted in it, parted by `\x01`.
+pub fn Rec.value(r: Rec, key: str) -> str {
+    if key == "" || key == "alive" { let t = potion.tree.parse(r.props).at("title"); return if t.none() { "[]" } else { potion.merge.plain(json(t)) } }
+    if key == "name" { return potion.merge.plain(r.name) }
+    if key == "type" { return quoted(r.kind) }
+    let .Ok(k) = (try key.find("\x01")) else { return "" }
+    let v = potion.tree.parse(r.field(key[..k])).at(key[k + 1..])
+    if v.none() { "" } else { v.write() }
+}
+pub fn Rec.kind_of(r: Rec) -> str { r.kind.clone() }
+pub fn Rec.up_of(r: Rec) -> (str, str) { (r.up.clone(), r.within.clone()) }
+pub fn Rec.gone(r: Rec) -> bool { r.dead }
+pub fn Rec.edit(r: Rec) -> (i64, str) { (r.edited, r.by.clone()) }
+pub fn Rec.space_of(r: Rec) -> str { r.space.clone() }
+/// What a database says of one of its columns: its type and its name.
+pub fn Rec.column(r: Rec, id: str) -> (str, str) { let c = potion.tree.parse(r.schema).at(id); (c.word("type"), c.word("name")) }
