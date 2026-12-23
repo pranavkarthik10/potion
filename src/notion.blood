@@ -195,7 +195,10 @@ struct Page {
 /// A Notion id as the name of a note here, so copying twice finds the same note.
 pub fn note_id(id: str) -> str { "n${id.replace("-", "")}" }
 
-priv fn list_of(json: str) -> Vec<str> { (try std.json.decode<Vec<str>>(json)).ok() ?? [] }
+priv fn list_of(json: str) -> Vec<str> {
+    if json == "" || json == "[]" { return [] }
+    (try std.json.decode<Vec<str>>(json)).ok() ?? []
+}
 
 // ---- finding what to copy
 
@@ -337,6 +340,37 @@ priv fn yes(format: str, key: str) -> bool {
     got ?? false
 }
 
+priv struct PageFormat {
+    icon: str = ""
+    cover: str = ""
+    cover_at: f32 = 0.0
+    wide: bool = false
+    locked: bool = false
+    small: bool = false
+    font: str = ""
+}
+
+priv fn page_format_in(format: str) -> PageFormat fails { std.json.Bad } {
+    let f = PageFormat {}
+    let c = std.json.Cursor.new(format)
+    while c.next_field()? is .Some(entry) {
+        let k = entry.key_str()?
+        if k == "page_icon" { if entry.value.kind()? is .Str { f.icon = entry.value.as_str()? } }
+        else if k == "page_cover" { if entry.value.kind()? is .Str { f.cover = entry.value.as_str()? } }
+        else if k == "page_cover_position" { if entry.value.kind()? is .Number { f.cover_at = entry.value.as_f64()?.to_f32() } }
+        else if k == "page_full_width" { if entry.value.kind()? is .Bool { f.wide = entry.value.as_bool()? } }
+        else if k == "block_locked" { if entry.value.kind()? is .Bool { f.locked = entry.value.as_bool()? } }
+        else if k == "page_small_text" { if entry.value.kind()? is .Bool { f.small = entry.value.as_bool()? } }
+        else if k == "page_font" { if entry.value.kind()? is .Str { f.font = entry.value.as_str()? } }
+    }
+    f
+}
+
+priv fn page_format(format: str) -> PageFormat {
+    if format == "" || format == "{}" { return PageFormat {} }
+    (try page_format_in(format)).ok() ?? PageFormat {}
+}
+
 /// The emoji or picture beside a page's name.
 fn Index.icon(ix: Index, id: str) -> str {
     if ix.colls.lookup(id) is .Some(k) { return ix.recs[k].icon.clone() }
@@ -352,49 +386,55 @@ priv fn index(text: str, over: Over, mut bad: u64) -> Index {
     while from < text.len() {
         let to = (try text.find_from("\n", from)).ok() ?? text.len()
         if to > from {
-            let got = try std.json.decode<Rec>(text[from..to].clone())
+            let line: view str = text[from..to]
+            let got = try std.json.decode<Rec>(line)
             match got {
-                .Ok(r) => ix.recs.push(r.clone())
+                .Ok(r) => ix.recs.push(move r)
                 .Err(_) => bad += 1
             }
         }
         from = to + 1
     }
-    let used = Map.new<str, bool>()
-    for i in 0..ix.recs.len() {
-        let key = "${ix.recs[i].t} ${ix.recs[i].id}"
-        let .Some(k) = over.at.lookup(key) else { continue }
-        if over.recs[k].ver >= ix.recs[i].ver { ix.recs[i] = over.recs[k].clone() }
-        let _ = used.put(move key, true)
+    if !over.recs.is_empty() {
+        let used = Map.new<str, bool>()
+        for i in 0..ix.recs.len() {
+            let key = "${ix.recs[i].t} ${ix.recs[i].id}"
+            let .Some(k) = over.at.lookup(key) else { continue }
+            if over.recs[k].ver >= ix.recs[i].ver { ix.recs[i] = over.recs[k].clone() }
+            let _ = used.put(move key, true)
+        }
+        for r in over.recs { if !used.contains("${r.t} ${r.id}") { ix.recs.push(r.clone()) } }
     }
-    for r in over.recs { if !used.contains("${r.t} ${r.id}") { ix.recs.push(r.clone()) } }
     if !over.ahead.is_empty() { go_ahead(mut ix.recs, over.ahead) }
     for i in 0..ix.recs.len() {
-        let id = ix.recs[i].id.clone()
-        let up = ix.recs[i].up.clone()
-        let t = ix.recs[i].t.clone()
+        let t: view str = ix.recs[i].t
         if t == "b" {
             // Two accounts on one Mac can each hold a copy; prefer the one that is not deleted.
-            let better = match ix.blocks.lookup(id) { .Some(old) => ix.recs[old].dead && !ix.recs[i].dead, .None => true }
-            if better { let _ = ix.blocks.put(id, i) }
+            let better = match ix.blocks.lookup(ix.recs[i].id) { .Some(old) => ix.recs[old].dead && !ix.recs[i].dead, .None => true }
+            if better { let _ = ix.blocks.put(ix.recs[i].id.clone(), i) }
         }
         else if t == "c" {
-            let better = match ix.colls.lookup(id) { .Some(old) => ix.recs[old].dead && !ix.recs[i].dead, .None => true }
-            if better { let _ = ix.colls.put(id, i) }
+            let better = match ix.colls.lookup(ix.recs[i].id) { .Some(old) => ix.recs[old].dead && !ix.recs[i].dead, .None => true }
+            if better { let _ = ix.colls.put(ix.recs[i].id.clone(), i) }
         }
-        else if t == "u" { let _ = ix.users.put(id, i) }
-        else if t == "v" && !ix.recs[i].dead { ix.views.push_entry(up, i) }
-        else if t == "d" { ix.talks.push_entry(up, i) }
-        else if t == "m" { let _ = ix.remarks.put(id, i) }
+        else if t == "u" { let _ = ix.users.put(ix.recs[i].id.clone(), i) }
+        else if t == "v" && !ix.recs[i].dead { ix.views.push_entry(ix.recs[i].up.clone(), i) }
+        else if t == "d" { ix.talks.push_entry(ix.recs[i].up.clone(), i) }
+        else if t == "m" { let _ = ix.remarks.put(ix.recs[i].id.clone(), i) }
     }
     for i in 0..ix.recs.len() {
-        let r = ix.recs[i].clone()
-        if r.t == "b" && r.within == "collection" && !r.dead && !r.hide && ix.blocks.lookup(r.id) == .Some(i) { ix.rows.push_entry(r.up.clone(), i) }
-        // Notion keeps a workspace's members in a database of its own, which it never lists.
-        if r.t == "b" && r.within == "collection" && r.hide && said(r.format, "system_block_type") == "person_profile_main" {
-            if ix.colls.lookup(r.up) is .Some(k) { ix.recs[k].hide = true }
+        if ix.recs[i].t != "b" { continue }
+        if ix.recs[i].within == "collection" {
+            if !ix.recs[i].dead && !ix.recs[i].hide && ix.blocks.lookup(ix.recs[i].id) == .Some(i) { ix.rows.push_entry(ix.recs[i].up.clone(), i) }
+            // Notion keeps a workspace's members in a database of its own, which it never lists.
+            if ix.recs[i].hide && ix.recs[i].format.contains("person_profile_main") && said(ix.recs[i].format, "system_block_type") == "person_profile_main" {
+                if ix.colls.lookup(ix.recs[i].up) is .Some(k) { ix.recs[k].hide = true }
+            }
         }
-        if r.t == "b" && (r.kind == "collection_view" || r.kind == "collection_view_page") && !r.dead && ix.blocks.lookup(r.id) == .Some(i) { let of = ix.shown(r); if of != "" { ix.shows.push_entry(of, i) } }
+        if (ix.recs[i].kind == "collection_view" || ix.recs[i].kind == "collection_view_page") && !ix.recs[i].dead && ix.blocks.lookup(ix.recs[i].id) == .Some(i) {
+            let of = ix.shown(ix.recs[i])
+            if of != "" { ix.shows.push_entry(move of, i) }
+        }
     }
     ix
 }
@@ -404,8 +444,7 @@ priv fn Index.lost(ix: Index, i: u64) -> bool {
     let at = i
     for _ in 0..200 {
         if ix.recs[at].dead { return true }
-        let up = ix.recs[at].up.clone()
-        let next = if ix.recs[at].within == "collection" { ix.colls.lookup(up) } else { ix.blocks.lookup(up) }
+        let next = if ix.recs[at].within == "collection" { ix.colls.lookup(ix.recs[at].up) } else { ix.blocks.lookup(ix.recs[at].up) }
         let .Some(n) = next else { return false }
         at = n
     }
@@ -420,15 +459,14 @@ fn Index.is_note(ix: Index, i: u64) -> bool {
     }
     if r.t != "b" || (r.hide && !(r.stencil() && ix.keep.contains(r.id))) || !(r.kind == "page" || r.kind == "table") || (ix.lost(i) && !ix.keep.contains(r.id)) { return false }
     // A row with nothing inside it is only a row.
-    !(r.within == "collection" && list_of(r.kids).is_empty() && ix.colls.lookup(r.up) is .Some(_) && !ix.keep.contains(r.id))
+    !(r.within == "collection" && (r.kids == "" || r.kids == "[]" || list_of(r.kids).is_empty()) && ix.colls.lookup(r.up) is .Some(_) && !ix.keep.contains(r.id))
 }
 
 /// The nearest page or database around this one.
 priv fn Index.parent(ix: Index, i: u64) -> str {
     let at = i
     for _ in 0..200 {
-        let up = ix.recs[at].up.clone()
-        let next = if ix.recs[at].within == "collection" { ix.colls.lookup(up) } else { ix.blocks.lookup(up) }
+        let next = if ix.recs[at].within == "collection" { ix.colls.lookup(ix.recs[at].up) } else { ix.blocks.lookup(ix.recs[at].up) }
         let .Some(n) = next else { return "" }
         if ix.is_note(n) && ix.recs[n].kind != "table" { return note_id(ix.recs[n].id) }
         at = n
@@ -470,22 +508,25 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
     ix.keep = keep.to_vec()
     ix.now = over.now
     for i in 0..ix.recs.len() {
-        let r = ix.recs[i].clone()
+        let r = ix.recs[i]
         let own = if r.t == "b" { ix.blocks.lookup(r.id) } else if r.t == "c" { ix.colls.lookup(r.id) } else { Option<u64>.None }
         if own != .Some(i) || !ix.is_note(i) { continue }
         let item = Item { id: note_id(r.id), parent: ix.parent(i), made: r.made * 1_000_000, edited: r.edited * 1_000_000, raw: r.id.clone(), space: r.space.clone(), block: ix.block_of(r) }
         // Only a page opened from the Trash gets this far when it is deleted.
         item.dead = !ix.keep.is_empty() && ix.keep.contains(r.id) && ix.lost(i)
-        item.look.icon = ix.icon(r.id)
-        item.look.cover = said(r.format, "page_cover")
-        item.look.cover_at = amount(r.format, "page_cover_position")
-        item.look.wide = yes(r.format, "page_full_width")
+        let pf = page_format(r.format)
+        item.look.icon = if r.t == "c" { r.icon.clone() }
+            else if r.coll != "" || r.format.contains("collection_pointer") { ix.icon(r.id) }
+            else { pf.icon }
+        item.look.cover = pf.cover
+        item.look.cover_at = pf.cover_at
+        item.look.wide = pf.wide
         item.stencil = r.stencil()
-        item.locked = yes(r.format, "block_locked")
+        item.locked = pf.locked
         if ix.users.lookup(r.who) is .Some(u) { item.who = ix.recs[u].name.clone() }
         if ix.users.lookup(r.by) is .Some(u) { item.by = ix.recs[u].name.clone() }
-        item.look.small = yes(r.format, "page_small_text")
-        item.look.font = said(r.format, "page_font")
+        item.look.small = pf.small
+        item.look.font = pf.font
         if r.t == "c" { item.table = .Some(read_table(ix, r, mut item)) }
         else if r.kind == "table" { item.simple = true; item.table = .Some(simple_table(ix, r, mut item)) }
         else {
@@ -502,20 +543,102 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
             if !ix.talks.is_empty() { let ids: Vec<str> = []; for b in item.blocks { ids.push(b.src.clone()) }; item.talks = talks_on(ix, ids) }
         }
         // A database's own time doesn't move when its rows do.
-        if r.t == "c" { for k in ix.rows.lookup(r.id) ?? [] { item.edited = std.num.max(item.edited, ix.recs[k].edited * 1_000_000) } }
+        if r.t == "c" { if ix.rows.get_view(r.id) is .Some(ks) { for j in 0..ks.len() { item.edited = std.num.max(item.edited, ix.recs[ks[j]].edited * 1_000_000) } } }
         if item.edited == 0 { item.edited = item.made }
         if item.made == 0 { item.made = item.edited }
         item.print = item.printed()
         h.items.push(move item)
     }
-    for k in ix.users.keys() { if ix.recs[ix.users.lookup(k) ?? 0].name != "" { h.people.push((k.clone(), person(ix, k))) } }
+    for k in ix.users.keys_view() { if ix.recs[ix.users.lookup(k) ?? 0].name != "" { h.people.push((k.clone(), person(ix, k))) } }
     h.people.sort_by({ a, b => std.text.cmp(std.text.lower(a.1.shown), std.text.lower(b.1.shown)) })
     potion.reckon.settle(mut h.items, over.now)
     h
 }
 
 /// Grid or board is this app's own choice, so it is left out.
-pub fn Item.printed(x: Item) -> u64 { if x.table is .Some(t) { std.hash.xxh64(std.json.encode(level(t)), 7) } else { std.hash.xxh64("${potion.doc.print_of(x.blocks, x.links)} ${x.look.icon} ${x.look.cover} ${if x.look.cover == "" { 0.0 } else { x.look.cover_at }} ${x.look.wide} ${x.look.small} ${x.look.font}", 7) } }
+pub fn Item.printed(x: Item) -> u64 {
+    if x.table is .Some(t) { table_print(t) }
+    else { std.hash.xxh64("${potion.doc.print_of(x.blocks, x.links)} ${x.look.icon} ${x.look.cover} ${if x.look.cover == "" { 0.0 } else { x.look.cover_at }} ${x.look.wide} ${x.look.small} ${x.look.font}", 7) }
+}
+
+priv fn mix_u64(h: u64, v: u64) -> u64 {
+    let x = h ^ v ^ 0x9e3779b97f4a7c15u64
+    let y = x ^ (x << 13)
+    let z = y ^ (y >> 7)
+    z ^ (z << 17)
+}
+priv fn mix_str(h: u64, s: str) -> u64 {
+    if s == "" { mix_u64(h, 0) } else { mix_u64(std.hash.xxh64(s, h), s.len()) }
+}
+priv fn mix_bool(h: u64, b: bool) -> u64 { mix_u64(h, if b { 1 } else { 0 }) }
+priv fn mix_rich(h: u64, rs: [potion.table.Rich]) -> u64 {
+    let out = mix_u64(h, rs.len())
+    for r in rs {
+        out = mix_str(mix_str(mix_u64(out, r.parts.len()), r.col), r.text)
+        for p in r.parts { out = mix_str(mix_str(mix_str(out, p.shown), p.json), p.icon) }
+    }
+    out
+}
+
+/// Fingerprints a table without cloning or JSON-encoding it, leaving out this app's own `look`.
+priv fn table_print(t: potion.table.Table) -> u64 {
+    let h = mix_str(7u64, t.title)
+    h = mix_u64(h, t.columns.len())
+    for c in t.columns {
+        h = mix_str(h, c.name)
+        let k: u64 = match c.kind { .Text => 1, .Number => 2, .Select => 3, .Check => 4, .Date => 5 }
+        h = mix_u64(mix_u64(h, k), c.width)
+        h = mix_u64(h, c.options.len())
+        for o in c.options { h = mix_str(mix_str(mix_u64(mix_str(h, o.name), o.color), o.id), o.tint) }
+        h = mix_bool(mix_str(mix_str(h, c.id), c.wire), c.locked)
+        h = mix_str(mix_str(mix_str(mix_str(h, c.face.format), c.face.places), c.face.meter), c.face.tint)
+        h = mix_u64(h, c.face.most.to_bits())
+        h = mix_str(mix_str(mix_str(h, c.face.date), c.face.time), c.face.prefix)
+        h = mix_u64(h, c.face.groups.len())
+        for g in c.face.groups {
+            h = mix_str(mix_str(mix_str(mix_u64(h, g.has.len()), g.id), g.name), g.tint)
+            for s in g.has { h = mix_str(h, s) }
+        }
+        h = mix_bool(mix_str(mix_str(mix_bool(mix_str(mix_str(h, c.face.to), c.face.back), c.face.one), c.face.start), c.face.as), c.face.shy)
+        h = mix_str(mix_str(mix_str(mix_str(mix_bool(h, c.hidden), c.shows), c.calc), c.like), c.making)
+    }
+    let has_views = !t.views.is_empty()
+    h = mix_u64(h, t.rows.len())
+    if has_views {
+        let order: Vec<u64> = []
+        for i in 0..t.rows.len() { order.push(i) }
+        order.sort_by({ a, b => std.text.cmp(t.rows[a].id, t.rows[b].id) })
+        for i in order {
+            let r = t.rows[i]
+            h = mix_u64(h, r.cells.len())
+            for cell in r.cells { h = mix_str(h, cell) }
+            h = mix_str(mix_bool(mix_str(mix_str(h, r.page), r.id), r.stencil), r.icon)
+            h = mix_u64(h, r.art.len())
+            for a in r.art { h = mix_str(mix_str(h, a.from), a.url) }
+            h = mix_rich(h, r.rich)
+        }
+    } else {
+        for r in t.rows {
+            h = mix_u64(h, r.cells.len())
+            for cell in r.cells { h = mix_str(h, cell) }
+            h = mix_str(mix_bool(mix_bool(mix_u64(mix_str(mix_str(h, r.page), r.id), r.made.to_u64()), r.fresh), r.stencil), r.icon)
+            h = mix_u64(h, r.art.len())
+            for a in r.art { h = mix_str(mix_str(h, a.from), a.url) }
+            h = mix_rich(h, r.rich)
+        }
+    }
+    h = mix_rich(h, t.headings)
+    h = mix_u64(h, t.views.len())
+    for v in t.views {
+        h = mix_str(mix_str(mix_str(mix_str(mix_str(h, v.id), v.home), v.wire), v.name), v.icon)
+        h = mix_u64(h, v.order.len())
+        for id in v.order { h = mix_str(h, id) }
+        h = mix_str(mix_str(h, v.format), v.query)
+    }
+    h = mix_u64(h, t.away.len())
+    for a in t.away { h = mix_str(h, a) }
+    h
+}
 
 /// A table with what is this app's own choice taken out. With views, they say the order of the rows.
 priv fn level(t: potion.table.Table) -> potion.table.Table {
@@ -604,24 +727,27 @@ priv fn pieces_in(ix: Index, c: std.json.Cursor) -> Vec<Piece> fails { std.json.
         let parts = seg
         let .Some(first) = parts.next_elem()? else { continue }
         let p = Piece { text: first.as_str()? }
-        let first_text = p.text.clone()
         let stands = p.text == "‣" || p.text == "⁍"
+        let first_text = if stands { p.text.clone() } else { "" }
         let token = stands
         let kept: str = ""
         if parts.next_elem()? is .Some(marks) {
             let ms = marks
             while ms.next_elem()? is .Some(m) {
-                let whole = std.text.from_utf8_lossy(m.raw()?)
                 let mk = m
                 let .Some(name) = mk.next_elem()? else { continue }
                 let what = name.as_str()?
+                let extra_mark = !(what == "b" || what == "i" || what == "_" || what == "s" || what == "c" || what == "a")
+                let whole = if extra_mark { std.text.from_utf8_lossy(m.raw()?) } else { "" }
                 let more = mk.next_elem()?
-                if !(what == "b" || what == "i" || what == "_" || what == "s" || what == "c" || what == "a") {
+                if extra_mark {
                     if kept != "" { kept.push(",") }
                     // Always written the same way, so that it can be looked for.
                     if what == "m" { if more is .Some(d) { whole = "[\"m\",${std.json.encode(d.as_str()?)}]" } }
                     kept.push(whole)
-                    if what == "e" || what == "p" || what == "u" || what == "d" || what == "lm" { token = true }
+                    if what == "e" || what == "p" || what == "u" || what == "d" || what == "lm" {
+                        if !token { first_text = p.text.clone(); token = true }
+                    }
                 }
                 if what == "b" { p.marks |= potion.doc.BOLD }
                 else if what == "i" { p.marks |= potion.doc.ITALIC }
@@ -768,19 +894,18 @@ priv fn walk(ix: Index, mut p: Page, kids: [str], deep: u64, up: str) {
     if deep >= potion.doc.MAX_INDENT { p.partial = true; return }
     for id in kids {
         let .Some(i) = ix.blocks.lookup(id) else { p.partial = true; continue }
-        let r = ix.recs[i].clone()
+        let r = ix.recs[i]
         if r.dead { continue }
-        let k = r.kind.clone()
-        let inner = list_of(r.kids)
-        let text = pieces(ix, r.props, "title")
-        let b = potion.doc.Block { src: id.clone(), indent: deep, tone: said(r.format, "block_color") }
-        if b.tone == "default" { b.tone = "" }
+        let k: view str = r.kind
+        let tone = if r.format.contains("block_color") || r.format.contains("\\u") { said(r.format, "block_color") } else { "" }
+        if tone == "default" { tone = "" }
+        let b = potion.doc.Block { src: id.clone(), indent: deep, tone: move tone }
         if k == "page" || k == "table" || k == "collection_view" || k == "collection_view_page" {
-            if ix.opens(id) is .Some(n) { p.sits(id, up, k); b.kind = .Page; b.target = n.clone(); p.blocks.push(move b) }
-            else if !r.hide { p.left += 1; p.sits(id, up, k); p.away(move b, ix.title(id), id) }
+            if ix.opens(id) is .Some(n) { p.sits(id, up, r.kind); b.kind = .Page; b.target = n.clone(); p.blocks.push(move b) }
+            else if !r.hide { p.left += 1; p.sits(id, up, r.kind); p.away(move b, ix.title(id), id) }
             continue
         }
-        p.sits(id, up, k)
+        p.sits(id, up, r.kind)
         if k == "alias" {
             let to = pointed(r.format, "alias_pointer")
             let there = ix.opens(to) ?? (if ix.blocks.contains(to) { note_id(to) } else { "" })
@@ -797,6 +922,7 @@ priv fn walk(ix: Index, mut p: Page, kids: [str], deep: u64, up: str) {
             walk(ix, mut p, list_of(ix.recs[s].kids), deep + 1, ix.recs[s].id)
             continue
         }
+        let inner = list_of(r.kids)
         if k == "column_list" || k == "column" {
             // Columns anywhere but in a row of columns only hold what is in them.
             let row = k == "column_list" && inner.all({ c => match ix.blocks.lookup(c) { .Some(n) => ix.recs[n].dead || ix.recs[n].kind == "column", .None => true } })
@@ -807,12 +933,13 @@ priv fn walk(ix: Index, mut p: Page, kids: [str], deep: u64, up: str) {
             walk(ix, mut p, inner, deep + 1, id)
             continue
         }
-        if kind_of(k) is .Some(kind) {
+        if kind_of(r.kind) is .Some(kind) {
             b.kind = kind
+            let text: Vec<Piece> = if kind is .Math | .Divider | .Toc | .Crumb { [] } else { pieces(ix, r.props, "title") }
             match kind {
                 .Todo => b.done = words(ix, r.props, "checked") == "Yes"
                 .Code => b.target = language(words(ix, r.props, "language"))
-                .Math => { b.target = words(ix, r.props, "title"); text = [] }
+                .Math => { b.target = words(ix, r.props, "title") }
                 .Callout => {
                     b.icon = said(r.format, "page_icon")
                     if text.is_empty() && !inner.is_empty() { b.kind = .Box }
@@ -836,8 +963,8 @@ priv fn walk(ix: Index, mut p: Page, kids: [str], deep: u64, up: str) {
         let open = url.starts_with("https://") || url.starts_with("http://")
         if !open { p.left += 1 }
         b.kind = .Media
-        b.target = "${if open { url } else { "https://www.notion.so/${id.replace("-", "")}" }}\x01${if name == "" { nice(k) } else { name.clone() }}"
-        b.art = .Some(potion.doc.Art { kind: k.clone(), url: move url, name: move name, note: words(ix, r.props, "caption"), about: if k == "button" { said(r.format, "automation_id") } else { words(ix, r.props, "description") }, icon: said(r.format, "bookmark_icon"), cover: said(r.format, "bookmark_cover"), w: amount(r.format, "block_width"), ratio, fill: yes(r.format, "block_page_width") || yes(r.format, "block_full_width"), align: said(r.format, "block_alignment") })
+        b.target = "${if open { url } else { "https://www.notion.so/${id.replace("-", "")}" }}\x01${if name == "" { nice(r.kind) } else { name.clone() }}"
+        b.art = .Some(potion.doc.Art { kind: r.kind.clone(), url: move url, name: move name, note: words(ix, r.props, "caption"), about: if k == "button" { said(r.format, "automation_id") } else { words(ix, r.props, "description") }, icon: said(r.format, "bookmark_icon"), cover: said(r.format, "bookmark_cover"), w: amount(r.format, "block_width"), ratio, fill: yes(r.format, "block_page_width") || yes(r.format, "block_full_width"), align: said(r.format, "block_alignment") })
         p.blocks.push(move b)
         walk(ix, mut p, inner, deep + 1, id)
     }
@@ -904,17 +1031,24 @@ priv fn props_in(schema: str) -> Vec<Prop> fails { std.json.Bad } {
 /// Every view of a database: those of the block it was made in, then those of blocks elsewhere that show it.
 priv fn views_of(ix: Index, r: Rec) -> Vec<potion.views.View> {
     let homes: Vec<u64> = []
-    for b in ix.shows.lookup(r.id) ?? [] { if ix.recs[b].id == r.up { let _ = try homes.insert(0, b) } else { homes.push(b) } }
+    if ix.shows.get_view(r.id) is .Some(bs) {
+        for j in 0..bs.len() { let b = bs[j]; if ix.recs[b].id == r.up { let _ = try homes.insert(0, b) } else { homes.push(b) } }
+    }
     let out: Vec<potion.views.View> = []
     for h in homes {
         let home = ix.recs[h].id.clone()
-        let have = ix.views.lookup(home) ?? []
+        let .Some(have) = ix.views.get_view(home) else { continue }
         let ids = list_of(ix.recs[h].views)
         let order: Vec<u64> = []
-        for id in ids { if have.find_index({ k => ix.recs[k].id == id }) is .Some(k) { order.push(have[k]) } }
-        if ids.is_empty() { order = have.clone() }
+        if ids.is_empty() {
+            for j in 0..have.len() { order.push(have[j]) }
+        } else {
+            for id in ids {
+                for j in 0..have.len() { if ix.recs[have[j]].id == id { order.push(have[j]); break } }
+            }
+        }
         for k in order {
-            let v = ix.recs[k].clone()
+            let v = ix.recs[k]
             // One block can show views of several databases; each goes with its own.
             let of = ix.shown(v)
             if (of != "" && of != r.id) || out.any({ o => o.id == v.id }) { continue }
@@ -941,7 +1075,7 @@ priv fn first_picture(ix: Index, kids: [str], deep: u64) -> str {
     if deep > 4 { return "" }
     for id in kids {
         let .Some(i) = ix.blocks.lookup(id) else { continue }
-        let r = ix.recs[i].clone()
+        let r = ix.recs[i]
         if r.dead { continue }
         if r.kind == "image" { let u = said(r.format, "display_source"); return if u != "" { u } else { words(ix, r.props, "source") } }
         if r.kind != "page" { let u = first_picture(ix, list_of(r.kids), deep + 1); if u != "" { return u } }

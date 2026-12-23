@@ -828,7 +828,7 @@ priv fn State.follow_notion(mut s: State) needs { potion.mac.Mac, std.sys.Fs } {
     potion.sync.find_spots(mut s)
     s.net.over.moving(s.net.local, s.net.spots, text)
     s.notion_print = print
-    s.net.local = text.clone()
+    s.net.local = move text
     s.net.stale = true
 }
 

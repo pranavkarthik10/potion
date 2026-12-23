@@ -433,7 +433,10 @@ int32_t rn_save_to(const uint8_t *name, uint64_t n) {
 uint64_t rn_result(uint8_t *out, uint64_t cap) {
     @autoreleasepool {
         uint64_t n = g_result.length;
-        if (out && n <= cap) [g_result getBytes:out length:n];
+        if (out && n <= cap && (cap > 0 || n == 0)) {
+            if (n > 0) [g_result getBytes:out length:n];
+            g_result = nil;
+        }
         return n;
     }
 }
@@ -565,10 +568,13 @@ int32_t rn_sql(const uint8_t *path, uint64_t pn, const uint8_t *query, uint64_t 
 }
 
 static int32_t run_sql(NSString *file, NSString *query, NSData **got) {
-    if (![NSFileManager.defaultManager fileExistsAtPath:file]) return 0;
+    NSDictionary *attrs = [NSFileManager.defaultManager attributesOfItemAtPath:file error:nil];
+    if (!attrs) return 0;
     sqlite3 *db = NULL;
     sqlite3_stmt *st = NULL;
-    NSMutableData *out = [NSMutableData data];
+    NSUInteger est = (NSUInteger)([attrs fileSize] / 2);
+    if (est > 16 * 1024 * 1024) est = 16 * 1024 * 1024;
+    NSMutableData *out = [NSMutableData dataWithCapacity:est];
     int rc = sqlite3_open_v2(file.fileSystemRepresentation, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, NULL);
     if (rc == SQLITE_OK) {
         // Notion may be writing.
