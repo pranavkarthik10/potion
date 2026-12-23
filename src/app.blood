@@ -193,7 +193,7 @@ pub fn State.body_w(s: State) -> f32 { std.num.max(s.w - s.side_w() - potion.aro
 pub fn State.body_h(s: State) -> f32 { std.num.max(s.h - s.top_h(), 50.0) }
 /// Height of everything above the page.
 pub fn State.top_h(s: State) -> f32 { potion.strip.HIGH + CRUMBS + s.banner_h() + (if s.open != "" && s.is_table() { s.db_head() } else { 0.0 }) }
-pub fn State.banner_h(s: State) -> f32 { if s.notice != "" || s.frozen() { 36.0 } else { 0.0 } }
+pub fn State.banner_h(s: State) -> f32 { if s.notice != "" || s.frozen() || potion.templates.hint(s) != "" { 36.0 } else { 0.0 } }
 pub fn State.index(s: State) -> Option<u64> { if s.open == "" { .None } else { s.lib.index(s.open) } }
 pub fn State.is_table(s: State) -> bool { if s.index() is .Some(i) { s.lib.notes[i].table } else { false } }
 pub fn State.is_notion(s: State) -> bool { if s.index() is .Some(i) { s.lib.notes[i].notion } else { false } }
@@ -298,6 +298,7 @@ pub fn State.list(mut s: State) {
             let m = s.lib.notes[i]
             if m.trashed || m.parent == "" { continue }
             if m.table && s.lib.live.get_view(m.id) is .Some(x) && x.simple { continue }
+            if s.lib.live.get_view(m.id) is .Some(x) && x.stencil { continue }
             kids.push_entry(m.parent.clone(), i)
         }
         let only = potion.sync.shown(s)
@@ -991,7 +992,8 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         potion.cmd.NEW_TABLE => s.make(true, mut c)
         potion.cmd.SIGN_IN => if potion.mac.Mac.notion_ready() { let _ = potion.sync.ask_who(); s.notice = "You’re signed in to Notion." } else { potion.mac.Mac.notion_sign_in() }
         potion.cmd.SIGN_OUT => { potion.mac.Mac.notion_sign_out(); s.signed_in = false; s.net.user = ""; s.notice = "Signed out of Notion." }
-        potion.cmd.SPACES => s.pick_space()
+        potion.cmd.SPACES => s.pick_space(mut c)
+        potion.cmd.SETTINGS => if s.around.prefs is .Some(_) { potion.around.shut(mut s, mut c) } else { potion.settings.open(mut s, .Look, mut c) }
         potion.cmd.SIDEBAR => { s.side = !s.side }
         potion.cmd.FIND => { s.side = true; s.typing = false; c.focus(ui.key("root").child("side").child("lane").child("well").child("find")) }
         potion.cmd.SHOW_TRASH if potion.sync.on(s) => if s.around.bin is .Some(_) { potion.around.shut(mut s, mut c) } else { potion.bin.open(mut s, mut c) }
@@ -1238,8 +1240,9 @@ priv fn State.text_key(mut s: State, key: ui.KeyIn, m: ui.Mods, mut c: ui.Cmds<M
                 'c' => potion.cmd.COPY
                 'v' => potion.cmd.PASTE
                 'a' => potion.cmd.ALL
-                'd' => potion.cmd.BLOCK_COPY
-                '/' => potion.cmd.BLOCK_MENU
+                // The menus have these first, with whatever keys they were given.
+                'd' => if potion.keys.changed(s.around.kept.keys, potion.cmd.BLOCK_COPY) { return false } else { potion.cmd.BLOCK_COPY }
+                '/' => if potion.keys.changed(s.around.kept.keys, potion.cmd.BLOCK_MENU) { return false } else { potion.cmd.BLOCK_MENU }
                 _ => return false
             }
             s.run(id, mut c)
@@ -1392,6 +1395,7 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
         s.ed.blocks[b].open = !s.is_open(b)
         return
     }
+    if potion.buttons.under(s, ev.x, ev.y) is .Some(b) { if clicks == 1 && !ev.mods.shift { potion.buttons.press(mut s, b) }; return }
     if s.on_page(ev.x, ev.y) is .Some(b) && s.ed.blocks[b].kind is .Media {
         // A picture is picked by a click and opened by two.
         let still = s.ed.blocks[b].art is .Some(m) && m.kind == "image"
@@ -1453,7 +1457,7 @@ priv fn State.body_move(mut s: State, ev: ui.InputEvent) needs { potion.layout.M
     if s.block_move(ev) { return }
     if s.over_frame(ev.x, ev.y) is .Some(b) { s.cursor = s.frame_cursor(b, ev.x, ev.y); return }
     if !(potion.panel.hit(s, ev.x, ev.y) is .None) || !(potion.tips.step_at(s, ev.x, ev.y) is .None) { s.cursor = .Pointer; return }
-    let hand = !(s.on_tick(ev.x, ev.y) is .None) || !(s.on_fold(ev.x, ev.y) is .None) || !(s.on_page(ev.x, ev.y) is .None) || s.on_link(ev.x, ev.y) != "" || potion.talk.on_badge(s, ev.x, ev.y) != ""
+    let hand = !(s.on_tick(ev.x, ev.y) is .None) || !(s.on_fold(ev.x, ev.y) is .None) || !(s.on_page(ev.x, ev.y) is .None || potion.buttons.beside(s, ev.x, ev.y)) || s.on_link(ev.x, ev.y) != "" || potion.talk.on_badge(s, ev.x, ev.y) != ""
     s.cursor = if hand { .Pointer } else if s.open == "" || ev.x > s.body_w() - 14.0 { .Default } else { .Text }
 }
 
@@ -1560,12 +1564,17 @@ pub fn State.head_at(s: State, y: f32) -> Option<u64> {
 }
 
 /// Lets a workspace be picked, or all of them at once.
-priv fn State.pick_space(mut s: State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+priv fn State.pick_space(mut s: State, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     if s.net.spaces.is_empty() { return }
     let got = potion.mac.Mac.menu(potion.cmd.spaces_menu(s.net.names, s.net.icons, s.net.spaces.find_index({ p => p == potion.sync.shown(s) })), 12.0, s.h - 60.0)
-    if got == potion.cmd.SPACE_ALL { potion.sync.choose(mut s, potion.sync.ALL) }
-    else if got > potion.cmd.SPACE_ALL && (got - potion.cmd.SPACE_ALL - 1).to_u64() < s.net.spaces.len() { let to = s.net.spaces[(got - potion.cmd.SPACE_ALL - 1).to_u64()].clone(); potion.sync.choose(mut s, to) }
-    else { return }
+    if got == potion.cmd.SETTINGS { s.run(got, mut c); return }
+    if got == potion.cmd.SPACE_ALL { s.go_space(potion.sync.ALL) }
+    else if got > potion.cmd.SPACE_ALL && (got - potion.cmd.SPACE_ALL - 1).to_u64() < s.net.spaces.len() { let to = s.net.spaces[(got - potion.cmd.SPACE_ALL - 1).to_u64()].clone(); s.go_space(to) }
+}
+
+/// Shows the pages of one workspace, or of all of them.
+pub fn State.go_space(mut s: State, space: str) needs { potion.layout.Metrics, std.sys.Fs } {
+    potion.sync.choose(mut s, space)
     s.side_scroll = 0.0
     s.list()
     // Go to a page of that workspace, unless one is open already.
@@ -1703,6 +1712,8 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             potion.strip.keep(mut s)
             potion.side.keep(mut s)
             potion.page.tick(mut s)
+            potion.templates.tick(mut s)
+            potion.buttons.tick(mut s, mut c)
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }
         .Wake => {

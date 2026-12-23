@@ -1,0 +1,53 @@
+/// What Notion's records say about the templates of a database.
+namespace potion.notion
+
+/// A template of a database. `plain` when its name is only words, so it can be typed in as it is.
+pub struct Stencil { pub id: str = "", pub name: str = "", pub icon: str = "", pub plain: bool = false }
+
+/// A template, rather than a page Notion made for its own home screen.
+fn Rec.stencil(r: Rec) -> bool { r.t == "b" && r.hide && !r.dead && r.within == "collection" && said(r.format, "system_block_type") == "" }
+
+/// The templates a database lists, by id.
+pub fn Over.stencil_ids(o: Over, coll: str) -> Vec<str> { if o.at.lookup("c $coll") is .Some(k) { list_of(o.recs[k].kids) } else { [] } }
+
+pub fn Over.stencil(o: Over, id: str) -> Option<Stencil> {
+    let .Some(k) = o.at.lookup("b $id") else { return .None }
+    if !o.recs[k].stencil() { return .None }
+    let title = potion.tree.parse(o.recs[k].props).at("title")
+    let name: str = ""
+    let plain = true
+    for p in title.items() {
+        let bits = p.items()
+        if bits.is_empty() { continue }
+        if bits.len() > 1 { plain = false }
+        // The day a page is made stands in a name as "@Today".
+        let mark = if bits.len() > 1 { bits[1].write() } else { "" }
+        name.push(if bits[0].text() != "‣" { bits[0].text() } else if mark.contains("\"now\"") { "@Now" } else if mark.contains("\"today\"") { "@Today" } else if mark.contains("\"me\"") { "@Me" } else { "@…" })
+    }
+    .Some(Stencil { id: id.clone(), name: name.trim().clone(), icon: said(o.recs[k].format, "page_icon"), plain })
+}
+
+/// The templates of a database that are known here, in Notion's order.
+pub fn Over.stencils(o: Over, coll: str) -> Vec<Stencil> {
+    let out: Vec<Stencil> = []
+    for id in o.stencil_ids(coll) { if o.stencil(id) is .Some(s) { out.push(s.clone()) } }
+    out
+}
+
+/// The template new pages of a database start from: its id, `empty`, or nothing when that was never said.
+pub fn Over.first_stencil(o: Over, coll: str) -> str {
+    let .Some(k) = o.at.lookup("c $coll") else { return "" }
+    stencil_said(o.recs[k].format, "collection_default_template")
+}
+
+/// The same setting of a view.
+pub fn stencil_said(format: str, key: str) -> str {
+    let t = potion.tree.parse(format).at(key)
+    if t.text() == "empty" { "empty" } else { t.word("template_page_id") }
+}
+
+/// One record out of an answer, whole.
+pub fn record_in(body: str, table: str, id: str) -> potion.tree.Tree {
+    let r = potion.tree.parse(body).at("recordMap").at(table).at(id).at("value")
+    if r.at("value").none() { r } else { r.at("value") }
+}

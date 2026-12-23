@@ -58,6 +58,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
         potion.sync.wake(mut s)
         potion.strip.wake(mut s)
         potion.side.wake(mut s)
+        potion.settings.wake(mut s)
         s.dark = potion.mac.Mac.dark()
         potion.mac.Mac.trace("notes folder open")
         run(mut s, std.sys.Env.var_non_empty("POTION_BENCH") is .Some(_))
@@ -82,7 +83,7 @@ priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.
         if !started && r.is_open(ui.app.MAIN) {
             started = true
             potion.mac.Mac.trace("window open")
-            pipe = potion.mac.Mac.start(potion.cmd.bar())
+            pipe = potion.mac.Mac.start(potion.keys.bar(s.around.kept.keys))
             potion.mac.Mac.trace("menus up")
             s.host = r.window_handle(ui.app.MAIN)
             let _ = r.send(mut s, ui.app.MAIN, .Started, { mut s, move m, mut c => act(mut s, move m, mut c) })

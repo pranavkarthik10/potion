@@ -1,0 +1,170 @@
+/// The settings panel, shortcuts and the list of people.
+namespace potion.settings_tests
+
+
+priv fn send(mut s: potion.app.State, move m: potion.app.Msg) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.app.on(mut s, move m, mut c)
+}
+priv fn begin() -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.app.State {}
+    if (try potion.store.Library.open("/n")) is .Ok(l) { s.lib = l.clone() }
+    potion.sync.wake(mut s)
+    potion.strip.wake(mut s)
+    potion.settings.wake(mut s)
+    send(mut s, .Started)
+    s
+}
+priv fn none() -> ui.InputEvent { ui.InputEvent { kind: .Move, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 0.0, 0.0), mods: ui.Mods {}, time_ns: 0 } }
+priv fn press(mut s: potion.app.State, a: potion.settings.Act) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.settings.press(mut s, a, none(), mut c)
+}
+/// Presses a line of the page on show in the middle of its `n`th button, as the mouse would.
+priv fn click(mut s: potion.app.State, text: str, n: u64) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let .Some(p) = s.around.prefs.clone() else { return false }
+    let bits = potion.settings.page(s, p)
+    let .Some(i) = bits.find_index({ b => b.text == text }) else { return false }
+    if n >= bits[i].hots.len() { return false }
+    let h = bits[i].hots[n].clone()
+    let ev = ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: h.x + h.w / 2.0, y: bits[i].y + h.y + h.h / 2.0 - p.scroll, rect: ui.Rect.new(0.0, 0.0, 0.0, 0.0), mods: ui.Mods {}, time_ns: 0 }
+    send(mut s, .Around { m: .Prefs { m: .Sheet { ev } } })
+    true
+}
+priv fn told(mut s: potion.app.State, key: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } { potion.sync.heard(mut s, "around key 200\n$key") }
+
+test "a key is written, drawn and compared the same way whatever the order of its modifiers" {
+    assert potion.keys.same("cs:p", "sc:P") && !potion.keys.same("c:p", "cs:p") && !potion.keys.same("", "")
+    assert potion.keys.same("^s:\u{19}", "s^:\t")
+    assert potion.keys.shown("cs:p") == "⇧⌘P" && potion.keys.shown("^:\t") == "⌃⇥" && potion.keys.shown("c^:\u{f700}") == "⌃⌘↑" && potion.keys.shown("") == ""
+    assert potion.keys.shown(":\u{f708}") == "F5"
+}
+
+test "every command of the menu bar is listed once, and none share a key to begin with" {
+    let all = potion.keys.all()
+    assert all.len() > 60
+    for i in 0..all.len() {
+        assert all[i].id != 0 && all[i].name != "" && all[i].menu != ""
+        for k in i + 1..all.len() { assert all[i].id != all[k].id; assert !potion.keys.same(all[i].first, all[k].first) }
+    }
+}
+
+test "a changed key is in the menus, takes the place of another, and goes back" {
+    let mine: Vec<potion.keys.Key> = []
+    assert potion.keys.bar(mine) == potion.cmd.bar()
+    potion.keys.put(mut mine, potion.cmd.NEW, "cs:d")
+    assert potion.keys.bar(mine).contains("${potion.cmd.NEW}||cs:d|New Page|")
+    let had = potion.keys.clash(mine, potion.cmd.NEW, "c:p")
+    assert had is .Some(o) && o.id == potion.cmd.QUICK
+    potion.keys.put(mut mine, potion.cmd.NEW, "c:p")
+    assert potion.keys.of(mine, potion.cmd.NEW) == "c:p" && potion.keys.of(mine, potion.cmd.QUICK) == ""
+    potion.keys.put(mut mine, potion.cmd.QUICK, "c:p")
+    assert potion.keys.of(mine, potion.cmd.NEW) == "" && !potion.keys.changed(mine, potion.cmd.QUICK)
+    potion.keys.put(mut mine, potion.cmd.NEW, "c:n")
+    assert mine.is_empty()
+}
+
+test "keys that would break typing or macOS are refused" {
+    for k in ["c:q", "c:c", "cs:z", "c:\r", "^:a", ":p", "s:p", "o:p", "c:\u{f702}", "c:"] { assert potion.keys.why_not(k) != "" }
+    for k in ["c:p", "co:k", "^:j", "c^:\u{f700}", ":\u{f708}"] { assert potion.keys.why_not(k) == "" }
+}
+
+test "recording a shortcut warns about a clash first, and it is kept for the next launch" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        send(mut s, .Cmd { id: potion.cmd.SETTINGS })
+        send(mut s, .Around { m: .Prefs { m: .Go { tab: .Keys } } })
+        assert click(mut s, "New Page", 0)
+        assert s.around.prefs is .Some(p) && p.record == potion.cmd.NEW
+        told(mut s, "c:q")
+        assert s.around.prefs is .Some(p) && p.wrong != "" && p.record == potion.cmd.NEW
+        told(mut s, "c:p")
+        assert s.around.prefs is .Some(p) && p.clash is .Some(k) && k.other == "Quick Find"
+        assert s.around.kept.keys.is_empty()
+        assert click(mut s, "New Page", 1)
+        assert potion.keys.of(s.around.kept.keys, potion.cmd.NEW) == "c:p"
+        assert s.around.prefs is .Some(p) && p.record == 0
+        // Escape leaves things alone.
+        assert click(mut s, "New Tab", 0)
+        told(mut s, ":\u{1b}")
+        assert s.around.prefs is .Some(p) && p.record == 0
+        let back = begin()
+        assert potion.keys.of(back.around.kept.keys, potion.cmd.NEW) == "c:p"
+        // Its own button puts it back. Quick Find lost its key to it and gets it from there too.
+        assert click(mut s, "New Page", 0)
+        assert s.around.kept.keys.len() == 1
+        assert click(mut s, "Quick Find", 0)
+        assert s.around.kept.keys.is_empty()
+    }
+}
+
+test "the look and the page to start with are kept" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        send(mut s, .Cmd { id: potion.cmd.NEW })
+        send(mut s, .Body { ev: ui.InputEvent { kind: .Text { text: "One" }, ..none() } })
+        let one = s.open.clone()
+        s.now.ns += 1_000_000_000
+        send(mut s, .Cmd { id: potion.cmd.NEW })
+        send(mut s, .Body { ev: ui.InputEvent { kind: .Text { text: "Two" }, ..none() } })
+        let two = s.open.clone()
+        s.show(one)
+        potion.settings.set_look(mut s, "dark")
+        assert s.dark
+        s.around.tabs_due = true
+        potion.strip.keep(mut s)
+        let last = begin()
+        assert last.around.kept.look == "dark" && last.open == one
+        potion.settings.set_start(mut s, "page", potion.strip.spot(s, two))
+        let there = begin()
+        assert there.open == two && potion.strip.can_go(there, true)
+        potion.settings.set_start(mut s, "top", potion.strip.Spot {})
+        let top = begin()
+        assert top.rows.find_index({ r => r.head == "" }) is .Some(i) && top.lib.notes[top.rows[i].note].id == top.open
+        // A start page that is gone is no trouble.
+        potion.settings.set_start(mut s, "page", potion.strip.Spot { id: "gone" })
+        assert begin().open == one
+        potion.settings.set_look(mut s, "")
+        assert !s.dark
+    }
+}
+
+test "Escape and the workspace menu's command open and close the settings" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        s.net.spaces = ["s1", "s2"]
+        s.net.names = ["Home", "Studio"]
+        assert potion.cmd.spaces_menu(s.net.names, [], .None).contains("${potion.cmd.SETTINGS}||")
+        send(mut s, .Cmd { id: potion.cmd.SETTINGS })
+        assert click(mut s, "Studio", 0)
+        assert potion.sync.shown(s) == "s2"
+        assert click(mut s, "All workspaces", 0)
+        assert potion.sync.shown(s) == ""
+        send(mut s, .Around { m: .Prefs { m: .Sheet { ev: ui.InputEvent { kind: .Key { key: .Escape, repeat: false }, ..none() } } } })
+        assert s.around.prefs is .None
+        send(mut s, .Cmd { id: potion.cmd.SETTINGS })
+        press(mut s, .None)
+        send(mut s, .Cmd { id: potion.cmd.SETTINGS })
+        assert s.around.prefs is .None
+    }
+}
+
+test "people come with their roles, and can be searched" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        s.around.folk.space = "s1"
+        let who: Option<Vec<potion.people.Person>> = try potion.people.members("{\"users\":[{\"userId\":\"a\",\"membershipType\":\"owner\"},{\"userId\":\"b\",\"membershipType\":\"guest\"}]}")
+        s.around.folk.all = who ?? []
+        assert s.around.folk.all.len() == 2
+        potion.sync.heard(mut s, "around faces s1 200\n{\"recordMap\":{\"notion_user\":{\"b\":{\"value\":{\"value\":{\"id\":\"b\",\"name\":\"Ada\",\"email\":\"ada@example.com\"},\"role\":\"reader\"}},\"a\":{\"value\":{\"id\":\"a\",\"name\":\"Grace\",\"email\":\"grace@example.com\"}}}}}")
+        assert !s.around.folk.failed && s.around.folk.all[0].name == "Ada" && potion.people.role_name(s.around.folk.all[1].role) == "Workspace owner"
+        assert s.around.folk.find("grace owner").len() == 1 && s.around.folk.find("example").len() == 2 && s.around.folk.find("zed").is_empty()
+        // What was asked about another workspace is not this one's.
+        potion.sync.heard(mut s, "around folk s2 200\n{\"users\":[]}")
+        assert s.around.folk.all.len() == 2
+        // Addresses are in nothing that is written down.
+        potion.sync.keep_out(mut s)
+        potion.settings.set_look(mut s, "light")
+        for f in ["/n/.notion.json", "/n/.settings.json"] { let t: Option<str> = try std.sys.Fs.read_text(f); assert !(t ?? "").contains("@example") }
+    }
+}

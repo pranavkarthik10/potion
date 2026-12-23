@@ -1,0 +1,173 @@
+/// Templates of a database, on a made-up Notion: the menu, a row from a template, and editing one.
+namespace potion.templates_tests
+
+pub fn online(root: str, first: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.around_tests.begin(root)
+    s.net.user = "me"
+    s.net.spaces = ["sp"]
+    s.signed_in = true
+    let _ = s.net.over.absorb(potion.jobs.world(first))
+    let _ = potion.sync.fresh_items(mut s)
+    let id = potion.notion.note_id(potion.jobs.CC)
+    let _ = s.net.loaded.put(id.clone(), s.now.ns)
+    s.list()
+    s.show(id)
+    s.arrange()
+    s
+}
+
+priv fn act(mut s: potion.app.State, a: potion.templates.Act) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } { let c = ui.Cmds.new<potion.app.Msg>(); potion.templates.act(mut s, a.clone(), mut c) }
+priv fn ops(s: potion.app.State) -> str { let out: str = ""; for t in s.net.out { for o in t.ops { out.push(o); out.push("\n") } }; out }
+/// Lets time pass, and Notion take every save.
+priv fn pass(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    potion.around_tests.send(mut s, .Tick)
+    for _ in 0..s.net.out.len() { potion.sync.heard(mut s, "save 200\n{}") }
+    potion.around_tests.send(mut s, .Tick)
+}
+priv fn new_row(s: potion.app.State) -> u64 { s.desk.t.rows.find_index({ r => r.id != potion.jobs.ROW && !r.stencil }) ?? 99 }
+
+test "the menu lists the templates, and says where new pages start" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/t1", "")
+        let (spec, acts) = potion.templates.lines(s)
+        assert spec.contains("Day @Today") && spec.contains("📋 Weekly") && spec.contains("Empty Page  (default)") && spec.contains("New Template")
+        assert acts.len() == 3 + 1 + 2 + 3 + 3
+        assert s.face() is .Some(f) && f.bar.any({ b => b.what is .Templates })
+        // No view and no count has the templates themselves.
+        assert s.desk.t.rows.len() == 1
+        let t = online("/t1b", "\"collection_default_template\":{\"template_page_id\":\"${potion.jobs.TPL}\"}")
+        let (said, _acts) = potion.templates.lines(t)
+        assert said.contains("📋 Weekly  (default)") && potion.templates.first(t) == potion.jobs.TPL
+    }
+}
+
+test "new pages start from the template picked for the view, or for them all" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/t2", "")
+        act(mut s, .First { id: potion.jobs.TPL, every: false })
+        assert potion.templates.first(s) == potion.jobs.TPL
+        potion.around_tests.send(mut s, .Dismiss)
+        let _ = s.save()
+        let all = ops(s)
+        assert all.contains("\"path\":[\"format\",\"collection_view_default_template\"]") && all.contains("{\"template_page_id\":\"${potion.jobs.TPL}\"}") && !all.contains("other_setting")
+        // For every view: the database says it, and this view, which has a word of its own, says the same.
+        act(mut s, .First { id: "empty", every: true })
+        assert potion.templates.first(s) == "" && ops(s).contains("{\"collection_default_template\":\"empty\"}")
+        assert s.desk.t.views[0].format.contains("\"collection_view_default_template\":\"empty\"") && s.desk.t.views[0].format.contains("other_setting")
+    }
+}
+
+test "a row takes what its template has and it doesn't say itself, and Notion copies the rest" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = online("/t3", "")
+        act(mut s, .Use(potion.jobs.TPL))
+        let n = new_row(s)
+        assert s.desk.t.rows[n].cells[0] == "Weekly" && s.edit is .Some(_)
+        let raw = s.desk.t.rows[n].id.clone()
+        // While the name is typed nothing happens to the row.
+        pass(mut s); pass(mut s)
+        assert s.around.shelf.fills[0].step == 0
+        potion.grid.commit(mut s)
+        s.desk.t.rows[n].cells[2] = "99"
+        potion.around_tests.send(mut s, .Dismiss)
+        let _ = s.save()
+        pass(mut s); pass(mut s)
+        assert s.around.shelf.fills[0].step == 1
+        let mine = potion.jobs.rec(raw, 3, "\"type\":\"page\",\"parent_id\":\"${potion.jobs.CC}\",\"parent_table\":\"collection\",\"properties\":{\"title\":[[\"Weekly\"]],\"nu\":[[\"99\"]]}")
+        potion.sync.heard(mut s, "around fill $raw 200\n{\"recordMap\":{\"block\":{$mine,${potion.jobs.stencil(2)}}}}")
+        let inside = "${potion.jobs.rec("k1", 2, "\"type\":\"header\"")},${potion.jobs.rec("k2", 2, "\"type\":\"embed\"")}"
+        potion.sync.heard(mut s, "around kinds $raw 200\n{\"recordMap\":{\"block\":{$inside}}}")
+        let all = ops(s)
+        // Room of the same type, without which Notion deletes the copies.
+        assert all.contains("\"type\":\"embed\"") && all.contains("\"type\":\"header\"") && !all.contains("\"type\":\"text\"")
+        assert all.contains("\"st\":[[\"Work\"]]") && !all.contains("\"nu\"") && !all.contains("site_id") && !all.contains("\"tv\"")
+        assert all.contains("\"start_date\":\"") && all.contains("\"date_format\":\"relative\"")
+        assert all.contains("\"page_icon\":\"📋\"") && all.contains("\"page_full_width\":true")
+        assert s.around.shelf.fills[0].step == 2 && potion.templates.filling(s, potion.notion.note_id(raw))
+        let kids = s.around.shelf.fills[0].kids.clone()
+        assert kids.len() == 2
+        pass(mut s)
+        assert s.around.shelf.fills[0].step == 3
+        // Copied only when every block is.
+        let one = potion.jobs.rec(kids[0], 5, "\"type\":\"header\",\"parent_id\":\"$raw\",\"parent_table\":\"block\",\"copied_from\":\"k1\"")
+        let two = potion.jobs.rec(kids[1], 5, "\"type\":\"embed\",\"parent_id\":\"$raw\",\"parent_table\":\"block\"")
+        potion.sync.heard(mut s, "around kids $raw 200\n{\"recordMap\":{\"block\":{$one,$two}}}")
+        assert s.around.shelf.fills.len() == 1
+        potion.sync.heard(mut s, "around kids $raw 200\n{\"recordMap\":{\"block\":{$one,${two.replace("\"parent_table\"", "\"copied_from\":\"k2\",\"parent_table\"")}}}}")
+        assert s.around.shelf.fills.is_empty()
+    }
+}
+
+test "a copy Notion refuses leaves no empty lines" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/t4", "")
+        s.around.shelf.fills = [potion.templates.Fill { raw: potion.jobs.ROW, db: potion.notion.note_id(potion.jobs.CC), space: "sp", of: potion.jobs.TPL, step: 3, kids: ["e1", "e2"] }]
+        potion.sync.heard(mut s, "around filled ${potion.jobs.ROW} 500\n{}")
+        assert s.around.shelf.fills.is_empty() && s.notice != ""
+        let all = ops(s)
+        assert all.contains("\"id\":\"e1\"") && all.contains("\"alive\":false") && all.contains("removeChild")
+    }
+}
+
+test "copies Notion deleted are told about" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/t7", "")
+        s.around.shelf.fills = [potion.templates.Fill { raw: potion.jobs.ROW, db: potion.notion.note_id(potion.jobs.CC), space: "sp", of: potion.jobs.TPL, step: 3, kids: ["e1"] }]
+        potion.sync.heard(mut s, "around kids ${potion.jobs.ROW} 200\n{\"recordMap\":{\"block\":{\"e1\":{\"value\":{\"value\":{\"id\":\"e1\",\"version\":4,\"alive\":false,\"type\":\"text\"}}}}}}")
+        assert s.around.shelf.fills.is_empty() && s.notice.contains("couldn’t copy")
+    }
+}
+
+test "copying a row, pasting and an empty page use no template" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/t5", "\"collection_default_template\":{\"template_page_id\":\"${potion.jobs.TPL}\"}")
+        potion.grid.duplicate(mut s, 0)
+        assert s.around.shelf.fills.is_empty()
+        act(mut s, .Use("empty"))
+        assert s.around.shelf.fills.is_empty()
+        potion.grid.commit(mut s)
+        let _ = potion.grid.new_row(mut s, .End(0), "Mine")
+        assert s.around.shelf.fills.len() == 1 && s.desk.t.rows.any({ r => r.cells[0] == "Mine" })
+    }
+}
+
+test "a new template is made and opened, and one that is there can be edited" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/t6", "")
+        act(mut s, .Make)
+        let all = ops(s)
+        assert all.contains("\"is_template\":true") && all.contains("\"path\":[\"template_pages\"],\"command\":\"listAfter\"")
+        assert potion.templates.hint(s).contains("Jobs") && !s.frozen()
+        s.show(potion.notion.note_id(potion.jobs.CC))
+        act(mut s, .Edit(potion.jobs.TPL))
+        s.net.out = []
+        let _ = potion.sync.fresh_items(mut s)
+        let id = potion.notion.note_id(potion.jobs.TPL)
+        let _ = s.net.loaded.put(id.clone(), s.now.ns)
+        assert s.open == id && s.lib.live.lookup(id) is .Some(x) && x.stencil && !x.away
+        assert potion.templates.hint(s) != ""
+        s.arrange()
+        // Its values are beside its name, as a row's are, but it is no row of any view.
+        assert s.panel.props.len() == 3
+        s.show(potion.notion.note_id(potion.jobs.CC))
+        s.arrange()
+        assert potion.grid.shown_rows(s) == 1 && s.desk.t.rows.len() == 2
+        // Opening it all sends nothing.
+        let _ = s.save()
+        assert s.net.out.is_empty()
+        // Deleting it takes it off the list too.
+        if s.lib.index(id) is .Some(i) { potion.sync.trash(mut s, i, true) }
+        assert ops(s).contains("\"path\":[\"template_pages\"],\"command\":\"listRemove\"")
+    }
+}
+
+priv fn told(m: potion.push.Moment, t: str) -> str { if potion.push.settle_words(potion.tree.parse(t), m) is .Some(x) { x.write() } else { "no" } }
+
+test "words that stand for a moment are written out, and unknown ones refuse" {
+    let m = potion.push.Moment { who: "u1", day: "2026-12-23", clock: "09:05", zone: "Asia/Kolkata" }
+    assert told(m, "[[\"a\",[[\"b\"]]],[\"‣\",[[\"tv\",{\"type\":\"me\"}]]]]") == "[[\"a\",[[\"b\"]]],[\"‣\",[[\"u\",\"u1\"]]]]"
+    assert told(m, "[[\"‣\",[[\"tv\",{\"type\":\"now\"}]]]]").contains("\"start_time\":\"09:05\",\"time_zone\":\"Asia/Kolkata\"")
+    assert told(m, "[[\"‣\",[[\"tv\",{\"type\":\"later\"}]]]]") == "no"
+    assert told(m, "[[\"a\",[[\"m\",\"talk\"]]],[\"b\"]]") == "[[\"a\"],[\"b\"]]"
+}

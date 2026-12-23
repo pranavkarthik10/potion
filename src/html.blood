@@ -113,7 +113,7 @@ pub fn table(t: potion.table.Table) -> str {
     let out = "<h1 class=\"title\">${safe(t.title)}</h1><table><thead><tr>"
     for c in t.columns { out.push("<th>${safe(c.name)}</th>") }
     out.push("</tr></thead><tbody>")
-    for r in t.rows { out.push("\n<tr>"); for c in r.cells { out.push("<td>${broken(c)}</td>") }; out.push("</tr>") }
+    for r in t.rows { if r.stencil { continue }; out.push("\n<tr>"); for c in r.cells { out.push("<td>${broken(c)}</td>") }; out.push("</tr>") }
     out.push("</tbody></table>")
     whole(t.title, out)
 }

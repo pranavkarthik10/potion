@@ -16,6 +16,8 @@ static int g_pipe[2] = {-1, -1};
 static NSMutableArray<NSNumber *> *g_queue;
 static NSData *g_result;
 static int32_t g_picked;
+static int32_t g_look;
+static id g_listener;
 
 static NSString *str(const uint8_t *p, uint64_t n) {
     if (!p || n == 0) return @"";
@@ -49,6 +51,9 @@ static NSWindow *front(void) { return NSApp.keyWindow ?: NSApp.mainWindow ?: NSA
 @end
 static RNTarget *g_target;
 void rn_take_drops(void);
+int32_t rn_notion_ready(void);
+void rn_notion_tell(NSString *text);
+static void put_look(void);
 
 // A letter in one of Notion's colours, or on one.
 static NSImage *ink_sample(NSString *name) {
@@ -67,6 +72,19 @@ static NSImage *ink_sample(NSString *name) {
         [@"A" drawAtPoint:NSMakePoint((18 - n.width) / 2, (18 - n.height) / 2) withAttributes:how];
         return YES;
     }];
+}
+
+static void give_key(NSMenuItem *item, NSString *key) {
+    NSUInteger colon = [key rangeOfString:@":"].location;
+    NSString *ch = colon == NSNotFound ? @"" : [key substringFromIndex:colon + 1];
+    NSString *m = ch.length ? [key substringToIndex:colon] : @"";
+    NSEventModifierFlags mask = 0;
+    if ([m containsString:@"c"]) mask |= NSEventModifierFlagCommand;
+    if ([m containsString:@"s"]) mask |= NSEventModifierFlagShift;
+    if ([m containsString:@"o"]) mask |= NSEventModifierFlagOption;
+    if ([m containsString:@"^"]) mask |= NSEventModifierFlagControl;
+    item.keyEquivalent = ch;
+    if (ch.length) item.keyEquivalentModifierMask = mask;
 }
 
 // One line per entry: `id|flags|key|title|symbol`. `-` is a separator, `>title` opens a submenu and
@@ -88,19 +106,8 @@ static void fill(NSMenu *root, NSArray<NSString *> *lines, SEL action) {
         }
         NSArray<NSString *> *f = [line componentsSeparatedByString:@"|"];
         if (f.count < 5) continue;
-        NSString *key = f[2];
-        NSUInteger colon = [key rangeOfString:@":"].location;
-        NSString *ch = colon == NSNotFound ? @"" : [key substringFromIndex:colon + 1];
-        NSMenuItem *item = [menu addItemWithTitle:f[3] action:action keyEquivalent:ch];
-        if (ch.length) {
-            NSString *m = [key substringToIndex:colon];
-            NSEventModifierFlags mask = 0;
-            if ([m containsString:@"c"]) mask |= NSEventModifierFlagCommand;
-            if ([m containsString:@"s"]) mask |= NSEventModifierFlagShift;
-            if ([m containsString:@"o"]) mask |= NSEventModifierFlagOption;
-            if ([m containsString:@"^"]) mask |= NSEventModifierFlagControl;
-            item.keyEquivalentModifierMask = mask;
-        }
+        NSMenuItem *item = [menu addItemWithTitle:f[3] action:action keyEquivalent:@""];
+        give_key(item, f[2]);
         item.tag = f[0].integerValue;
         item.target = g_target;
         item.state = [f[1] containsString:@"c"] ? NSControlStateValueOn : NSControlStateValueOff;
@@ -122,6 +129,7 @@ int32_t rn_start(const uint8_t *spec, uint64_t len) {
     }
     g_queue = [NSMutableArray array];
     g_target = [RNTarget new];
+    put_look();
     [NSApp addObserver:g_target forKeyPath:@"effectiveAppearance" options:0 context:NULL];
 
     NSMenu *bar = NSApp.mainMenu;
@@ -134,6 +142,13 @@ int32_t rn_start(const uint8_t *spec, uint64_t len) {
     fill(made, [str(spec, len) componentsSeparatedByString:@"\n"], @selector(queued:));
     for (NSMenuItem *top in made.itemArray.copy) {
         [made removeItem:top];
+        if ([top.title isEqualToString:@"Potion"]) {
+            // What belongs in the app's own menu goes under "About".
+            NSInteger at = 2;
+            for (NSMenuItem *it in top.submenu.itemArray.copy) { [top.submenu removeItem:it]; [app insertItem:it atIndex:at++]; }
+            [app insertItem:NSMenuItem.separatorItem atIndex:at];
+            continue;
+        }
         NSInteger have = -1;
         for (NSInteger i = 1; i < bar.numberOfItems; i++)
             if ([[bar itemAtIndex:i].submenu.title isEqualToString:top.title]) have = i;
@@ -170,7 +185,56 @@ int32_t rn_next(void) {
     return id;
 }
 
+// Finds a command wherever it is in the menus.
+static void rekey(NSMenu *menu, NSDictionary<NSNumber *, NSString *> *keys) {
+    for (NSMenuItem *it in menu.itemArray) {
+        if (it.submenu) rekey(it.submenu, keys);
+        else if (it.target == g_target && keys[@(it.tag)]) give_key(it, keys[@(it.tag)]);
+    }
+}
+
+// Changes the keys of the menu bar to those in `spec`, which is written as for rn_start.
+void rn_keys(const uint8_t *spec, uint64_t len) {
+    NSMutableDictionary *keys = [NSMutableDictionary dictionary];
+    for (NSString *line in [str(spec, len) componentsSeparatedByString:@"\n"]) {
+        NSArray<NSString *> *f = [line componentsSeparatedByString:@"|"];
+        if (f.count >= 5) keys[@(f[0].integerValue)] = f[2];
+    }
+    // One command's old key can be another's new one, so all are let go first.
+    NSMutableDictionary *none = [NSMutableDictionary dictionary];
+    for (NSNumber *k in keys) none[k] = @"";
+    rekey(NSApp.mainMenu, none);
+    rekey(NSApp.mainMenu, keys);
+}
+
+// While on, the next key pressed is told as `around key` and does nothing else.
+void rn_listen(int32_t on) {
+    if (g_listener) { [NSEvent removeMonitor:g_listener]; g_listener = nil; }
+    if (!on) return;
+    (void)rn_notion_ready();
+    g_listener = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
+        if (e.isARepeat) return nil;
+        NSEventModifierFlags m = e.modifierFlags;
+        NSString *ch = [e charactersByApplyingModifiers:0].lowercaseString ?: @"";
+        // Keyboards in other scripts have the plain letters behind ⌘.
+        if (ch.length && [ch characterAtIndex:0] > 126 && [ch characterAtIndex:0] < 0xF700)
+            ch = [e charactersByApplyingModifiers:NSEventModifierFlagCommand].lowercaseString ?: ch;
+        NSString *mods = [NSString stringWithFormat:@"%@%@%@%@", m & NSEventModifierFlagCommand ? @"c" : @"", m & NSEventModifierFlagShift ? @"s" : @"",
+            m & NSEventModifierFlagOption ? @"o" : @"", m & NSEventModifierFlagControl ? @"^" : @""];
+        rn_notion_tell([NSString stringWithFormat:@"around key 200\n%@:%@", mods, ch]);
+        return nil;
+    }];
+}
+
+// Light, dark, or as the Mac is.
+static void put_look(void) {
+    if (!NSApp) return;
+    NSApp.appearance = g_look == 1 ? [NSAppearance appearanceNamed:NSAppearanceNameAqua] : g_look == 2 ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] : nil;
+}
+void rn_look(int32_t how) { g_look = how; put_look(); }
+
 int32_t rn_dark(void) {
+    if (g_look) return g_look == 2;
     // Before there is an app to ask, the setting itself says.
     if (!NSApp) return [[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"];
     NSAppearance *a = NSApp.effectiveAppearance;
@@ -211,6 +275,8 @@ static NSModalResponse run(NSAlert *a) {
     if (w) { [w makeKeyAndOrderFront:nil]; release_mouse(w); }
     return r;
 }
+
+int32_t rn_zone(void) { set_result(NSTimeZone.localTimeZone.name); return 1; }
 
 // Asks for one line of text. Returns 1 when accepted; read it with rn_result.
 int32_t rn_ask(const uint8_t *t, uint64_t tn, const uint8_t *n, uint64_t nn, const uint8_t *v, uint64_t vn, const uint8_t *o, uint64_t on) {

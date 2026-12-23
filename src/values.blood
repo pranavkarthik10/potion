@@ -147,6 +147,12 @@ priv fn tick(p: Pen, mut v: ui.View<potion.app.Msg>, on: bool, x: f32, y: f32) {
     else { outline(mut v, x, y, 16.0, 16.0, ui.Color.clear(), p.ink.soft, 1.3, 3.0) }
 }
 
+/// The button of a row.
+pub fn pill(p: Pen, mut v: ui.View<potion.app.Msg>, name: str, x: f32, y: f32, wide: f32, h: f32, hot: bool) {
+    outline(mut v, x, y + (h - 24.0) / 2.0, wide, 24.0, if hot { p.ink.hover } else { ui.Color.clear() }, p.ink.rule, 1.0, 6.0)
+    let _ = line_in(mut v, name, x + 9.0, y, wide - 16.0, h, if hot { p.ink.text } else { p.ink.soft }, 13.0, ui.FACE_REGULAR)
+}
+
 /// One value of a table in the room given. `left` puts numbers at the left, as a row's page has them.
 pub fn value(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t: potion.table.Table, r: u64, c: u64, x_: f32, y: f32, w_: f32, h: f32, left: bool) {
     let text = t.rows[r].cells[c].clone()
@@ -158,12 +164,8 @@ pub fn value(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t: pot
     let wire: str = if c == 0 { "title" } else if k.face.as != "" { k.face.as.clone() } else { potion.props.wire(k) }
     match wire {
         "checkbox" => { tick(p, mut v, text == "1", x, y + (h - 16.0) / 2.0); return }
-        "button" => {
-            let wide = std.num.min(v.measure_text(k.name, ui.Font.sized(13.0, ui.FACE_REGULAR)) + 18.0, w)
-            outline(mut v, x, y + (h - 24.0) / 2.0, wide, 24.0, ui.Color.clear(), p.ink.rule, 1.0, 6.0)
-            line_in(mut v, k.name, x + 9.0, y, wide - 16.0, h, p.ink.soft, 13.0, ui.FACE_REGULAR)
-            return
-        }
+        // On its page a row's button is where the pointer is; a table looks for itself, and a card opens instead.
+        "button" => { let wide = potion.buttons.pill(v.measure_text(k.name, ui.Font.sized(13.0, ui.FACE_REGULAR)), w); pill(p, mut v, k.name, x, y, wide, h, left && h > 21.5 && s.x >= x_ && s.x < x + wide && s.y >= y && s.y < y + h); return }
         "title" => {
             let icon = t.rows[r].icon.clone()
             let gap: f32 = if icon != "" { 24.0 } else { 0.0 }

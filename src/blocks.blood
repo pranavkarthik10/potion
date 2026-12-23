@@ -605,6 +605,8 @@ pub fn State.do_blocks(mut s: State, id: i32, b: u64, a: u64, z: u64, mut c: ui.
 
 /// Opens a file, picture or bookmark outside the app.
 pub fn State.open_art(mut s: State, b: u64) needs { potion.mac.Mac } {
+    // Only a press on the button itself runs it.
+    if s.ed.blocks[b].art is .Some(m) && m.kind == "button" { return }
     let to = s.ed.blocks[b].target.clone()
     let url = to[..(try to.find("\x01")).ok() ?? to.len()].clone()
     if url == "" { if s.ed.blocks[b].art is .Some(m) { url = m.url.clone() } }

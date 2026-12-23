@@ -192,7 +192,7 @@ priv fn pages(s: potion.app.State, p: Pop, t: potion.table.Table, find: str) -> 
     let .Some(f) = potion.base.of(s, to) else { out.push(Line { look: .Note, name: "This database isn’t on this Mac yet" }); return out }
     let n: u64 = 0
     for r in f.rows {
-        if r.id == "" || mine.contains(r.id) || !has(r.cells[0], find) { continue }
+        if r.id == "" || r.stencil || mine.contains(r.id) || !has(r.cells[0], find) { continue }
         // A page can't be related to a row that is only half here, and nobody scrolls through thousands.
         if n == 0 { out.push(head(if f.title == "" { "Pages" } else { "Pages in ${f.title}" })) }
         n += 1

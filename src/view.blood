@@ -352,9 +352,9 @@ priv fn tools(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
 }
 
 priv fn banner(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
-    let st = v.style(ui.Style { bg: .Some(p.ink.warn) })
+    let st = v.style(ui.Style { bg: .Some(if s.notice == "" && !s.frozen() { p.ink.well } else { p.ink.warn }) })
     v.row("banner", ui.Box { h: .Fixed(36.0), align: .Center, style: st, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
-        label(mut v, "t", if s.notice != "" { s.notice } else { s.why_frozen() }, .Fill, p.ink.text, 13.0, ui.FACE_REGULAR)
+        label(mut v, "t", if s.notice != "" { s.notice } else if s.frozen() { s.why_frozen() } else { potion.templates.hint(s) }, .Fill, p.ink.text, 13.0, ui.FACE_REGULAR)
         if s.notice != "" {
             let round = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover) })
             v.row("x", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: round }) { mut v =>
@@ -645,6 +645,20 @@ priv fn media(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
         if s.pics.get_view(m.icon) is .Some(pic) { picture(mut v, pic, lx, top + 83.0, 16.0, 16.0, 2.0); lx += 22.0 }
         write(mut v, m.url, lx, top + 82.0, room - (lx - x - 14.0), 18.0, p.ink.text, 12.0, ui.FACE_REGULAR)
         if m.note != "" || writes { caption(s, p, mut v, b, m.note, x, top + 114.0, cw) }
+        return
+    }
+    if m.kind == "button" {
+        // The page's own shape for it: words in a box that answers to the pointer.
+        let (name, icon) = potion.buttons.label(s, b)
+        let w = potion.buttons.wide(v.measure_text(name, ui.Font.sized(14.0, ui.FACE_MEDIUM)), icon != "", cw)
+        let py = top + 7.0
+        let tall = potion.buttons.TALL
+        // The block starts a little below the top of its room.
+        let hot = s.x >= x && s.x < x + w && s.y >= py && s.y < py + tall
+        let going = potion.buttons.busy(s, bl.src)
+        outline(mut v, x, py, w, tall, if hot && !on { p.ink.hover } else { ui.Color.clear() }, p.ink.rule, 1.0, 6.0)
+        write(mut v, name, x + 12.0 + (if icon != "" { 24.0 } else { 0.0 }), py, w - 20.0, tall, if going { p.ink.faint } else { p.ink.text }, 14.0, ui.FACE_MEDIUM)
+        if icon != "" { glyph(s, p, mut v, icon, false, x + 11.0, py + 7.0, 18.0) }
         return
     }
     let symbol = match m.kind { "video" => "play.rectangle", "audio" => "waveform", "pdf" => "doc.richtext", "maps" => "map", "button" => "cursorarrow.click", "embed" => "rectangle.on.rectangle", "file" => "paperclip", _ => "arrow.up.forward.app" }

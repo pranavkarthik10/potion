@@ -98,6 +98,8 @@ pub struct Row {
     pub made: i64 = 0
     /// Made here, and Notion hasn't been told.
     pub fresh: bool = false
+    /// A template, which is no row at all: it is here for its values.
+    pub stencil: bool = false
     /// The emoji or picture beside its name, and the pictures its card can show: where from, and which.
     pub icon: str = ""
     pub art: Vec<Art> = []

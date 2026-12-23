@@ -279,7 +279,7 @@ test "a label waits, shows its shortcut, and goes when something is clicked" {
         assert !s.tips.shown
         send(mut s, .Rail { m: .Over { ev: event(.Leave, 5.0, 5.0), text: "Trash", id: 0 } })
         assert s.tips.over is .None && s.cursor == .Default
-        assert potion.tips.written("co^s:t") == "⌃⌥⇧⌘T" && potion.tips.written("") == "" && potion.tips.keys_of(potion.cmd.UP) == "⌃⌘↑"
+        assert potion.keys.shown("co^s:t") == "⌃⌥⇧⌘T" && potion.keys.shown("") == "" && potion.keys.shown(potion.keys.of([], potion.cmd.UP)) == "⌃⌘↑"
     }
 }
 

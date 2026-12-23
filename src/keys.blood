@@ -1,0 +1,139 @@
+/// Shortcuts: every command of the menu bar with its key, and the ones someone has changed.
+/// A key is written as in the menus: `c` ⌘, `s` ⇧, `o` ⌥, `^` ⌃, then `:` and the character.
+namespace potion.keys
+
+/// A key someone gave a command. An empty one means the command has none.
+@derive(Eq, std.Json)
+pub struct Key { pub id: i32 = 0, pub key: str = "" }
+
+/// A command as the menu bar has it: the menu it is in, its name, and the key it came with.
+pub struct Line { pub id: i32 = 0, pub menu: str = "", pub name: str = "", pub first: str = "" }
+
+/// Every command in the menus, in their order.
+pub fn all() -> Vec<Line> {
+    let out: Vec<Line> = []
+    let up: Vec<str> = []
+    for line in potion.cmd.bar().split("\n") {
+        if line == "" || line == "-" { continue }
+        if line == "<" { let _ = up.try_pop(); continue }
+        if line.starts_with(">") { up.push(line[1..].clone()); continue }
+        let f: Vec<str> = []
+        for x in line.split("|") { f.push(x.clone()) }
+        if f.len() < 5 { continue }
+        let id: Option<i64> = try std.num.parse_i64(f[0])
+        out.push(Line { id: (id ?? 0).to_i32(), menu: if up.is_empty() { "" } else { up[0].clone() }, name: f[3].clone(), first: f[2].clone() })
+    }
+    out
+}
+
+/// The key a command has now.
+pub fn now(mine: [Key], l: Line) -> str { if mine.find_index({ k => k.id == l.id }) is .Some(i) { mine[i].key.clone() } else { l.first.clone() } }
+
+/// The key of a command by its number, or empty.
+pub fn of(mine: [Key], id: i32) -> str {
+    if mine.find_index({ k => k.id == id }) is .Some(i) { return mine[i].key.clone() }
+    let every = all()
+    if every.find_index({ l => l.id == id }) is .Some(i) { every[i].first.clone() } else { "" }
+}
+
+/// The menu bar with the changed keys in it.
+pub fn bar(mine: [Key]) -> str {
+    let out: str = ""
+    for line in potion.cmd.bar().split("\n") {
+        if line == "" { continue }
+        let f: Vec<str> = []
+        for x in line.split("|") { f.push(x.clone()) }
+        let id: Option<i64> = if f.len() == 5 { try std.num.parse_i64(f[0]) } else { .None }
+        if id is .Some(n) && mine.find_index({ k => k.id.to_i64() == n }) is .Some(i) { out.push("${f[0]}|${f[1]}|${mine[i].key}|${f[3]}|${f[4]}\n") }
+        else { out.push(line); out.push("\n") }
+    }
+    out
+}
+
+/// A key taken apart: its modifiers in one order, and its character.
+priv fn parts(key: str) -> (str, str) {
+    let colon = (try key.find(":")).ok() ?? key.len()
+    if colon >= key.len() { return ("", "") }
+    let had = key[..colon].clone()
+    let m: str = ""
+    for x in ["c", "s", "o", "^"] { if had.contains(x) { m.push(x) } }
+    let ch = key[colon + 1..].clone()
+    // Tab with ⇧ has a character of its own.
+    if ch == "\u{19}" { ch = "\t"; if !m.contains("s") { m = tidy("s$m") } }
+    (m, std.text.lower(ch))
+}
+priv fn tidy(m: str) -> str { let out: str = ""; for x in ["c", "s", "o", "^"] { if m.contains(x) { out.push(x) } }; out }
+
+pub fn same(a: str, b: str) -> bool {
+    let (am, ac) = parts(a)
+    let (bm, bc) = parts(b)
+    ac != "" && ac == bc && am == bm
+}
+
+/// A key as the menus draw it.
+pub fn shown(key: str) -> str {
+    let (m, ch) = parts(key)
+    if ch == "" { return "" }
+    let out: str = ""
+    if m.contains("^") { out.push("⌃") }
+    if m.contains("o") { out.push("⌥") }
+    if m.contains("s") { out.push("⇧") }
+    if m.contains("c") { out.push("⌘") }
+    out.push(match ch {
+        "\t" => "⇥", " " => "Space", "\r" => "↩", "\u{7f}" | "\u{8}" => "⌫", "\u{f728}" => "⌦", "\u{1b}" => "⎋"
+        "\u{f700}" => "↑", "\u{f701}" => "↓", "\u{f702}" => "←", "\u{f703}" => "→"
+        "\u{f729}" => "↖", "\u{f72b}" => "↘", "\u{f72c}" => "⇞", "\u{f72d}" => "⇟"
+        _ => if f_key(ch) is .Some(n) { "F$n" } else { upper(ch) }
+    })
+    out
+}
+priv fn upper(t: str) -> str { std.text.upper(t) }
+
+/// F1 to F19, which work without a modifier.
+priv fn f_key(ch: str) -> Option<u64> {
+    if ch.len() != 3 || ch.byte(0) != 0xef || ch.byte(1) != 0x9c { return .None }
+    let n = ch.byte(2).to_u64()
+    if n < 0x84 || n > 0x96 { .None } else { .Some(n - 0x83) }
+}
+
+/// Commands whose keys text fields share, so they stay as they are.
+pub fn is_fixed(id: i32) -> bool { id >= potion.cmd.UNDO && id <= potion.cmd.ALL }
+
+/// Why a key can't be a shortcut, or empty when it can.
+pub fn why_not(key: str) -> str {
+    let (m, ch) = parts(key)
+    if ch == "" { return "That key can’t be used. Try another." }
+    let name = shown(key)
+    if f_key(ch) is .Some(_) { return "" }
+    // ⌥ alone types characters.
+    if !m.contains("c") && !m.contains("^") { return "A shortcut needs ⌘ or ⌃. Try another." }
+    if ["c:q", "c:h", "co:h", "c:m", "c^:f", "c:`", "cs:`", "c: ", "c:\t", "cs:\t", "cs:3", "cs:4", "cs:5"].any({ k => same(k, key) }) { return "$name belongs to macOS. Try another." }
+    if all().any({ l => is_fixed(l.id) && same(l.first, key) }) { return "$name can’t be changed. Try another." }
+    let moves = ["\r", "\u{7f}", "\u{8}", "\u{f728}", "\u{f700}", "\u{f701}", "\u{f702}", "\u{f703}"].any({ k => k == ch })
+    let emacs = m.replace("s", "") == "^" && ["a", "e", "b", "f", "p", "n", "h", "d"].any({ k => k == ch })
+    if (moves && m.replace("s", "") == "c") || (moves && m.replace("s", "") == "^") || emacs { return "$name is for moving around text. Try another." }
+    ""
+}
+
+/// The other command that has a key now.
+pub fn clash(mine: [Key], id: i32, key: str) -> Option<Line> {
+    for l in all() { if l.id != id && same(now(mine, l), key) { return .Some(l.clone()) } }
+    .None
+}
+
+/// Gives a command a key, taking it from whichever had it. The key it came with is no change.
+pub fn put(mut mine: Vec<Key>, id: i32, key: str) {
+    let every = all()
+    if key != "" && clash(mine, id, key) is .Some(o) { set(mut mine, every, o.id, "") }
+    set(mut mine, every, id, key)
+}
+
+priv fn set(mut mine: Vec<Key>, every: [Line], id: i32, key: str) {
+    mine.retain({ k => k.id != id })
+    let .Some(i) = every.find_index({ l => l.id == id }) else { return }
+    if every[i].first == key || same(every[i].first, key) { return }
+    mine.push(Key { id, key: key.clone() })
+}
+
+/// Whether a command's key was changed here.
+pub fn changed(mine: [Key], id: i32) -> bool { mine.any({ k => k.id == id }) }

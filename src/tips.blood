@@ -41,7 +41,7 @@ priv fn turn(mut s: potion.app.State, t: Tip, mut c: ui.Cmds<potion.app.Msg>) {
 /// The pointer is on something with a label.
 pub fn over(mut s: potion.app.State, text: str, id: i32, at: ui.Rect, mut c: ui.Cmds<potion.app.Msg>) {
     if s.tips.over is .Some(o) { if o.text == text && o.at == at { return } }
-    turn(mut s, Tip { text: text.clone(), keys: if id == 0 { "" } else { keys_of(id) }, at }, mut c)
+    turn(mut s, Tip { text: text.clone(), keys: if id == 0 { "" } else { potion.keys.shown(potion.keys.of(s.around.kept.keys, id)) }, at }, mut c)
 }
 
 /// The pointer is on something that leads to a page.
@@ -69,33 +69,6 @@ pub fn feel(mut s: potion.app.State, ev: ui.InputEvent, text: str, id: i32, page
         .Leave => { s.cursor = .Default; away(mut s) }
         _ => {}
     }
-}
-
-/// A shortcut as it is written, from the menu that has the command. "cs:t" is ⇧⌘T.
-pub fn keys_of(id: i32) -> str {
-    let start = "$id|"
-    for row in potion.cmd.bar().split("\n") {
-        if !row.starts_with(start) { continue }
-        let parts: Vec<str> = []
-        for x in row.split("|") { parts.push(x.clone()) }
-        if parts.len() < 3 { return "" }
-        return written(parts[2])
-    }
-    ""
-}
-
-pub fn written(key: str) -> str {
-    let mark = (try key.find(":")).ok() ?? key.len()
-    if mark >= key.len() { return "" }
-    let mods: view str = key[..mark]
-    let out: str = ""
-    if mods.contains("^") { out.push("⌃") }
-    if mods.contains("o") { out.push("⌥") }
-    if mods.contains("s") { out.push("⇧") }
-    if mods.contains("c") { out.push("⌘") }
-    let k: view str = key[mark + 1..]
-    out.push(match k { "\u{f700}" => "↑", "\u{f701}" => "↓", "\u{f702}" => "←", "\u{f703}" => "→", "\r" => "↵", _ => std.text.upper(k) })
-    out
 }
 
 // ---- the path at the top

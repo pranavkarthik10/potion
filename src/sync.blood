@@ -62,6 +62,9 @@ pub struct Net {
     sent: u64 = 0
 }
 
+/// Has the rows of a database be read again, when there is time.
+pub fn Net.again_rows(mut n: Net, db: str) { if !n.line.contains(db) { n.line.push(db.clone()) } }
+
 /// Everything still to be sent, each save as a line: its workspace and its operations.
 pub fn Net.unsent(n: Net) -> str {
     let out: str = ""
@@ -188,11 +191,14 @@ pub fn view_of(s: potion.app.State, space: str) -> str { if s.net.views.find_ind
 // ---- reading
 
 /// Asks for records by name, as (table, id, workspace).
-pub fn look_up(all: [(str, str, str)]) needs { potion.mac.Mac } {
+pub fn look_up(all: [(str, str, str)]) needs { potion.mac.Mac } { ask(all, "find") }
+
+/// The same, for an answer that is waited for under a name of its own.
+pub fn ask(all: [(str, str, str)], tag: str) needs { potion.mac.Mac } {
     if all.is_empty() { return }
     let out: str = ""
     for (table, id, space) in all { if out != "" { out.push(",") }; out.push("{\"pointer\":{\"table\":${q(table)},\"id\":${q(id)},\"spaceId\":${q(space)}},\"version\":-1}") }
-    let _ = post("syncRecordValues", "{\"requests\":[$out]}", "find")
+    let _ = post("syncRecordValues", "{\"requests\":[$out]}", tag)
 }
 
 priv fn chunk(page: str, space: str, cursor: str, n: u64, tag: str) -> bool needs { potion.mac.Mac } {

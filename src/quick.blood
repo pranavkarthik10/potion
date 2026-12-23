@@ -14,7 +14,7 @@ pub struct Hit {
 }
 
 @derive(Copy, Eq)
-pub enum For { Open, Move }
+pub enum For { Open, Move, Start }
 
 pub struct Panel {
     pub what: For = .Open

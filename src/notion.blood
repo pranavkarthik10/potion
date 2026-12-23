@@ -141,6 +141,8 @@ pub struct Item {
     pub by: str = ""
     /// Locked in Notion, so that nothing in it changes by accident.
     pub locked: bool = false
+    /// A template of the database it is in.
+    pub stencil: bool = false
     /// Blocks deleted here, in case Undo brings them back.
     pub gone: Map<str, Node> = Map.new()
 }
@@ -216,6 +218,7 @@ priv fn rec_in(t: str, v: std.json.Cursor) -> Rec fails { std.json.Bad } {
         r.name = raw_of(v, "name")?
         r.icon = v.str_or("icon", "")?
         r.schema = raw_of(v, "schema")?
+        r.kids = raw_of(v, "template_pages")?
     } else if t == "v" { r.kids = raw_of(v, "page_sort")?; r.name = v.str_or("name", "")?; r.icon = v.str_or("icon", "")?; r.query = raw_of(v, "query2")? }
     else if t == "d" || t == "m" { talk_rec(t, v, mut r)? }
     else { r.name = v.str_or("name", "")?; r.icon = v.str_or("profile_photo", "")? }
@@ -372,7 +375,7 @@ fn Index.is_note(ix: Index, i: u64) -> bool {
         if r.hide || (ix.lost(i) && !ix.keep.contains(r.id)) { return false }
         return match ix.blocks.lookup(r.up) { .Some(p) => !ix.recs[p].hide, .None => true }
     }
-    if r.t != "b" || r.hide || !(r.kind == "page" || r.kind == "table") || (ix.lost(i) && !ix.keep.contains(r.id)) { return false }
+    if r.t != "b" || (r.hide && !(r.stencil() && ix.keep.contains(r.id))) || !(r.kind == "page" || r.kind == "table") || (ix.lost(i) && !ix.keep.contains(r.id)) { return false }
     // A row with nothing inside it is only a row.
     !(r.within == "collection" && list_of(r.kids).is_empty() && ix.colls.lookup(r.up) is .Some(_) && !ix.keep.contains(r.id))
 }
@@ -434,6 +437,7 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
         item.look.cover = said(r.format, "page_cover")
         item.look.cover_at = amount(r.format, "page_cover_position")
         item.look.wide = yes(r.format, "page_full_width")
+        item.stencil = r.stencil()
         item.locked = yes(r.format, "block_locked")
         if ix.users.lookup(r.who) is .Some(u) { item.who = ix.recs[u].name.clone() }
         if ix.users.lookup(r.by) is .Some(u) { item.by = ix.recs[u].name.clone() }
@@ -785,7 +789,7 @@ priv fn walk(ix: Index, mut p: Page, kids: [str], deep: u64, up: str) {
         if !open { p.left += 1 }
         b.kind = .Media
         b.target = "${if open { url } else { "https://www.notion.so/${id.replace("-", "")}" }}\x01${if name == "" { nice(k) } else { name.clone() }}"
-        b.art = .Some(potion.doc.Art { kind: k.clone(), url: move url, name: move name, note: words(ix, r.props, "caption"), about: words(ix, r.props, "description"), icon: said(r.format, "bookmark_icon"), cover: said(r.format, "bookmark_cover"), w: amount(r.format, "block_width"), ratio, fill: yes(r.format, "block_page_width") || yes(r.format, "block_full_width"), align: said(r.format, "block_alignment") })
+        b.art = .Some(potion.doc.Art { kind: k.clone(), url: move url, name: move name, note: words(ix, r.props, "caption"), about: if k == "button" { said(r.format, "automation_id") } else { words(ix, r.props, "description") }, icon: said(r.format, "bookmark_icon"), cover: said(r.format, "bookmark_cover"), w: amount(r.format, "block_width"), ratio, fill: yes(r.format, "block_page_width") || yes(r.format, "block_full_width"), align: said(r.format, "block_alignment") })
         p.blocks.push(move b)
         walk(ix, mut p, inner, deep + 1, id)
     }

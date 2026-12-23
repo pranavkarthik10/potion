@@ -388,7 +388,7 @@ pub fn place(mut t: potion.table.Table, k: u64, ids: [str], before: str) {
     let order = t.views[k].order.clone()
     let had = Map.new<str, bool>()
     for id in order { let _ = had.put(id.clone(), true) }
-    for r in all { let id = t.rows[r].id.clone(); if id != "" && !had.contains(id) { order.push(id) } }
+    for r in all { let id = t.rows[r].id.clone(); if id != "" && !t.rows[r].stencil && !had.contains(id) { order.push(id) } }
     order = order.filter({ id => !ids.any({ x => x == id }) })
     let at = if before == "" { order.len() } else { order.find_index({ id => id == before }) ?? order.len() }
     for i in 0..ids.len() { let _ = try order.insert(at + i, ids[i].clone()) }

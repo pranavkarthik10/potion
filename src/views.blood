@@ -453,7 +453,7 @@ pub fn View.manual(v: View, t: potion.table.Table) -> Vec<u64> {
 
 /// The rows a view shows, in its order. Rows in `stay` are shown whatever the filters say.
 pub fn View.rows(v: View, t: potion.table.Table, p: Plan, now: i64, stay: [str]) -> Vec<u64> {
-    let rows = v.manual(t).filter({ r => (t.rows[r].id != "" && one_of(t.rows[r].id, stay)) || p.filters.all({ n => passes(t, r, n, now) }) })
+    let rows = v.manual(t).filter({ r => !t.rows[r].stencil && ((t.rows[r].id != "" && one_of(t.rows[r].id, stay)) || p.filters.all({ n => passes(t, r, n, now) })) })
     let sorts: Vec<(u64, bool)> = []
     for s in p.sorts { if t.columns.find_index({ c => c.id == s.prop }) is .Some(c) { sorts.push((c, s.down)) } }
     if sorts.is_empty() { return rows }
