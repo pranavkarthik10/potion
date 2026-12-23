@@ -53,6 +53,7 @@ static void insert(id me, SEL cmd, id what, NSRange over) {
 
 // The right and middle buttons, which the toolkit can tell apart but is never told about on the Mac.
 uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+void rn_wake(void);
 @interface NSView (RNShell)
 - (uint64_t)shellHandle;
 @end
@@ -102,4 +103,5 @@ void rn_input_turn(void) {
         g_insert(me, @selector(insertText:replacementRange:), s, NSMakeRange(NSNotFound, 0));
         took();
     }
+    if (g_rest.count) rn_wake();
 }
