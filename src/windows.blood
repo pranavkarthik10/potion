@@ -116,7 +116,7 @@ priv fn shell(s: potion.app.State, pipe: i32, timed: bool, mut sh: ui.app.Shell<
 
 /// Whether anything visible or in flight needs the 530 ms tick.
 priv fn fast_tick(s: potion.app.State) -> bool {
-    s.blinking() || s.dirty || s.hub.dirty || s.away.any({ p => p.dirty }) || s.notion_retry || !potion.sync.idle(s) || !potion.spotlight.idle(s) || s.net.quit_at != 0 || s.net.unkept || s.around.tabs_due || s.rail.due || !s.around.page.copying.is_empty() || !s.around.shelf.fills.is_empty() || !(s.around.rack.run is .None) || s.around.live.who_at != 0 || !s.around.live.due.is_empty() || potion.copy.busy(s) || (potion.sync.on(s) && !s.copy.paused && s.copy.stuck == "" && (!s.copy.tried || !s.copy.want_pics.is_empty() || (s.copy.ready && s.copy.look_at == 0)))
+    s.blinking() || s.dirty || s.hub.dirty || s.away.any({ p => p.dirty }) || s.notion_retry || !potion.sync.idle(s) || (potion.sync.on(s) && !s.around.live.off && (s.around.live.late || s.net.want != "" || !s.net.line.is_empty())) || !potion.spotlight.idle(s) || s.net.quit_at != 0 || s.net.unkept || s.around.tabs_due || s.rail.due || !s.around.page.copying.is_empty() || !s.around.shelf.fills.is_empty() || !(s.around.rack.run is .None) || s.around.live.who_at != 0 || !s.around.live.due.is_empty() || potion.copy.busy(s) || (potion.sync.on(s) && !s.copy.paused && s.copy.stuck == "" && (!s.copy.tried || !s.copy.want_pics.is_empty() || (s.copy.ready && s.copy.look_at == 0)))
 }
 
 /// Slow background cadence when nothing is actively blinking, dirty, or syncing.

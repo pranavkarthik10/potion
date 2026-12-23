@@ -522,6 +522,14 @@ static int32_t run_sql(NSString *file, NSString *query, NSData **got);
 // Watches a read-only database file so the loop wakes immediately when it changes instead of polling.
 static NSString *g_db_path;
 static dispatch_source_t g_db_watch;
+static BOOL g_db_told;
+
+// Notion can write many times a second, and each look reads the whole file, so the writes of a while are one.
+static void db_wrote(void) {
+    if (g_db_told) return;
+    g_db_told = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ g_db_told = NO; wake(); });
+}
 
 static void arm_db_watch(void) {
     if (g_db_watch) { dispatch_source_cancel(g_db_watch); g_db_watch = nil; }
@@ -542,7 +550,7 @@ static void arm_db_watch(void) {
                     wake();
                 });
             }
-            wake();
+            db_wrote();
         }
     });
     dispatch_source_set_cancel_handler(src, ^{ close(fd); });

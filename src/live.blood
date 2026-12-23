@@ -24,6 +24,8 @@ pub struct Live {
     vers: Map<str, i64> = Map.new()
     fetching: bool = false
     fetch_at: i64 = 0
+    /// What is on show may have changed since the store was told, too soon to tell it again.
+    pub late: bool = false
     who_at: i64 = 0
     /// The save whose texts were compared with Notion's, and whether that is being asked.
     checked: str = ""
@@ -55,7 +57,8 @@ pub fn trouble(s: potion.app.State) -> str {
 pub fn follow(mut s: potion.app.State) needs { potion.mac.Mac } {
     if !potion.sync.on(s) { if s.around.live.told != 0 { s.around.live.told = 0; potion.mac.Mac.live("") }; return }
     let now = s.now.ns
-    if s.around.live.page == s.open && now - s.around.live.at < 2 * SECOND { return }
+    if s.around.live.page == s.open && now - s.around.live.at < 2 * SECOND { s.around.live.late = true; return }
+    s.around.live.late = false
     s.around.live.page = s.open.clone()
     s.around.live.at = now
     let keys = wanted(s)
