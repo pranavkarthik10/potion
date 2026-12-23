@@ -1,0 +1,106 @@
+/// The panel for choosing between two versions of a change, and the card on the offline copy.
+namespace potion.view
+
+priv fn review(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i: u64) {
+    let c = s.net.clash[i]
+    let n = s.net.clash.len()
+    let w = std.num.min(680.0, s.w - 40.0)
+    let (mine, theirs) = (potion.clash.say(s, c, c.mine), potion.clash.say(s, c, c.theirs))
+    // About 45 letters go on a line; what doesn't fit scrolls.
+    let lines = std.num.max(mine.len(), theirs.len()) / 40 + 1 + breaks(mine) + breaks(theirs)
+    let high = std.num.clamp(50.0 + lines.to_f32() * 19.0, 100.0, std.num.max(s.h * 0.4, 130.0))
+    v.stack("review", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+        let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, if p.dark { 0.45 } else { 0.18 })) })
+        v.stack("shade", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), style: shade }) { mut v =>
+            v.on_click(.Cmd { id: potion.cmd.REVIEW_SHUT })
+            v.spacer("sp", .Fill, .Fill)
+        }
+        v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: (s.w - w) / 2.0, top: std.num.max(s.h * 0.13, 24.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 12.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.28 })
+            v.col("panel", ui.Box { w: .Fixed(w), h: .Hug, gap: 10.0, style: st, pad: ui.Insets { left: 18.0, top: 14.0, right: 18.0, bottom: 16.0 } }) { mut v =>
+                v.row("top", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center }) { mut v =>
+                    label(mut v, "t", "Changed here and in Notion", .Hug, p.ink.text, 15.0, ui.FACE_SEMIBOLD)
+                    v.spacer("sp", .Fill, .Fixed(1.0))
+                    if n > 1 {
+                        label(mut v, "n", "${i + 1} of $n", .Hug, p.ink.soft, 13.0, ui.FACE_REGULAR)
+                        gap(mut v, "g", 6.0)
+                        tool(mut v, p, "prev", "chevron.left", "Previous", false, potion.cmd.REVIEW_PREV)
+                        tool(mut v, p, "next", "chevron.right", "Next", false, potion.cmd.REVIEW_NEXT)
+                    }
+                    tool(mut v, p, "x", "xmark", "Close", false, potion.cmd.REVIEW_SHUT)
+                }
+                v.row("where", ui.Box { w: .Fill, h: .Fixed(26.0), align: .Center, gap: 8.0 }) { mut v =>
+                    let link = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover) })
+                    v.row("page", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: link, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+                        v.on_click(.Cmd { id: potion.cmd.REVIEW_PAGE })
+                        v.describe(0, "Open this page")
+                        v.system_symbol("i", if s.lib.index(c.page) is .Some(k) && s.lib.notes[k].table { "tablecells" } else { "doc.text" }, 20.0, 13.0, 1, ui.IconTint.Color { color: p.ink.soft })
+                        gap(mut v, "g", 4.0)
+                        label(mut v, "t", potion.review.page_of(s, c), .Hug, p.ink.text, 13.5, ui.FACE_MEDIUM)
+                    }
+                    let what = potion.clash.about(s, c)
+                    if what != "" { label(mut v, "what", what, .Hug, p.ink.soft, 13.0, ui.FACE_REGULAR) }
+                }
+                v.row("two", ui.Box { w: .Fill, h: .Fixed(high), gap: 12.0 }) { mut v =>
+                    version_of(s, p, mut v, "mine", "Yours", mine, (w - 48.0) / 2.0)
+                    version_of(s, p, mut v, "theirs", "In Notion", theirs, (w - 48.0) / 2.0)
+                }
+                v.row("foot", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
+                    word_button(mut v, p, "mine", "Keep Yours", potion.cmd.REVIEW_MINE)
+                    word_button(mut v, p, "theirs", "Keep Notion’s", potion.cmd.REVIEW_THEIRS)
+                    if potion.clash.can_both(s, c) { word_button(mut v, p, "both", "Keep Both", potion.cmd.REVIEW_BOTH) }
+                }
+            }
+        }
+        v.key(.Escape, ui.Mods {}, .Cmd { id: potion.cmd.REVIEW_SHUT })
+        v.key(.Right, ui.Mods {}, .Cmd { id: potion.cmd.REVIEW_NEXT })
+        v.key(.Left, ui.Mods {}, .Cmd { id: potion.cmd.REVIEW_PREV })
+    }
+}
+
+priv fn version_of(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, key: str, name: str, text: str, w: f32) {
+    let _ = s
+    let st = v.style(ui.Style { bg: .Some(p.ink.code), radius: 8.0, border_w: 1.0, border: .Some(p.ink.rule), clip_children: true })
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fill, style: st }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => label(mut v, "t", name, .Fill, p.ink.soft, 12.0, ui.FACE_MEDIUM) }
+        v.scroll("all", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 10.0 } }) { mut v => label(mut v, "t", text, .Fill, p.ink.text, 14.0, ui.FACE_REGULAR) }
+    }
+}
+
+priv fn copy_card(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let c = s.copy
+    let w: f32 = 340.0
+    v.stack("copy", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+        let shade = v.style(ui.Style { overlay: true })
+        v.stack("shade", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), style: shade }) { mut v =>
+            v.on_click(.Cmd { id: potion.cmd.REVIEW_SHUT })
+            v.spacer("sp", .Fill, .Fill)
+        }
+        v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: s.w - w - 14.0 - potion.around.wide(s), top: potion.strip.HIGH + potion.app.CRUMBS + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 11.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.2 })
+            v.col("card", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, style: st, pad: ui.Insets { left: 16.0, top: 13.0, right: 16.0, bottom: 14.0 } }) { mut v =>
+                label(mut v, "t", "Offline copy", .Fill, p.ink.text, 14.0, ui.FACE_SEMIBOLD)
+                label(mut v, "why", "Your Notion pages are kept on this Mac, so that they open and can be searched without a connection. Only you can read them.", .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR)
+                label(mut v, "state", potion.copy.state(s), .Fill, p.ink.text, 13.0, ui.FACE_REGULAR)
+                if c.all > 0 {
+                    let part = std.num.min(c.got.to_f32() / c.all.to_f32(), 1.0)
+                    v.stack("bar", ui.Box { w: .Fill, h: .Fixed(4.0) }) { mut v =>
+                        fill(mut v, 0.0, 0.0, w - 32.0, 4.0, p.ink.well, 2.0)
+                        fill(mut v, 0.0, 0.0, (w - 32.0) * part, 4.0, p.ink.accent, 2.0)
+                        v.spacer("sp", .Fill, .Fill)
+                    }
+                }
+                if c.ready {
+                    label(mut v, "size", "Pages ${potion.sync.size_text(c.bytes)} · Pictures ${potion.sync.size_text(c.pics)} · ${potion.sync.size_text(c.free)} free", .Fill, p.ink.soft, 12.0, ui.FACE_REGULAR)
+                    v.row("foot", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
+                        word_button(mut v, p, "pause", if c.paused { "Resume" } else { "Pause" }, potion.cmd.COPY_PAUSE)
+                        word_button(mut v, p, "clear", "Clear…", potion.cmd.COPY_CLEAR)
+                    }
+                }
+            }
+        }
+        v.key(.Escape, ui.Mods {}, .Cmd { id: potion.cmd.REVIEW_SHUT })
+    }
+}
+
+priv fn breaks(t: str) -> u64 { let n: u64 = 0; for _ in t.split("\n") { n += 1 }; n - 1 }

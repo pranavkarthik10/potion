@@ -43,6 +43,10 @@ pub struct Around {
     pub move_due: bool = false
     pub live: potion.live.Live = potion.live.Live {}
     pub tabs_due: bool = false
+    /// The place in the page that a search result leads to.
+    pub jump: Option<Jump> = .None
+    pub review: Option<potion.review.Panel> = .None
+    pub copy_card: bool = false
     /// Where people have been in Notion on other devices, and when that was asked.
     pub visits: Vec<potion.strip.Visit> = []
     visits_at: i64 = 0
@@ -152,6 +156,10 @@ priv fn choose(mut s: potion.app.State, i: u64, tab: bool, mut c: ui.Cmds<potion
     s.around.quick = .None
     s.around.field = .None
     s.trash = false
+    // Only a result that shows a line leads to it.
+    let words = potion.quick.split(p.field.value)
+    if p.hits[i].snip == "" { words.clear() }
+    jump_to(mut s, x.id, p.hits[i].block, words)
     // In a new, empty tab the page goes there.
     visit(mut s, x, tab && s.open != "", true, mut c)
 }
@@ -288,6 +296,8 @@ pub fn after(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { po
     potion.live.pump(mut s)
     potion.talk.follow(mut s)
     potion.seek.follow(mut s)
+    follow_jump(mut s)
+    potion.review.follow(mut s)
 }
 
 /// Answers to what was asked here. `tag` is what follows "around ".
@@ -405,6 +415,17 @@ pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>)
         else if more == "off" { s.around.live.off = true }
         else { s.around.page.card = true }
         s.arrange()
+    }
+    if what == "clash" {
+        // Any line does for a picture.
+        s.net.user = "me"
+        let long = if more == "long" { "It goes on for a while, as notes do when nobody stops them. ".repeat(9) } else { "" }
+        for k in 0..3u64 { s.net.clash.push(potion.clash.Clash { id: "c$k", key: if k == 0 { "" } else { "name" }, page: s.open.clone(), mine: "[[\"Flights land at 15:05, then the bus to the flat. $long\"]]", theirs: "[[\"Flights land at 14:20, then the 28 tram to the flat on the hill. $long\"]]" }) }
+        if more != "bar" { s.around.review = .Some(potion.review.Panel { id: if more == "both" { "c1" } else { "c0" }, key: if more == "both" { "name" } else { "" } }) }
+    }
+    if what == "copy" {
+        s.around.copy_card = true
+        s.copy = potion.copy.Copy { ready: true, all: 305, got: 112, left: 193, paused: more == "paused", bytes: 2_300_000, pics: 8_100_000, free: 11_400_000_000 }
     }
     if what == "seek" {
         potion.seek.open(mut s)

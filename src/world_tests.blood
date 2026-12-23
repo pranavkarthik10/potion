@@ -1,0 +1,175 @@
+/// A small stand-in for Notion's servers, for tests: it keeps records, does what is sent to it all or
+/// nothing, and answers what the app asks. As the real one does, it does a save again when it is sent again.
+namespace potion.notion
+
+pub struct World {
+    over: Over = Over {}
+    pub now: i64 = 1_000_000
+    /// Saves done, by id, and those refused with why.
+    pub done: Vec<str> = []
+    pub refused: Vec<str> = []
+    /// Everything asked, as the endpoint and the page or records it was about.
+    pub asked: Vec<str> = []
+    /// How many blocks one answer has at most.
+    pub page_size: u64 = 100
+}
+
+/// A record the way the servers write it.
+priv fn wire(r: Rec) -> str {
+    let out = "{\"id\":\"${r.id}\",\"version\":${r.ver},\"space_id\":\"${r.space}\",\"parent_id\":\"${r.up}\",\"parent_table\":\"${r.within}\",\"alive\":${!r.dead},\"created_time\":${r.made},\"last_edited_time\":${r.edited}"
+    if r.kind != "" { out.push(",\"type\":\"${r.kind}\"") }
+    for (k, v) in [(if r.t == "d" { "comments" } else if r.t == "v" { "page_sort" } else { "content" }, r.kids.clone()), ("properties", r.props.clone()), ("format", r.format.clone()), ("view_ids", r.views.clone()), ("query2", r.query.clone()), ("schema", r.schema.clone()), (if r.t == "m" { "text" } else if r.t == "d" { "context" } else { "name" }, if r.t == "v" || r.t == "u" { quoted(r.name) } else { r.name.clone() })] { if v != "" { out.push(",\"$k\":$v") } }
+    if r.coll != "" { out.push(",\"collection_id\":\"${r.coll}\"") }
+    out.push("}")
+    out
+}
+
+priv fn table_name(t: str) -> str { match t { "b" => "block", "c" => "collection", "v" => "collection_view", "d" => "discussion", "m" => "comment", _ => "notion_user" } }
+
+priv fn World.map_of(w: World, keys: [str], more: str) -> str {
+    let out: str = "{\"recordMap\":{"
+    let first = true
+    for t in ["b", "c", "v", "u", "d", "m"] {
+        let some: str = ""
+        for k in keys {
+            if !k.starts_with("$t ") { continue }
+            if some != "" { some.push(",") }
+            some.push(match w.over.at.lookup(k) { .Some(i) => "\"${k[2..]}\":{\"value\":{\"value\":${wire(w.over.recs[i])},\"role\":\"editor\"}}", .None => "\"${k[2..]}\":{\"value\":{\"role\":\"none\"}}" })
+        }
+        if !first { out.push(",") }
+        first = false
+        out.push("\"${table_name(t)}\":{$some}")
+    }
+    out.push("}$more}")
+    out
+}
+
+pub fn World.start(mut w: World, answer: str) { let _ = w.over.absorb(answer) }
+
+/// Somebody else changes something in Notion.
+pub fn World.edit(mut w: World, op: str) { w.now += 1000; let _ = w.act([op.clone()]) }
+
+/// A record's text, its list, or whether it is there.
+pub fn World.text(w: World, id: str) -> str { let .Some(i) = w.over.at.lookup("b $id") else { return "" }; bare_title(w.over.recs[i].props) }
+pub fn World.raw_text(w: World, id: str) -> str { w.over.title_of(id) }
+pub fn World.kids(w: World, id: str) -> Vec<str> { let .Some(i) = w.over.at.lookup("b $id") else { return [] }; list_of(w.over.recs[i].kids).filter({ k => !w.over.is_dead(k) }) }
+pub fn World.has(w: World, id: str) -> bool { w.over.at.contains("b $id") && !w.over.is_dead(id) }
+pub fn World.prop(w: World, id: str, key: str) -> str { let .Some(i) = w.over.at.lookup("b $id") else { return "" }; words(Index {}, w.over.recs[i].props, key) }
+pub fn World.format(w: World, id: str) -> str { let .Some(i) = w.over.at.lookup("b $id") else { return "" }; w.over.recs[i].format.clone() }
+/// The words of a page's lines, in order.
+pub fn World.lines(w: World, id: str) -> str { let out: str = ""; for k in w.kids(id) { if out != "" { out.push("|") }; out.push(w.text(k)); let more = w.lines(k); if more != "" { out.push("($more)") } }; out }
+
+/// Does the operations, all or none. Returns what is wrong, or nothing.
+priv fn World.act(mut w: World, ops: [str]) -> str {
+    let recs = w.over.recs.clone()
+    let at = w.over.at.clone()
+    let touched: Vec<str> = []
+    for o in ops {
+        let t = potion.tree.parse(o)
+        let table = letter_of(t.at("pointer").word("table"))
+        let id = t.at("pointer").word("id")
+        let cmd = t.word("command")
+        if table == "" { continue }
+        let there = at.lookup("$table $id")
+        if there is .None && cmd != "set" { return "$cmd on nothing" }
+        if cmd == "removeChild" { if there is .Some(i) { if !list_of(recs[i].kids).contains(t.at("args").word("id")) { return "incomplete_ancestor_path" } } }
+        if !play(mut recs, mut at, o, false) { return "can't $cmd" }
+        touched.push("$table $id")
+    }
+    for k in touched {
+        let up = k.clone()
+        // The page around a block counts as edited with it.
+        for n in 0..60u64 {
+            let .Some(i) = at.lookup(up) else { break }
+            let page = recs[i].kind == "page"
+            if n == 0 || page { recs[i].ver += 1; recs[i].edited = w.now }
+            if page || recs[i].within != "block" { break }
+            up = "b ${recs[i].up}"
+        }
+    }
+    w.over.recs = move recs
+    w.over.at = move at
+    ""
+}
+
+/// What is in a page, down to the pages in it, its databases and their views.
+priv fn World.inside(w: World, id: str, mut out: Vec<str>) {
+    let .Some(i) = w.over.at.lookup("b $id") else { return }
+    let first = out.is_empty()
+    if out.contains("b $id") { return }
+    out.push("b $id")
+    let r = w.over.recs[i].clone()
+    if r.kind == "page" && !first { return }
+    for v in list_of(r.views) { out.push("v $v") }
+    if r.kind == "collection_view" || r.kind == "collection_view_page" { let c = Index.shown(Index {}, r); if c != "" { out.push("c $c") } }
+    for k in list_of(r.kids) { w.inside(k, mut out) }
+}
+
+/// The answer to one request: how it went, and the body.
+pub fn World.answer(mut w: World, name: str, body: str) -> (u64, str) {
+    let b = potion.tree.parse(body)
+    match name {
+        "saveTransactionsFanout" => {
+            for t in b.at("transactions").items() {
+                let ops: Vec<str> = []
+                for o in t.at("operations").items() { ops.push(json(o)) }
+                w.now += 1000
+                let bad = w.act(ops)
+                if bad != "" { w.refused.push(bad.clone()); return (400, "{\"name\":\"ValidationError\",\"message\":${quoted(bad)},\"clientData\":{\"retryable\":false}}") }
+                w.done.push(t.word("id"))
+            }
+            (200, "{}")
+        }
+        "syncRecordValues" => {
+            let keys: Vec<str> = []
+            for r in b.at("requests").items() {
+                let key = "${letter_of(r.at("pointer").word("table"))} ${r.at("pointer").word("id")}"
+                if w.over.at.lookup(key) is .Some(i) { if w.over.recs[i].ver == r.num("version").to_i64() { continue } }
+                keys.push(move key)
+            }
+            w.asked.push("records ${keys.len()}")
+            (200, w.map_of(keys, ""))
+        }
+        "loadPageChunk" => {
+            let id = b.word("pageId")
+            w.asked.push("page $id ${b.word("chunkNumber")}")
+            if !w.has(id) { return (404, "{}") }
+            let all: Vec<str> = []
+            w.inside(id, mut all)
+            let from = b.at("cursor").num("n").to_u64()
+            let to = std.num.min(from + w.page_size, all.len())
+            (200, w.map_of(all[from..to], ",\"cursor\":{\"stack\":[${if to < all.len() { "1" } else { "" }}],\"n\":$to}"))
+        }
+        "queryCollection" => {
+            let id = b.at("source").word("id")
+            w.asked.push("rows $id")
+            let most = b.at("loader").at("reducers").at("collection_group_results").num("limit").to_u64()
+            let keys: Vec<str> = ["c $id"]
+            let more = false
+            for r in w.over.recs { if r.t == "b" && r.within == "collection" && r.up == id && !r.dead { if keys.len() > most { more = true; break }; keys.push("b ${r.id}") } }
+            (200, w.map_of(keys, ",\"result\":{\"reducerResults\":{\"collection_group_results\":{\"hasMore\":$more}}}"))
+        }
+        "search" => {
+            w.asked.push("search ${b.word("limit")}")
+            let all: Vec<(i64, str)> = []
+            for r in w.over.recs { if r.t == "b" && !r.dead && (r.kind == "page" || r.kind == "collection_view" || r.kind == "collection_view_page") && r.space == b.word("spaceId") { all.push((r.edited, "b ${r.id}")) } }
+            all.sort_by({ x, y => if x.0 != y.0 { if x.0 > y.0 { .Less } else { .Greater } } else { std.text.cmp(x.1, y.1) } })
+            let keys: Vec<str> = []
+            for (_e, k) in all { if keys.len() < b.num("limit").to_u64() { keys.push(k.clone()) } }
+            (200, w.map_of(keys, ",\"results\":[]"))
+        }
+        "getUploadFileUrl" => (200, "{\"url\":\"attachment:1:${b.word("name")}\",\"signedPutUrl\":\"https://files.example/1\",\"putHeaders\":[]}")
+        _ => (200, "{}")
+    }
+}
+
+// ---- making things to keep in it
+
+pub fn a_page(id: str, title: str, up: str, kids: [str], edited: i64) -> str {
+    let within = if up == "sp" { "space" } else { "block" }
+    "\"$id\":{\"value\":{\"value\":{\"id\":\"$id\",\"version\":3,\"type\":\"page\",\"alive\":true,\"properties\":{\"title\":[[${quoted(title)}]]},\"content\":${std.json.encode(kids.to_vec())},\"parent_id\":\"$up\",\"parent_table\":\"$within\",\"space_id\":\"sp\",\"created_time\":5,\"last_edited_time\":$edited}}}"
+}
+pub fn a_line(id: str, words: str, up: str, kids: [str]) -> str { "\"$id\":{\"value\":{\"value\":{\"id\":\"$id\",\"version\":2,\"type\":\"text\",\"alive\":true,\"properties\":{\"title\":[[${quoted(words)}]]},\"content\":${std.json.encode(kids.to_vec())},\"parent_id\":\"$up\",\"parent_table\":\"block\",\"space_id\":\"sp\"}}}" }
+pub fn a_row(id: str, props: str, up: str, kids: [str], edited: i64) -> str { "\"$id\":{\"value\":{\"value\":{\"id\":\"$id\",\"version\":3,\"type\":\"page\",\"alive\":true,\"properties\":$props,\"content\":${std.json.encode(kids.to_vec())},\"parent_id\":\"$up\",\"parent_table\":\"collection\",\"space_id\":\"sp\",\"created_time\":5,\"last_edited_time\":$edited}}}" }
+/// An id that looks like one.
+pub fn an_id(n: u64) -> str { let t = "${n + 100000000000}"; "00000000-0000-4000-8000-$t" }

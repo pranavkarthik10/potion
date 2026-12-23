@@ -935,7 +935,7 @@ priv fn art_for(f: potion.sync.File, wide: f32) -> potion.doc.Art {
     a
 }
 
-pub fn State.start_upload(mut s: State, b: u64, f: potion.sync.File) needs { potion.mac.Mac } {
+pub fn State.start_upload(mut s: State, b: u64, f: potion.sync.File) needs { potion.mac.Mac, std.sys.Fs } {
     let (_x, wide) = s.column()
     let src = s.ed.blocks[b].src.clone()
     let art = art_for(f, wide)
@@ -963,7 +963,7 @@ pub fn State.refill(mut s: State, told: str, b: u64) needs { potion.mac.Mac, std
 }
 
 /// A picture for the page's icon or cover.
-pub fn State.take_look(mut s: State, told: str, what: str) needs { potion.mac.Mac } {
+pub fn State.take_look(mut s: State, told: str, what: str) needs { potion.mac.Mac, std.sys.Fs } {
     let files = potion.sync.files_in(told)
     if files.is_empty() || !potion.sync.on(s) { return }
     if !files[0].mime.starts_with("image/") { s.complain("That isn’t a picture: ${files[0].name}"); return }
@@ -1132,8 +1132,8 @@ pub fn type_in(mut f: potion.field.Field, ev: ui.InputEvent) -> Typed needs { po
             .Char { ch } if m.cmd => {
                 match ch {
                     'a' => { f.anchor = 0; f.caret = f.text.len() }
-                    'c' => potion.mac.Mac.copy(f.selected())
-                    'x' => { potion.mac.Mac.copy(f.selected()); f.insert("") }
+                    'c' => potion.mac.Mac.copy(f.selected().clone())
+                    'x' => { potion.mac.Mac.copy(f.selected().clone()); f.insert("") }
                     'v' => if potion.mac.Mac.paste() is .Some(t) { f.insert(t) }
                     _ => return .No
                 }

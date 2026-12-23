@@ -61,6 +61,19 @@ pub const GRID: i32 = 72
 pub const BOARD: i32 = 73
 pub const ADD_ROW: i32 = 74
 
+// 470 to 499: the offline copy, and choosing between two versions. `review.blood` runs these.
+pub const COPY_CARD: i32 = 470
+pub const COPY_PAUSE: i32 = 471
+pub const COPY_CLEAR: i32 = 472
+pub const REVIEW: i32 = 475
+pub const REVIEW_MINE: i32 = 476
+pub const REVIEW_THEIRS: i32 = 477
+pub const REVIEW_BOTH: i32 = 478
+pub const REVIEW_NEXT: i32 = 479
+pub const REVIEW_PREV: i32 = 480
+pub const REVIEW_PAGE: i32 = 481
+pub const REVIEW_SHUT: i32 = 482
+
 // 350 to 399: what is around a page. `around.blood` runs these.
 pub const QUICK: i32 = 350
 pub const TAB_NEW: i32 = 351
@@ -162,6 +175,7 @@ pub fn bar() -> str {
     m.push("-\n")
     line(mut m, SIGN_IN, "", "", "Sign In to Notion…", "")
     line(mut m, SIGN_OUT, "", "", "Sign Out of Notion", "")
+    line(mut m, COPY_CARD, "", "", "Offline Copy…", "")
     m.push("-\n")
     line(mut m, PIN, "", "", "Add to or Remove from Favorites", "")
     line(mut m, COPY_LINK, "", "c:l", "Copy Link to Page", "")

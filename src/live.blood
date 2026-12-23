@@ -4,9 +4,11 @@
 /// When the store can't be reached, `sync.blood` looks at the open page every few seconds instead.
 namespace potion.live
 
-/// The text an edit was made to, so that it can be put together with a change made elsewhere.
+/// What an edit was made to, so that it can be put together with a change made elsewhere. `key` is empty for a
+/// block's text, or says what else of the record it is, as `Rec.value` reads it. `ver` is the version it had, and
+/// `own` says that it had changes from here on top of that, which Notion's answers may not have yet.
 @derive(std.Json)
-pub struct Base { id: str = "", was: str = "", next: str = "" }
+pub struct Base { pub id: str = "", pub was: str = "", pub next: str = "", pub table: str = "block", pub key: str = "", pub ver: i64 = 0, pub own: bool = false }
 
 pub struct Live {
     /// The store is listening, and the Mac has no network at all.
@@ -29,6 +31,8 @@ pub struct Live {
     had: Map<str, Vec<u64>> = Map.new()
     /// What each block was last sent as, until the page is read back.
     pub sent: Map<str, str> = Map.new()
+    /// The same for the save that is about to go: what, what it will be, and what it was in Notion.
+    pub hopes: Vec<(str, str, str)> = []
     pub merged: u64 = 0
 }
 
@@ -170,46 +174,42 @@ pub fn read(mut s: potion.app.State, good: bool, body: str) needs { potion.mac.M
 
 // ---- before a save
 
-/// The texts some operations replace, as they were in the page the edit was made to.
-pub fn bases(mut s: potion.app.State, x: potion.notion.Item, ops: [str]) -> Vec<Base> {
-    let out: Vec<Base> = []
-    for o in ops {
-        if !o.contains("\"replaceTextInBlock\"") { continue }
-        let got: Option<(str, str)> = try text_op(o)
-        let .Some((id, next)) = got else { continue }
-        let .Some(i) = x.blocks.find_index({ b => b.src == id }) else { continue }
-        let b = Base { id: id.clone(), was: potion.merge.plain(potion.push.segments(x.blocks[i], x.links)), next: potion.merge.plain(next) }
-        note(mut s, b)
-        out.push(move b)
+/// Every value a thing is known to have had here.
+pub fn note(mut s: potion.app.State, b: Base) { had(mut s, b, b.was); had(mut s, b, b.next) }
+pub fn had(mut s: potion.app.State, b: Base, text: str) { know(mut s, b.name(), text) }
+/// The save that was compared last is in Notion.
+pub fn arrived(mut s: potion.app.State) {
+    for (id, text, theirs) in std.mem.take(mut s.around.live.hopes) {
+        know(mut s, id, theirs)
+        know(mut s, id, text)
+        let _ = s.around.live.sent.put(id.clone(), text.clone())
     }
-    out
 }
-
-priv fn text_op(o: str) -> (str, str) fails { std.json.Bad } {
-    let c = std.json.Cursor.new(o)
-    (c.field("pointer")?.str_or("id", "")?, std.text.from_utf8_lossy(c.field("args")?.field("textValue")?.raw()?))
-}
-
-priv fn note(mut s: potion.app.State, b: Base) { had(mut s, b.id, b.was); had(mut s, b.id, b.next) }
-priv fn had(mut s: potion.app.State, id: str, text: str) {
+priv fn know(mut s: potion.app.State, name: str, text: str) {
+    let id = name.clone()
     let all = s.around.live.had.lookup(id) ?? []
     let print = std.hash.xxh64(text, 5)
     if all.contains(print) { return }
     all.push(print)
     if all.len() > 200 { let _ = all.try_remove(0) }
-    let _ = s.around.live.had.put(id.clone(), move all)
+    let _ = s.around.live.had.put(id, move all)
 }
+pub fn knew(s: potion.app.State, b: Base, text: str) -> bool { (s.around.live.had.lookup(b.name()) ?? []).contains(std.hash.xxh64(text, 5)) }
+pub fn Base.name(b: Base) -> str { if b.key == "" { b.id.clone() } else { "${b.id} ${b.key}" } }
 
 /// Whether the first save in line can go. If not, its texts are first compared with Notion's.
 pub fn ready(mut s: potion.app.State) -> bool needs { potion.mac.Mac } {
     if s.net.out.is_empty() { return false }
     let t = s.net.out[0].clone()
-    if t.bases.is_empty() || s.around.live.checked == t.id { return true }
+    if s.around.live.checked == t.id { return true }
     if s.around.live.checking { return false }
+    let about = potion.clash.asks(t)
+    if about.is_empty() { return true }
     // After a restart the texts in line are all there is to go by.
+    for o in s.net.done.clone() { for b in o.bases { note(mut s, b) } }
     for o in s.net.out.clone() { for b in o.bases { note(mut s, b) } }
     let each: str = ""
-    for b in t.bases { if each != "" { each.push(",") }; each.push("{\"pointer\":{\"table\":\"block\",\"id\":${q(b.id)},\"spaceId\":${q(t.space)}},\"version\":-1}") }
+    for (table, id) in about { if each != "" { each.push(",") }; each.push("{\"pointer\":{\"table\":${q(table)},\"id\":${q(id)},\"spaceId\":${q(t.space)}},\"version\":-1}") }
     s.around.live.checking = potion.mac.Mac.notion_post("syncRecordValues", "{\"requests\":[$each]}", "around check ${t.id}")
     false
 }
@@ -217,7 +217,7 @@ pub fn ready(mut s: potion.app.State) -> bool needs { potion.mac.Mac } {
 /// Forgets the comparison, when a save has to be sent again later.
 pub fn recheck(mut s: potion.app.State) { s.around.live.checked = "" }
 
-/// Notion's texts before a save. Where one isn't what the edit was made to, both changes are kept.
+/// What Notion has before a save. Changes made there meanwhile are put together with it, or kept to choose from.
 pub fn check(mut s: potion.app.State, id: str, code: str, body: str) needs { potion.mac.Mac, std.sys.Fs } {
     s.around.live.checking = false
     if s.net.out.is_empty() || s.net.out[0].id != id { return }
@@ -227,39 +227,5 @@ pub fn check(mut s: potion.app.State, id: str, code: str, body: str) needs { pot
     if code != "200" { return }
     let fresh = potion.notion.Over {}
     let _ = fresh.absorb(body)
-    let t = s.net.out[0].clone()
-    let changed = false
-    let first: Vec<str> = []
-    for b in t.bases {
-        let ver = fresh.version("block", b.id)
-        if ver < 0 { continue }
-        // The answer can lag behind what was heard already.
-        let theirs = potion.merge.plain(if ver < s.net.over.version("block", b.id) { s.net.over.title_of(b.id) } else { fresh.title_of(b.id) })
-        if fresh.is_dead(b.id) && !s.net.over.is_dead(b.id) && b.next != b.was && !t.ops.any({ o => o.contains(b.id) && o.contains("\"alive\"") }) {
-            // Deleted elsewhere while it was being written in here: the words come back.
-            for o in potion.push.revive(b.id, fresh.parent_of(b.id), t.space) { first.push(o.clone()) }
-            changed = true
-        }
-        // It can also lag behind the save before this one. Then what was sent is what Notion has.
-        if theirs != b.was && (s.around.live.had.lookup(b.id) ?? []).contains(std.hash.xxh64(theirs, 5)) { theirs = s.around.live.sent.lookup(b.id) ?? b.was }
-        let _ = s.around.live.sent.put(b.id.clone(), b.next.clone())
-        let both = potion.merge.text(b.was, theirs, b.next)
-        if both == b.next { continue }
-        for k in 0..t.ops.len() {
-            let is_it: Option<(str, str)> = if t.ops[k].contains("\"replaceTextInBlock\"") { try text_op(t.ops[k]) } else { .None }
-            if is_it is .Some(o) { if o.0 == b.id { t.ops[k] = potion.push.reworded(b.id, t.space, both) } }
-        }
-        had(mut s, b.id, theirs)
-        had(mut s, b.id, both)
-        let _ = s.around.live.sent.put(b.id.clone(), both.clone())
-        s.around.live.merged += 1
-        changed = true
-    }
-    if !changed { return }
-    for o in t.ops { first.push(o.clone()) }
-    t.ops = move first
-    // The page won't read back as it was left here.
-    potion.sync.expect_other(mut s, t.page)
-    s.net.out[0] = move t
-    potion.sync.keep_out(mut s)
+    potion.clash.settle(mut s, fresh)
 }

@@ -33,8 +33,23 @@ read again every ten seconds.
 Every kind of property can be read, and all but files, places and buttons can be edited, in the table
 and at the top of a row's page. Not editable here: files in a property, places, buttons, and formulas that
 use Notion's newer pieces. They are shown or left alone, and
-**Open in Notion** in the … menu takes you there. If the same block is changed in both places at once,
-the later change wins. Emptying the Trash has to be done in Notion.
+**Open in Notion** in the … menu takes you there. Emptying the Trash has to be done in Notion.
+
+**Without a connection.** Potion slowly saves every page and database row you can open in `.offline` in the
+notes folder, readable only by you: text and records up to 700 MB, and pictures of up to 1 MB each, up to
+300 MB. It is a cache, not a second set of notes: Notion stays the truth. It stops while less than 2 GB is
+free, and leaves out new pictures under 5 GB. **File > Offline Copy…** shows how far it is, and pauses or clears it. With it every page opens and
+can be edited offline, and quick find (⌘K) looks inside all of them.
+
+Edits and files wait on disk, in `.notion.json` and `.uploads`, and go to Notion in order when there is a
+connection, also after a quit or a crash. Changes to different words of a line are put together. When
+the same words, or the same choice in a column, were changed in both places, Notion keeps its version,
+yours is kept here, and **Review changes** in the toolbar lets you keep yours, Notion's or both. What Notion
+refuses for good is put in a `.refused-….json` file rather than thrown away.
+
+Notion has no way to say "only if nobody changed it since", so a change made elsewhere in the tenth of a
+second between Potion's check and its save can still be written over. The settings of views and columns
+aren't compared: there the later change wins.
 
 Neither the file nor the private API is documented by Notion, so an update could break this.
 
@@ -58,6 +73,10 @@ Neither the file nor the private API is documented by Notion, so an update could
 | `src/bench.blood` | Timing |
 | `src/push.blood` | Turning an edit into Notion's operations |
 | `src/sync.blood` | Talking to Notion's servers |
+| `src/copy.blood`, `src/apply.blood`, `mac/copy.m` | The offline copy; showing edits that wait as if they had arrived; its SQLite file |
+| `src/queue.blood`, `src/uploads.blood` | What waits to be sent, kept on disk; files on their way |
+| `src/clash.blood`, `src/merge.blood`, `src/review.blood` | Changes made in two places: putting them together, or choosing |
+| `src/quick.blood`, `src/inside.blood`, `src/jump.blood` | Quick find; words inside pages; going to the line |
 | `src/app.blood`, `src/view.blood` | What each click and key does; drawing |
 | `mac/shell.m` | Menus, dialogs, clipboard and reading SQLite |
 

@@ -1,0 +1,101 @@
+/// Two people changing the same database, and choosing between their versions.
+namespace potion.review_tests
+
+const HOME: str = "11111111-1111-4111-8111-111111111111"
+const VIEW: str = "44444444-4444-4444-8444-444444444441"
+const DB: str = "44444444-4444-4444-8444-444444444442"
+const LOOK: str = "44444444-4444-4444-8444-444444444443"
+const ROW: str = "55555555-5555-4555-8555-555555555551"
+
+/// A database with one row: a name, a text, a choice, several choices and a tick.
+priv fn base() -> str {
+    let some = "[{\"id\":\"o1\",\"value\":\"Red\",\"color\":\"red\"},{\"id\":\"o2\",\"value\":\"Blue\",\"color\":\"blue\"},{\"id\":\"o3\",\"value\":\"Green\",\"color\":\"green\"}]"
+    let schema = "{\"title\":{\"name\":\"Name\",\"type\":\"title\"},\"tx\":{\"name\":\"City\",\"type\":\"text\"},\"se\":{\"name\":\"Mood\",\"type\":\"select\",\"options\":$some},\"ms\":{\"name\":\"Tags\",\"type\":\"multi_select\",\"options\":$some},\"ch\":{\"name\":\"Done\",\"type\":\"checkbox\"}}"
+    "{\"recordMap\":{\"block\":{${potion.notion.a_page(HOME, "Plans", "sp", [VIEW.clone()], 100)},\"$VIEW\":{\"value\":{\"value\":{\"id\":\"$VIEW\",\"version\":2,\"type\":\"collection_view\",\"alive\":true,\"parent_id\":\"$HOME\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"collection_id\":\"$DB\",\"view_ids\":[\"$LOOK\"]}}},${potion.notion.a_row(ROW, "{\"title\":[[\"Ann\"]],\"tx\":[[\"Oslo by the sea\"]],\"se\":[[\"Red\"]],\"ms\":[[\"Red,Blue\"]]}", DB, [], 95)}},\"collection\":{\"$DB\":{\"value\":{\"value\":{\"id\":\"$DB\",\"version\":2,\"alive\":true,\"parent_id\":\"$VIEW\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"name\":[[\"Friends\"]],\"schema\":$schema}}}},\"collection_view\":{\"$LOOK\":{\"value\":{\"value\":{\"id\":\"$LOOK\",\"version\":2,\"alive\":true,\"type\":\"table\",\"parent_id\":\"$VIEW\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"format\":{}}}}}}}"
+}
+
+/// Writes in a cell of the open database, by its column's name.
+priv fn cell(mut s: potion.app.State, name: str, text: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let .Some(c) = s.desk.t.columns.find_index({ x => x.name == name }) else { return }
+    s.desk.mark()
+    s.desk.t.rows[0].cells[c] = text.clone()
+    s.desk.edits += 1
+    potion.around_tests.send(mut s, .Wake)
+    s.dirty = true
+    s.changed_at = s.now.ns
+    let _ = s.save()
+}
+priv fn says(s: potion.app.State, name: str) -> str { let .Some(c) = s.desk.t.columns.find_index({ x => x.name == name }) else { return "no $name" }; s.desk.t.rows[0].cells[c].clone() }
+
+test "cells changed in both places merge, or wait for a choice" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(base())
+        let s = potion.offline_tests.boot("/db", base(), DB)
+        assert s.is_table() && says(s, "City") == "Oslo by the sea" && s.why_frozen() == ""
+        potion.sync.heard(mut s, "net 200\noff")
+        cell(mut s, "City", "Oslo by the sea, in May")
+        cell(mut s, "Mood", "Blue")
+        cell(mut s, "Tags", "Red, Blue, Green")
+        cell(mut s, "Name", "Anna")
+        assert !s.net.out.is_empty()
+        w.edit(potion.push.one_prop(ROW, "sp", "tx", "[[\"Old Oslo by the sea\"]]"))
+        w.edit(potion.push.one_prop(ROW, "sp", "se", "[[\"Green\"]]"))
+        w.edit(potion.push.one_prop(ROW, "sp", "ms", "[[\"Blue\"]]"))
+        w.edit(potion.push.one_prop(ROW, "sp", "ch", "[[\"Yes\"]]"))
+        potion.sync.heard(mut s, "net 200\non")
+        potion.copy_tests.talk(mut s, mut w, 14)
+        // Text and tags have what both did, and a tick nobody here touched stays.
+        assert w.prop(ROW, "tx") == "Old Oslo by the sea, in May" && w.prop(ROW, "ms") == "Blue,Green" && w.prop(ROW, "ch") == "Yes" && w.text(ROW) == "Anna"
+        // There is only one mood, so it waits.
+        assert w.prop(ROW, "se") == "Green" && s.net.clash.len() == 1 && says(s, "Mood") == "Green" && says(s, "City") == "Old Oslo by the sea, in May"
+        let c = s.net.clash[0].clone()
+        assert potion.clash.say(s, c, c.mine) == "Blue" && potion.clash.say(s, c, c.theirs) == "Green" && potion.clash.about(s, c) == "Mood" && !potion.clash.can_both(s, c)
+        // The panel shows it, and does nothing where both can't be.
+        potion.around_tests.cmd(mut s, potion.cmd.REVIEW)
+        assert potion.review.at(s) == .Some(0)
+        potion.around_tests.cmd(mut s, potion.cmd.REVIEW_BOTH)
+        assert s.net.clash.len() == 1
+        potion.around_tests.cmd(mut s, potion.cmd.REVIEW_MINE)
+        assert s.net.clash.is_empty() && s.around.review is .None
+        potion.copy_tests.talk(mut s, mut w, 14)
+        assert w.prop(ROW, "se") == "Blue" && says(s, "Mood") == "Blue" && w.prop(ROW, "ms") == "Blue,Green"
+    }
+}
+
+test "the panel stays on the change it shows" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let s = potion.offline_tests.boot("/pan", base(), DB)
+        for k in ["title", "tx", "se"] { s.net.clash.push(potion.clash.Clash { id: ROW.clone(), key: "properties\x01$k", page: potion.notion.note_id(DB), space: "sp", mine: "[[\"mine $k\"]]", theirs: "[[\"x\"]]" }) }
+        potion.around_tests.cmd(mut s, potion.cmd.REVIEW)
+        potion.around_tests.cmd(mut s, potion.cmd.REVIEW_NEXT)
+        assert potion.review.at(s) == .Some(1)
+        // Another one is settled meanwhile: what is chosen is still what is on show.
+        let _ = s.net.clash.try_remove(0)
+        assert potion.review.at(s) == .Some(0)
+        potion.around_tests.cmd(mut s, potion.cmd.REVIEW_THEIRS)
+        assert s.net.clash.len() == 1 && s.net.clash[0].key == "properties\x01se" && potion.review.at(s) == .Some(0)
+        assert s.net.out.is_empty()
+        potion.around_tests.cmd(mut s, potion.cmd.REVIEW_SHUT)
+        assert s.around.review is .None && s.net.clash.len() == 1
+    }
+}
+
+priv fn t(x: str) -> str { "[[${std.json.encode(x.clone())}]]" }
+priv fn who(x: str) -> str { "[\"‣\",[[\"u\",\"$x\"]]]" }
+
+test "what is a clash, what has arrived, and lists of things" {
+    assert !potion.merge.clash(t("a b c"), t("x a b c"), t("a b c y"))
+    assert potion.merge.clash(t("a two c"), t("a double c"), t("a twice c"))
+    assert !potion.merge.clash(t("a two c"), t("a both c"), t("a both c"))
+    assert potion.merge.clash("", t("one"), t("two")) && !potion.merge.clash("", t("one"), t("one"))
+    // Deleted there and changed here is a clash too.
+    assert potion.merge.clash(t("keep word end"), t("keep end"), t("keep sword end"))
+    assert potion.merge.holds(t("a"), t("a and more"), t("a and more, and yet more")) == .Yes
+    assert potion.merge.holds(t("alpha"), t("alpha beta"), t("alpha")) == .No
+    assert potion.merge.lists(t("Red,Blue"), t("Blue"), t("Red,Blue,Green"), true) == t("Blue,Green")
+    assert potion.merge.lists(t("Red"), "", "", true) == ""
+    assert potion.merge.lists("[${who("a")}]", "[${who("a")},[\",\"],${who("b")}]", "[${who("c")}]", false) == "[${who("b")},[\",\"],${who("c")}]"
+}

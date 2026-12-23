@@ -1,0 +1,237 @@
+/// Notion's operations, done here: what its records will say once edits that are still waiting have
+/// arrived. It lets a page show what was typed offline, also after a restart.
+namespace potion.notion
+
+priv fn letter_of(table: str) -> str { match table { "collection" => "c", "collection_view" => "v", "discussion" => "d", "comment" => "m", "block" => "b", _ => "" } }
+
+/// JSON with its keys in the order they had, as the order of a database's columns matters.
+priv fn as_is(t: potion.tree.Tree, mut out: str) {
+    match t {
+        .List(xs) => { out.push("["); for i in 0..xs.len() { if i > 0 { out.push(",") }; as_is(xs[i], mut out) }; out.push("]") }
+        .Map(ps) => { out.push("{"); for i in 0..ps.len() { if i > 0 { out.push(",") }; out.push(std.json.encode(ps[i].key.clone())); out.push(":"); as_is(ps[i].value, mut out) }; out.push("}") }
+        _ => out.push(t.write())
+    }
+}
+priv fn json(t: potion.tree.Tree) -> str { if t.none() { return "" }; let out: str = ""; as_is(t, mut out); out }
+priv fn quoted(t: str) -> str { std.json.encode(t.clone()) }
+
+/// One of a record's fields by Notion's name for it, as JSON.
+priv fn Rec.field(r: Rec, name: str) -> str {
+    match name {
+        "content" | "comments" | "page_sort" => r.kids.clone()
+        "properties" => r.props.clone()
+        "format" => r.format.clone()
+        "view_ids" => r.views.clone()
+        "query2" => r.query.clone()
+        "schema" => r.schema.clone()
+        "name" => if r.t == "v" { quoted(r.name) } else { r.name.clone() }
+        "text" | "context" => r.name.clone()
+        _ => ""
+    }
+}
+
+priv fn Rec.give(mut r: Rec, name: str, v: potion.tree.Tree) {
+    match name {
+        "content" => r.kids = json(v)
+        "comments" => if r.t == "d" { r.kids = json(v) }
+        "page_sort" => if r.t == "v" { r.kids = json(v) }
+        "properties" => r.props = json(v)
+        "format" => r.format = json(v)
+        "view_ids" => r.views = json(v)
+        "query2" => r.query = json(v)
+        "schema" => r.schema = json(v)
+        "name" => r.name = if r.t == "v" { v.text() } else { json(v) }
+        "text" => if r.t == "m" { r.name = json(v) }
+        "context" => if r.t == "d" { r.name = json(v) }
+        "type" => if r.t != "d" { r.kind = v.text() }
+        "alive" => r.dead = !(v == potion.tree.Tree.Yes(true))
+        "resolved" => r.done = v == potion.tree.Tree.Yes(true)
+        "icon" => r.icon = v.text()
+        "parent_id" => r.up = v.text()
+        "parent_table" => r.within = v.text()
+        "space_id" => r.space = v.text()
+        "last_edited_time" => { let n: Option<f64> = try std.num.parse_f64(v.text()); r.edited = (n ?? 0.0).to_i64() }
+        _ => {}
+    }
+}
+
+/// Changes what is at a path inside some JSON, making the way there.
+priv fn inside(t: potion.tree.Tree, path: [str], from: u64, f: |potion.tree.Tree| -> potion.tree.Tree) -> potion.tree.Tree {
+    if from >= path.len() { return f(t) }
+    let out = if t is .Map(_) { t.clone() } else { potion.tree.object() }
+    let next = inside(t.at(path[from]), path, from + 1, f)
+    if next.none() { out.drop(path[from]) } else { out.set(path[from], move next) }
+    out
+}
+
+priv fn merged(t: potion.tree.Tree, more: potion.tree.Tree) -> potion.tree.Tree {
+    let out = if t is .Map(_) { t.clone() } else { potion.tree.object() }
+    for k in more.keys() { let v = more.at(k); if v.none() { out.drop(k) } else { out.set(k, move v) } }
+    out
+}
+
+/// Puts a thing in a list of things, in place of the one with the same name.
+priv fn keyed(t: potion.tree.Tree, args: potion.tree.Tree) -> potion.tree.Tree {
+    let by = args.word("key")
+    let v = args.at("value")
+    let name = v.word(by)
+    let all = t.items()
+    match all.find_index({ y => y.word(by) == name }) { .Some(k) => all[k] = v.clone(), .None => all.push(v.clone()) }
+    .List(move all)
+}
+
+/// Puts ids in a list, after or before another, or at that end. One that is there already stays where it is.
+priv fn placed(t: potion.tree.Tree, ids: [str], by: str, after: bool) -> potion.tree.Tree {
+    let all = t.items()
+    let at = if by != "" { all.find_index({ x => x.text() == by }) } else { Option<u64>.None }
+    let k = if at is .Some(i) { if after { i + 1 } else { i } } else if after { all.len() } else { 0u64 }
+    for id in ids {
+        if all.any({ x => x.text() == id }) { continue }
+        let _ = try all.insert(k, potion.tree.words(id))
+        k += 1
+    }
+    .List(move all)
+}
+
+/// Does one operation to a set of records. `again` says it may have been done before, so that what it
+/// makes is left alone when it is there. Returns false when the record isn't here or the operation is
+/// one this app never sends.
+priv fn play(mut recs: Vec<Rec>, mut at: Map<str, u64>, op: str, again: bool) -> bool {
+    let o = potion.tree.parse(op)
+    let point = o.at("pointer")
+    let t = letter_of(point.word("table"))
+    if t == "" { return false }
+    let key = "$t ${point.word("id")}"
+    let args = o.at("args")
+    let path: Vec<str> = []
+    for p in o.at("path").items() { path.push(p.text()) }
+    let cmd = o.word("command")
+    if cmd == "set" && path.is_empty() {
+        let made: Option<Rec> = try rec_in(t, std.json.Cursor.new(json(args)))
+        let .Some(r) = made else { return false }
+        let new = r.clone()
+        if t == "v" || t == "c" { new.dead = false }
+        match at.lookup(key) {
+            .Some(i) => if !again { new.ver = recs[i].ver; recs[i] = move new }
+            .None => { let _ = at.put(key, recs.len()); recs.push(move new) }
+        }
+        return true
+    }
+    let .Some(i) = at.lookup(key) else { return false }
+    let r = recs[i].clone()
+    if cmd == "replaceTextInBlock" { path = ["properties", "title"]; args = args.at("textValue"); cmd = "set" }
+    if cmd == "updateBlockPropertyValue" || cmd == "updateCollectionPropertySchema" { let does = args.at("primitiveOp"); cmd = does.word("command"); args = does.at("args") }
+    if path.is_empty() {
+        if cmd != "update" { return false }
+        for k in args.keys() { r.give(k, args.at(k)) }
+        recs[i] = move r
+        return true
+    }
+    let had = potion.tree.parse(r.field(path[0]))
+    if had.none() && r.field(path[0]) == "" && !(["content", "comments", "page_sort", "properties", "format", "view_ids", "query2", "schema", "name", "text", "context", "type"].any({ n => n == path[0] })) { return true }
+    let next = match cmd {
+        "set" => inside(had, path, 1, { _x => args.clone() })
+        "update" => inside(had, path, 1, { x => merged(x, args) })
+        "insertChildrenAfter" | "insertChildrenBefore" => {
+            let ids: Vec<str> = []
+            for x in args.at("ids").items() { ids.push(x.text()) }
+            let after = cmd == "insertChildrenAfter"
+            placed(had, ids, args.word(if after { "after" } else { "before" }), after)
+        }
+        "listAfter" => placed(had, [args.word("id")], args.word("after"), true)
+        "listBefore" => placed(had, [args.word("id")], args.word("before"), false)
+        "removeChild" | "listRemove" => potion.tree.Tree.List(had.items().filter({ x => x.text() != args.word("id") }))
+        "keyedObjectListUpdate" => inside(had, path, 1, { x => keyed(x, args) })
+        _ => return false
+    }
+    r.give(path[0], next)
+    recs[i] = move r
+    true
+}
+
+/// The records of an index with waiting operations done to them.
+priv fn go_ahead(mut recs: Vec<Rec>, ops: [str]) {
+    let at = Map.new<str, u64>()
+    for i in 0..recs.len() {
+        let key = "${recs[i].t} ${recs[i].id}"
+        let better = match at.lookup(key) { .Some(old) => recs[old].dead && !recs[i].dead, .None => true }
+        if better { let _ = at.put(move key, i) }
+    }
+    for o in ops { let _ = play(mut recs, mut at, o, true) }
+}
+
+// ---- one record, as it is shown here
+
+/// JSON as Notion would write it, for an operation.
+pub fn json_of(t: potion.tree.Tree) -> str { let out: str = ""; as_is(t, mut out); out }
+
+/// Where each record is in the Notion app's own, by kind and id.
+pub fn places(local: str) -> Map<str, (u64, u64)> {
+    let out = Map.new<str, (u64, u64)>()
+    let from: u64 = 0
+    while from < local.len() {
+        let to = (try local.find_from("\n", from)).ok() ?? local.len()
+        // Each starts as {"t":"b","id":"…"
+        if to > from + 16 { if (try local.find_from("\"", from + 15)) is .Ok(end) { if end < to { let _ = out.put("${local[from + 6..from + 7]} ${local[from + 15..end]}", (from, to)) } } }
+        from = to + 1
+    }
+    out
+}
+
+/// A record as the page on show was made from it: before what arrived since, and with `ops`, which are
+/// on their way, done.
+pub fn Over.shown(o: Over, local: str, at: Map<str, (u64, u64)>, table: str, id: str, ops: [str]) -> Option<Rec> {
+    let key = "${letter_of(table)} $id"
+    let recs: Vec<Rec> = []
+    if o.before.lookup(key) is .Some(r) { recs.push(r.clone()) }
+    else {
+        if o.at.lookup(key) is .Some(i) { recs.push(o.recs[i].clone()) }
+        if at.lookup(key) is .Some(p) {
+            let got = try std.json.decode<Rec>(local[p.0..p.1].clone())
+            if got is .Ok(r) { if recs.is_empty() || recs[0].ver < r.ver { recs = [r.clone()] } }
+        }
+    }
+    let where = Map.new<str, u64>()
+    if !recs.is_empty() { let _ = where.put(key.clone(), 0) }
+    for x in ops { if x.contains(id) { let _ = play(mut recs, mut where, x, true) } }
+    let .Some(i) = where.lookup(key) else { return .None }
+    .Some(recs[i].clone())
+}
+
+/// A record as the servers last gave it.
+pub fn Over.record(o: Over, table: str, id: str) -> Option<Rec> { if o.at.lookup("${letter_of(table)} $id") is .Some(i) { .Some(o.recs[i].clone()) } else { .None } }
+
+/// One thing a record says, always written the same way. `key` is empty for its text, or a field and what is
+/// wanted in it, parted by `\x01`.
+pub fn Rec.value(r: Rec, key: str) -> str {
+    if key == "" { let t = potion.tree.parse(r.props).at("title"); return if t.none() { "[]" } else { potion.merge.plain(json(t)) } }
+    if key == "alive" {
+        // Everything someone could have written in it. Blocks in it are looked at one by one.
+        let props = potion.tree.parse(r.props)
+        let names = props.keys()
+        names.sort_by({ a, b => std.text.cmp(a, b) })
+        let out: str = ""
+        for k in names { let v = potion.merge.plain(json(props.at(k))); if v != "[]" && v != "[[\"No\"]]" { out.push("$k $v\n") } }
+        return out
+    }
+    if key == "name" { return potion.merge.plain(r.name) }
+    if key == "type" { return quoted(r.kind) }
+    let .Ok(k) = (try key.find("\x01")) else { return "" }
+    let v = potion.tree.parse(r.field(key[..k])).at(key[k + 1..])
+    if v.none() { "" } else { v.write() }
+}
+pub fn Rec.kid_ids(r: Rec) -> Vec<str> { list_of(r.kids) }
+pub fn Rec.version_of(r: Rec) -> i64 { r.ver }
+/// Every record is on show as it is now, but for those of pages that wait.
+pub fn Over.shown_now(mut o: Over, still: Map<str, bool>) {
+    let left = Map.new<str, Rec>()
+    for k in o.before.keys() { if still.contains(k[2..]) { if o.before.lookup(k) is .Some(r) { let _ = left.put(k.clone(), r.clone()) } } }
+    o.before = move left
+}
+pub fn Rec.kind_of(r: Rec) -> str { r.kind.clone() }
+pub fn Rec.up_of(r: Rec) -> (str, str) { (r.up.clone(), r.within.clone()) }
+pub fn Rec.gone(r: Rec) -> bool { r.dead }
+pub fn Rec.edit(r: Rec) -> (i64, str) { (r.edited, r.by.clone()) }
+pub fn Rec.space_of(r: Rec) -> str { r.space.clone() }
+/// What a database says of one of its columns: its type and its name.
+pub fn Rec.column(r: Rec, id: str) -> (str, str) { let c = potion.tree.parse(r.schema).at(id); (c.word("type"), c.word("name")) }

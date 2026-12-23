@@ -88,7 +88,9 @@ priv fn World.play(mut w: World, ops: [str]) fails { std.json.Bad } {
     }
 }
 
-priv fn World.read(w: World) -> potion.notion.Item {
+priv fn World.read(w: World) -> potion.notion.Item { w.waiting([]) }
+/// The same with some operations that haven't arrived.
+priv fn World.waiting(w: World, ops: [str]) -> potion.notion.Item {
     let pages: str = ""
     for id in w.pages.keys() {
         let .Some(p) = w.pages.lookup(id) else { continue }
@@ -96,7 +98,7 @@ priv fn World.read(w: World) -> potion.notion.Item {
         pages.push("\"$id\":{\"value\":{\"id\":\"$id\",\"version\":${w.ver},\"type\":\"page\",\"alive\":${!p.dead},\"space_id\":\"s\",\"parent_id\":\"db\",\"parent_table\":\"collection\",\"properties\":${p.props},\"created_time\":${p.made},\"created_by_id\":\"u1\",\"last_edited_time\":6}}")
     }
     let all = "{\"recordMap\":{\"block\":{\"bb\":{\"value\":{\"id\":\"bb\",\"version\":1,\"type\":\"collection_view_page\",\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"s\",\"parent_table\":\"space\",\"collection_id\":\"db\"}}${if pages != "" { "," } else { "" }}$pages},\"collection\":{\"db\":{\"value\":{\"id\":\"db\",\"version\":${w.ver},\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"bb\",\"parent_table\":\"block\",\"name\":${w.name},\"schema\":${w.schema},\"format\":${w.format}}}},\"collection_view\":{\"vv\":{\"value\":{\"id\":\"vv\",\"version\":${w.ver},\"alive\":true,\"space_id\":\"s\",\"type\":\"table\",\"parent_id\":\"bb\",\"page_sort\":${w.sort},\"format\":${w.look},\"query2\":${w.query}}}},\"notion_user\":{\"u1\":{\"value\":{\"id\":\"u1\",\"name\":\"Ann Lee\",\"version\":1}},\"u2\":{\"value\":{\"id\":\"u2\",\"name\":\"Bo\",\"version\":1}}}}}"
-    let o = potion.notion.Over {}
+    let o = potion.notion.Over { ahead: ops.to_vec() }
     let _ = o.absorb(all)
     for x in potion.notion.gather("", o, []).items { if x.raw == "db" { return x.clone() } }
     potion.notion.Item { id: "none" }
@@ -268,8 +270,11 @@ test "random changes to a database reach Notion exactly" {
             // Undo all of it, now and then.
             if turn == 2 && random.pick(3) == 0 { t = first.clone() }
             let sent = potion.push.table(mut mk, item, t, "me", 9)
+            // What is shown while they wait is what Notion will have, also if they had arrived already.
+            assert "$seed $turn ${seen(table_of(w.waiting(sent.ops)))}" == "$seed $turn ${seen(table_of(sent.item))}"
             w.play(sent.ops)?
             assert "$seed ${w.bad}" == "$seed "
+            assert "$seed $turn ${seen(table_of(w.waiting(sent.ops)))}" == "$seed $turn ${seen(table_of(sent.item))}"
             let back = w.read()
             assert "$seed $turn ${seen(table_of(back))}" == "$seed $turn ${seen(table_of(sent.item))}"
             // Both what was sent and what came back are settled.

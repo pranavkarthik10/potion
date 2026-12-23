@@ -1,0 +1,230 @@
+/// What waits to be sent: kept on disk so that a quit or a crash at any moment loses nothing, folded
+/// so that a long time without a connection stays small, and shown as if it had arrived.
+namespace potion.sync
+
+/// Saves sent but not read back yet, at most. They only matter for a restart in between.
+priv const SENT_MOST: u64 = 50
+/// A save that is added to no further.
+priv const FULL: u64 = 400
+
+/// The folder for files that wait to be uploaded. They are copies, so the originals can move or go.
+priv fn waiting_dir(root: str) -> str { "$root/.uploads" }
+
+/// Writes a file whole or not at all, for this user only.
+pub fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = std.path.OsPath.from_str("$path.new")
+    let _ = try std.sys.Fs.remove_os(tmp)
+    let fd = std.sys.Fs.open_mode_os(tmp, .CreateNew, 384)?
+    let wrote = try { std.sys.Fs.write_all(fd, text)?; std.sys.Fs.sync(fd, .Ordered)? }
+    std.sys.Fs.close(move fd)?
+    if wrote is .Err(e) { let _ = try std.sys.Fs.remove_os(tmp); fail e }
+    std.sys.Fs.rename_os(tmp, std.path.OsPath.from_str(path))?
+    // The new name has to last too.
+    if (try std.text.rfind(path, "/")) is .Ok(k) { let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path[..k])) }
+}
+
+/// Room kept on the disk for what waits, given up when the disk is full.
+priv const SPARE: u64 = 8_000_000
+priv fn spare(root: str) -> str { "$root/.spare" }
+
+/// Whether the disk has no room left, or the person no more of it.
+priv fn full(e: std.sys.IoError) -> bool { e.kind == .Other { code: 28 } || e.kind == .Other { code: 69 } }
+
+/// Writes a file as `write_private` does, on a full disk in the room kept for that.
+priv fn keep_whole(root: str, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Err(e) = (try write_private(path, text)) else { return }
+    if !full(e) { fail e }
+    if (try std.sys.Fs.remove(spare(root))) is .Err(_) { fail e }
+    write_private(path, text)?
+}
+
+/// Takes the spare room, once there is plenty.
+pub fn take_room(root: str) needs { std.sys.Fs } {
+    if root == "" || (try std.sys.Fs.exists(spare(root))) is .Ok(true) { return }
+    let some = "0".repeat(1_000_000)
+    let _ = try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(spare(root)), .CreateNew, 384)?
+        let wrote = try { for _ in 0..SPARE / 1_000_000 { std.sys.Fs.write_all(fd, some)? } }
+        std.sys.Fs.close(move fd)?
+        if wrote is .Err(e) { let _ = try std.sys.Fs.remove(spare(root)); fail e }
+    }
+}
+
+/// Reads what the last run kept. A file that can't be read is put aside, never written over.
+priv fn kept_in(mut s: potion.app.State) -> Option<Kept> needs { std.sys.Fs } {
+    let path = file(s)
+    if !((try std.sys.Fs.exists(path)) is .Ok(true)) { return .None }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    if text is .Some(t) { if (try std.json.decode<Kept>(t)) is .Ok(k) { return .Some(k.clone()) } }
+    let aside = "${s.lib.root}/.notion-unread-${s.now.ns / 1_000_000}.json"
+    if (try std.sys.Fs.rename(path, aside)) is .Err(_) { s.net.sealed = true }
+    s.notice = "Potion couldn’t read the changes it had kept for Notion. The file was put aside in the notes folder."
+    .None
+}
+
+priv fn all_ops(txs: [Tx]) -> Vec<str> { let out: Vec<str> = []; for t in txs { for o in t.ops { out.push(o.clone()) } }; out }
+
+/// What is on its way to Notion, or there but not read back yet, in order. Something that was read since a save
+/// of it arrived is left as it is, or what others wrote after would be hidden, and then lost.
+pub fn under_way(s: potion.app.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in s.net.done {
+        let newer: Vec<str> = []
+        for z in t.seen { if s.net.over.version(s.net.over.table_of(z.id), z.id) > z.ver { newer.push("\"id\":${q(z.id)},\"spaceId\"") } }
+        for o in t.ops { if !newer.any({ n => o.contains(n) }) { out.push(o.clone()) } }
+    }
+    for o in all_ops(s.net.out) { out.push(o.clone()) }
+    out
+}
+
+/// Nothing can be sent for now, so what waits is shown as if it had arrived.
+pub fn held(s: potion.app.State) -> bool { s.around.live.off || s.net.tries > 1 || s.net.woke }
+
+/// Picks up what waited when the last run stopped. The first save may have reached Notion without its
+/// answer reaching this Mac.
+priv fn take_up(mut s: potion.app.State, k: Kept) {
+    s.net.out = k.out.clone()
+    s.net.done = k.done.clone()
+    s.net.clash = k.clash.clone()
+    s.net.files = k.files.clone()
+    for u in mut s.net.files { u.sent = false; u.url = "" }
+    for m in k.marks { if m.len() == 3 { s.net.marks.push((m[0].clone(), m[1].clone(), m[2].clone())) } }
+    s.around.page.copying = k.copying.clone()
+    for c in s.around.page.copying { if !s.net.keep.contains(c.raw) { s.net.keep.push(c.raw.clone()) } }
+    for u in s.net.files { s.net.sent = std.num.max(s.net.sent, u.n) }
+    if !s.net.out.is_empty() { s.net.out[0].tried = true }
+    let _: Option<()> = try touched_by(all_ops(s.net.done), mut s.net.touched)
+    s.net.woke = !s.net.out.is_empty() || !s.net.done.is_empty()
+}
+
+/// Which one thing an operation says, when saying it again replaces it. Nothing for all others.
+priv fn slot(op: str) -> str {
+    if !op.contains("\"replaceTextInBlock\"") && !op.contains("\"updateBlockPropertyValue\"") && !op.contains("\"update\"") { return "" }
+    let t = potion.tree.parse(op)
+    let id = t.at("pointer").word("id")
+    let path = t.at("path").write()
+    let cmd = t.word("command")
+    if cmd == "replaceTextInBlock" { return "text $id" }
+    let args = if cmd == "updateBlockPropertyValue" { t.at("args").at("primitiveOp").at("args") } else { t.at("args") }
+    let names = args.keys()
+    names.sort_by({ a, b => std.text.cmp(a, b) })
+    let all = std.json.encode(names.clone())
+    if cmd == "updateBlockPropertyValue" { return "prop $id $path $all" }
+    // Deleting and bringing back go together with where the block is, so they stay in order.
+    if cmd == "update" && t.at("pointer").word("table") == "block" && (path == "[\"format\"]" || all == "[\"last_edited_time\"]") { return "set $id $path $all" }
+    ""
+}
+
+/// Adds a save to the one before it, leaving out what is said again.
+priv fn fold(mut into: Tx, ops: [str], bases: [potion.live.Base], ups: [str]) {
+    let said = Map.new<str, bool>()
+    for o in ops { let k = slot(o); if k != "" { let _ = said.put(k, true) } }
+    into.ops.retain({ o => let k = slot(o); k == "" || !said.contains(k) })
+    for o in ops { into.ops.push(o.clone()) }
+    for b in bases {
+        match into.bases.find_index({ x => x.id == b.id && x.table == b.table && x.key == b.key }) {
+            .Some(i) => into.bases[i].next = b.next.clone()
+            .None => into.bases.push(b.clone())
+        }
+    }
+    for u in ups { if !into.ups.contains(u) { into.ups.push(u.clone()) } }
+}
+
+/// Queues operations with what they were made from, on disk first.
+pub fn send_with(mut s: potion.app.State, page: str, space: str, move ops: Vec<str>, bases: [potion.live.Base], ups: [str]) needs { std.sys.Fs } {
+    if ops.is_empty() { return }
+    let n = s.net.out.len()
+    if n > 0 {
+        let last = s.net.out[n - 1].clone()
+        // The first in line may be on its way, or may have arrived.
+        let still = n > 1 || (held(s) && !s.net.busy && !s.around.live.checking)
+        if still && !last.tried && (held(s) || n > 5) && last.page == page && last.space == space && last.ops.len() < FULL {
+            fold(mut last, ops, bases, ups)
+            s.net.out[n - 1] = move last
+            if n == 1 { potion.live.recheck(mut s) }
+            keep(mut s)
+            return
+        }
+    }
+    let request = s.net.maker.uuid()
+    let id = s.net.maker.uuid()
+    s.net.out.push(Tx { page: page.clone(), space: space.clone(), request: move request, id: move id, ops: move ops, bases: bases.to_vec(), ups: ups.to_vec() })
+    keep(mut s)
+}
+
+/// The first save in line is in Notion. It is read back before it is forgotten.
+pub fn passed(mut s: potion.app.State) needs { std.sys.Fs } {
+    let .Some(t) = s.net.out.try_remove(0) else { return }
+    potion.live.arrived(mut s)
+    s.net.tries = 0
+    if s.notice.starts_with("Couldn’t reach Notion") { s.notice = "" }
+    let these: Vec<(str, str, str)> = []
+    let _: Option<()> = try touched_by(t.ops, mut these)
+    for (table, id, space) in these {
+        t.seen.push(Seen { id: id.clone(), ver: s.net.over.version(table, id) })
+        if !s.net.touched.any({ y => y.1 == id }) { s.net.touched.push((table.clone(), id.clone(), space.clone())) }
+    }
+    for x in std.mem.take(mut s.net.also) { if !s.net.touched.any({ y => y.1 == x.1 }) { s.net.touched.push(x.clone()) } }
+    s.net.checks = 0
+    s.net.sync_at = 0
+    s.net.done.push(move t)
+    if s.net.done.len() > SENT_MOST { let _ = s.net.done.try_remove(0) }
+    if s.net.out.is_empty() { s.net.redo = [] }
+    keep(mut s)
+}
+
+/// Everything sent was read back.
+priv fn read_back(mut s: potion.app.State) needs { std.sys.Fs } {
+    if s.net.out.is_empty() { s.net.woke = false }
+    if s.net.done.is_empty() { return }
+    s.net.done = []
+    keep(mut s)
+}
+
+/// Tries again to put on disk what couldn't be.
+pub fn keep_again(mut s: potion.app.State) needs { std.sys.Fs } {
+    if !s.net.unkept || s.now.ns < s.net.keep_at { return }
+    keep(mut s)
+    if !s.net.unkept && s.notice.starts_with("Couldn’t keep a copy") { s.notice = "" }
+}
+
+/// Keeps edits Notion wouldn't take, whatever else becomes of them. Returns whether that worked.
+priv fn set_aside(mut s: potion.app.State, txs: [Tx]) -> bool needs { std.sys.Fs } {
+    if s.lib.root == "" { return true }
+    let path = "${s.lib.root}/.refused-${s.now.ns / 1_000_000}-${txs[0].id}.json"
+    (try keep_whole(s.lib.root, path, std.json.encode(txs.to_vec()))) is .Ok(_)
+}
+
+/// The pages as Notion has them, with everything that waits done to them.
+priv fn gathered(mut s: potion.app.State) -> potion.notion.Haul {
+    s.net.over.ahead = under_way(s)
+    let haul = potion.notion.gather(s.net.local, s.net.over, s.net.keep)
+    s.net.over.ahead = []
+    // A page with edits that wait stays as it is here, which is what the edits were made to.
+    let mine = Map.new<str, bool>()
+    for t in s.net.out {
+        if mine.contains(t.page) || s.net.redo.contains(t.page) { continue }
+        let .Some(old) = s.lib.live.lookup(t.page) else { continue }
+        if old.partial || old.away { continue }
+        let _ = mine.put(t.page.clone(), true)
+        match haul.items.find_index({ x => x.id == t.page }) { .Some(k) => haul.items[k] = move old, .None => haul.items.push(move old) }
+    }
+    let still = Map.new<str, bool>()
+    if !mine.is_empty() && !s.net.over.before.is_empty() {
+        for x in haul.items {
+            if !mine.contains(x.id) { continue }
+            for id in [x.raw.clone(), x.block.id.clone(), x.view_id.clone()] { let _ = still.put(id.clone(), true) }
+            for id in x.nodes.keys_view() { let _ = still.put(id.clone(), true) }
+            if x.table is .Some(t) { for r in t.rows { let _ = still.put(r.id.clone(), true) } }
+        }
+    }
+    s.net.over.shown_now(still)
+    haul
+}
+
+/// Looks up where the Notion app's records are, once for each time they were read.
+pub fn find_spots(mut s: potion.app.State) {
+    if s.net.local == "" || (s.net.spots_of == s.notion_print && !s.net.spots.is_empty()) { return }
+    s.net.spots_of = s.notion_print
+    s.net.spots = potion.notion.places(s.net.local)
+}

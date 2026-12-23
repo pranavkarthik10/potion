@@ -1,0 +1,71 @@
+/// The panel for choosing between what was changed here and in Notion, and the card on the offline copy.
+namespace potion.review
+
+pub struct Panel {
+    /// Which one is on show. It is found by what it is, as the list can change while the panel is open.
+    pub id: str = ""
+    pub key: str = ""
+}
+
+/// The place in the list of the one on show.
+pub fn at(s: potion.app.State) -> Option<u64> {
+    let .Some(p) = s.around.review else { return .None }
+    s.net.clash.find_index({ c => c.id == p.id && c.key == p.key })
+}
+
+priv fn turn(mut s: potion.app.State, i: u64) {
+    if s.net.clash.is_empty() { s.around.review = .None; return }
+    let c = s.net.clash[std.num.min(i, s.net.clash.len() - 1)].clone()
+    s.around.review = .Some(Panel { id: c.id.clone(), key: c.key.clone() })
+}
+
+pub fn open(mut s: potion.app.State) needs { std.sys.Fs } {
+    let _ = s.save()
+    potion.clash.renew(mut s)
+    s.typing = false
+    // Those of the open page first.
+    turn(mut s, s.net.clash.find_index({ c => c.page == s.open }) ?? 0)
+}
+
+priv fn pick(mut s: potion.app.State, how: potion.clash.Pick) needs { std.sys.Fs } {
+    let .Some(i) = at(s) else { turn(mut s, 0); return }
+    // What is being typed goes first, or it would be written over.
+    let _ = s.save()
+    if s.dirty { return }
+    // Saving can have settled some.
+    let .Some(k) = at(s) else { turn(mut s, i); return }
+    potion.clash.choose(mut s, k, how)
+    potion.clash.renew(mut s)
+    turn(mut s, k)
+}
+
+/// Commands 470 to 499.
+pub fn run(mut s: potion.app.State, id: i32, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let n = s.net.clash.len()
+    match id {
+        potion.cmd.COPY_CARD => { s.around.copy_card = !s.around.copy_card; potion.copy.weigh(mut s) }
+        potion.cmd.COPY_PAUSE => potion.copy.pause(mut s, !s.copy.paused)
+        potion.cmd.COPY_CLEAR => if potion.mac.Mac.confirm("Clear the offline copy?", "Pages then need a connection to open, until they have been saved again. Nothing changes in Notion, and changes that wait to be sent are kept.", "Clear") { potion.copy.clear(mut s) }
+        potion.cmd.REVIEW => if n == 0 { potion.mac.Mac.beep() } else { open(mut s) }
+        potion.cmd.REVIEW_MINE => pick(mut s, .Mine)
+        potion.cmd.REVIEW_THEIRS => pick(mut s, .Theirs)
+        potion.cmd.REVIEW_BOTH => pick(mut s, .Both)
+        potion.cmd.REVIEW_NEXT => if n > 0 { turn(mut s, ((at(s) ?? 0) + 1) % n) }
+        potion.cmd.REVIEW_PREV => if n > 0 { turn(mut s, ((at(s) ?? 0) + n - 1) % n) }
+        potion.cmd.REVIEW_PAGE => if at(s) is .Some(i) {
+            let x = s.net.clash[i].clone()
+            s.around.review = .None
+            if s.lib.index(x.page) is .Some(_) { s.show(x.page); s.focus_body(mut c) } else { potion.mac.Mac.beep() }
+        }
+        potion.cmd.REVIEW_SHUT => { s.around.review = .None; s.around.copy_card = false; s.focus_body(mut c) }
+        _ => potion.mac.Mac.beep()
+    }
+}
+
+/// What to call the page a choice is in.
+pub fn page_of(s: potion.app.State, c: potion.clash.Clash) -> str { if s.lib.index(c.page) is .Some(i) { s.title_of(i) } else { "Untitled" } }
+
+/// After every message: with nothing left to choose the panel goes, and another page has no card.
+pub fn follow(mut s: potion.app.State) {
+    if s.around.review is .Some(_) && at(s) is .None { turn(mut s, 0) }
+}

@@ -890,8 +890,8 @@ pub fn edit_command(mut s: potion.app.State, id: i32) -> bool needs { potion.mac
     let f = potion.field.Field { text: e.f.text.clone(), anchor: e.f.anchor, caret: e.f.caret }
     let used = true
     match id {
-        potion.cmd.COPY => potion.mac.Mac.copy(f.selected())
-        potion.cmd.CUT => { potion.mac.Mac.copy(f.selected()); f.insert("") }
+        potion.cmd.COPY => potion.mac.Mac.copy(f.selected().clone())
+        potion.cmd.CUT => { potion.mac.Mac.copy(f.selected().clone()); f.insert("") }
         potion.cmd.PASTE => if potion.mac.Mac.paste() is .Some(t) { f.insert(t) }
         potion.cmd.ALL => { f.go(0, false); let n = f.text.len(); f.go(n, true) }
         _ => used = false

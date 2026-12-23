@@ -63,6 +63,10 @@ pub struct Over {
     at: Map<str, u64> = Map.new()
     /// The time and zone to show times in.
     pub now: potion.when.Now = potion.when.Now {}
+    /// Operations Notion hasn't had yet, or that weren't read back, to show the records with.
+    pub ahead: Vec<str> = []
+    /// What records were before the ones that came since the pages were last made from them.
+    pub before: Map<str, Rec> = Map.new()
 }
 
 /// Where a block of a page sits in Notion, and its type there.
@@ -246,7 +250,7 @@ priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.
             if r.id == "" { continue }
             let key = "$t ${r.id}"
             match o.at.lookup(key) {
-                .Some(i) => if o.recs[i].ver < r.ver { got.push(r.id.clone()); o.recs[i] = move r }
+                .Some(i) => if o.recs[i].ver < r.ver { got.push(r.id.clone()); if !o.before.contains(key) { let _ = o.before.put(key.clone(), o.recs[i].clone()) }; o.recs[i] = move r }
                 .None => { let _ = o.at.put(move key, o.recs.len()); got.push(r.id.clone()); o.recs.push(move r) }
             }
         }
@@ -326,6 +330,7 @@ priv fn index(text: str, over: Over, mut bad: u64) -> Index {
         let _ = used.put(move key, true)
     }
     for r in over.recs { if !used.contains("${r.t} ${r.id}") { ix.recs.push(r.clone()) } }
+    if !over.ahead.is_empty() { go_ahead(mut ix.recs, over.ahead) }
     for i in 0..ix.recs.len() {
         let id = ix.recs[i].id.clone()
         let up = ix.recs[i].up.clone()
@@ -394,7 +399,7 @@ priv fn Index.parent(ix: Index, i: u64) -> str {
 }
 
 /// The database a view block shows.
-priv fn Index.shown(ix: Index, r: Rec) -> str {
+fn Index.shown(ix: Index, r: Rec) -> str {
     if r.coll != "" { return r.coll.clone() }
     let c = std.json.Cursor.new(r.format)
     let p: Option<Option<std.json.Cursor>> = try c.opt_field("collection_pointer")

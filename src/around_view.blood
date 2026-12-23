@@ -84,6 +84,8 @@ priv fn panels(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     if s.around.prefs is .Some(q) { settings(s, p, mut v, q) }
     if s.around.quick is .Some(q) { quick(s, p, mut v, q) }
     if s.around.bin is .Some(q) { bin(s, p, mut v, q) }
+    if potion.review.at(s) is .Some(i) { review(s, p, mut v, i) }
+    if s.around.copy_card { copy_card(s, p, mut v) }
     if s.around.page.card && s.open != "" { page_card(s, p, mut v) }
 }
 
@@ -120,6 +122,7 @@ priv fn quick(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: po
                     if q.what == .Open { label(mut v, "c", "⌘↵  Open in new tab", .Hug, p.ink.soft, 12.0, ui.FACE_REGULAR) }
                     v.spacer("sp", .Fill, .Fixed(1.0))
                     if q.waiting { label(mut v, "d", "Searching Notion…", .Hug, p.ink.faint, 12.0, ui.FACE_REGULAR) }
+                    else if q.what == .Open && potion.copy.busy(s) { label(mut v, "d", potion.copy.state(s), .Hug, p.ink.faint, 12.0, ui.FACE_REGULAR) }
                 }
             }
         }
@@ -195,6 +198,14 @@ priv fn found(p: Pen, on: bool) -> ui.Color {
 }
 
 priv fn seek_marks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u64, ln: potion.layout.Line, x: f32, y: f32, h: f32) {
+    for (from, to) in potion.around.glowing(s, b) {
+        let lo = std.num.max(from, ln.lo)
+        let hi = std.num.min(to, ln.hi)
+        if lo >= hi { continue }
+        let a = line_x(s, mut v, b, ln, lo)
+        let z = line_x(s, mut v, b, ln, hi)
+        fill(mut v, x + a - 1.0, y + 2.0, z - a + 2.0, h - 4.0, found(p, true), 3.0)
+    }
     let .Some(k) = s.around.seek else { return }
     for i in 0..k.hits.len() {
         let t = k.hits[i]

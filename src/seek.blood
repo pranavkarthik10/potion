@@ -111,14 +111,18 @@ pub fn show(mut s: potion.app.State) needs { potion.layout.Metrics } {
         potion.grid.show_cell(mut s)
         return
     }
-    if p.a >= s.lay.blocks.len() { return }
-    if s.lay.blocks[p.a].hidden {
-        let _ = s.ed.reveal(p.a)
+    if p.a < s.lay.blocks.len() { reveal(mut s, p.a, p.lo) }
+}
+
+/// Scrolls to a place in the page, opening any closed toggle around it.
+pub fn reveal(mut s: potion.app.State, b: u64, o: u64) needs { potion.layout.Metrics } {
+    if s.lay.blocks[b].hidden {
+        let _ = s.ed.reveal(b)
         s.arrange()
     }
-    let y = s.doc_top() + s.lay.tops[p.a]
-    let h = s.lay.blocks[p.a].h
-    if !s.ed.blocks[p.a].kind.is_atom() { let r = potion.layout.caret(s.lay, s.ed, potion.doc.Pos { b: p.a, o: p.lo }); y = s.doc_top() + r.y; h = r.h }
+    let y = s.doc_top() + s.lay.tops[b]
+    let h = s.lay.blocks[b].h
+    if !s.ed.blocks[b].kind.is_atom() { let r = potion.layout.caret(s.lay, s.ed, potion.doc.Pos { b, o }); y = s.doc_top() + r.y; h = r.h }
     let view = s.body_h()
     // The panel covers the top corner, so nothing is left right at the edge.
     if y < s.scroll + 60.0 || y + h > s.scroll + view - 40.0 { s.scroll = potion.app.clamp(y - view * 0.35, s.content_h() - view) }

@@ -164,6 +164,7 @@ pub struct State {
 
     pub tabs: potion.strip.Tabs = potion.strip.Tabs {}
     pub around: potion.around.Around = potion.around.Around {}
+    pub copy: potion.copy.Copy = potion.copy.Copy {}
 
     // What `blocks.blood` keeps.
     /// The block whose handle shows, and where what is dragged would go.
@@ -206,6 +207,7 @@ pub fn State.why_frozen(s: State) -> str {
     if !potion.sync.on(s) { return "Sign in to Notion to change this page. It’s in the File menu." }
     let .Some(x) = s.lib.live.get_view(m.id) else { return "" }
     if x.twice { return "This page shows the same synced block twice, so it can only be changed in Notion." }
+    if (x.away || x.partial) && s.around.live.off && !s.net.loaded.contains(m.id) { return "This page isn’t on this Mac yet. It will load when you’re online again." }
     if x.away { return if s.net.loaded.contains(m.id) { "This page couldn’t be loaded. It may have been deleted, or Notion can’t be reached." } else { "Loading this page from Notion…" } }
     if x.partial && !s.net.loaded.contains(m.id) { return "Loading the rest of this page from Notion…" }
     potion.page.why_frozen(s, x)
@@ -756,6 +758,7 @@ priv fn State.hear_notion(mut s: State) needs { potion.layout.Metrics, potion.ma
     if ready && !s.signed_in { let _ = potion.sync.ask_who() }
     s.signed_in = ready
     while potion.mac.Mac.notion_reply() is .Some(r) { potion.sync.heard(mut s, r) }
+    while potion.mac.Mac.store("reply", "", "", "", "") is .Some(r) { potion.copy.told(mut s, r) }
 }
 
 /// Reads the Notion app's records if they changed. Cheap when they didn't, so it runs on every tick.
@@ -991,7 +994,7 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         potion.cmd.NEW => s.make(false, mut c)
         potion.cmd.NEW_TABLE => s.make(true, mut c)
         potion.cmd.SIGN_IN => if potion.mac.Mac.notion_ready() { let _ = potion.sync.ask_who(); s.notice = "You’re signed in to Notion." } else { potion.mac.Mac.notion_sign_in() }
-        potion.cmd.SIGN_OUT => { potion.mac.Mac.notion_sign_out(); s.signed_in = false; s.net.user = ""; s.notice = "Signed out of Notion." }
+        potion.cmd.SIGN_OUT => { potion.copy.forget(mut s); potion.mac.Mac.notion_sign_out(); s.signed_in = false; s.net.user = ""; s.notice = "Signed out of Notion." }
         potion.cmd.SPACES => s.pick_space(mut c)
         potion.cmd.SETTINGS => if s.around.prefs is .Some(_) { potion.around.shut(mut s, mut c) } else { potion.settings.open(mut s, .Look, mut c) }
         potion.cmd.SIDEBAR => { s.side = !s.side }
@@ -1028,6 +1031,7 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         // As in Notion, ⌘K with nothing selected is quick find.
         potion.cmd.LINK if s.open == "" || s.is_table() || s.frozen() || (s.ed.sel.empty() && s.ed.link_at(s.ed.sel.lo()) == "") => potion.around.run(mut s, potion.cmd.QUICK, mut c)
         _ if id >= 350 && id < 400 => potion.around.run(mut s, id, mut c)
+        _ if id >= 470 && id < 500 => potion.review.run(mut s, id, mut c)
         _ => {
             // A property can be put back also while the rest of its page is on its way.
             if (id == potion.cmd.UNDO || id == potion.cmd.REDO) && !s.is_table() && potion.base.undo(mut s, id == potion.cmd.UNDO) { s.arrange(); return }
@@ -1714,6 +1718,9 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             potion.page.tick(mut s)
             potion.templates.tick(mut s)
             potion.buttons.tick(mut s, mut c)
+            potion.copy.pump(mut s)
+            potion.sync.keep_again(mut s)
+            if s.copy.free > potion.copy.KEEP_FREE && !s.net.unkept { potion.sync.take_room(s.lib.root) }
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }
         .Wake => {
@@ -1732,11 +1739,12 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             }
         }
         .Quit => {
-            if !s.net.files.is_empty() && !potion.mac.Mac.confirm("Quit while files are being uploaded?", "The ones that aren’t done will be left out of the page.", "Quit") { return }
             s.leave()
             potion.strip.leaving(mut s)
             s.around.tabs_due = true
             potion.strip.keep(mut s)
+            if s.net.unkept { s.net.keep_at = 0; potion.sync.keep_again(mut s) }
+            if s.net.unkept && !s.net.out.is_empty() && !potion.mac.Mac.confirm("Quit without saving?", s.notice, "Quit") { return }
             // Give the last edits a moment to go. They are on disk, so they go next time if not.
             if !s.dirty && potion.sync.on(s) && !s.net.out.is_empty() { s.net.quit_at = s.now.ns + 3_000_000_000 }
             else if !s.dirty || potion.mac.Mac.confirm("Quit without saving?", s.notice, "Quit") { c.quit() }
@@ -1744,6 +1752,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
     }
     s.settle()
     potion.sync.pump(mut s)
+    potion.copy.follow(mut s)
     s.catch_up()
     if s.net.quit_at != 0 && s.net.out.is_empty() { c.quit() }
     if s.pics_due { s.want_pics() }

@@ -49,3 +49,33 @@ pub fn revive(id: str, up: str, space: str) -> Vec<str> {
     if up == "" { return [] }
     [update(id, space, "{\"alive\":true}"), op("block", up, space, "[\"content\"]", "insertChildrenAfter", "{\"ids\":[${q(id)}]}")]
 }
+
+// ---- settling what was changed in two places
+
+/// One property of a row, one setting of a block, or what kind of block it is. Nothing takes it off.
+pub fn one_prop(id: str, space: str, key: str, value: str) -> str { set_props(id, space, "{${q(key)}:${if value == "" { "null" } else { value }}}") }
+pub fn one_setting(id: str, space: str, key: str, value: str) -> str { op("block", id, space, "[\"format\"]", "update", "{${q(key)}:${if value == "" { "null" } else { value }}}") }
+pub fn one_kind(id: str, space: str, kind: str) -> str { update(id, space, "{\"type\":$kind}") }
+pub fn renamed(id: str, space: str, text: str) -> str { op("collection", id, space, "[\"name\"]", "set", text) }
+/// A block with some text, right after another one like it.
+pub fn beside(id: str, space: str, kind: str, up: str, after: str, text: str, who: str, now: i64) -> Vec<str> { [create(id, space, kind, up, "block", "{\"title\":$text}", "", who, now), insert(up, id, space, after)] }
+pub fn taken_out(id: str, space: str, up: str, within: str) -> Vec<str> {
+    let ops: Vec<str> = [update(id, space, "{\"alive\":false}")]
+    if within == "block" { ops.push(remove(up, id, space)) }
+    if within == "space" { ops.push(op("space", up, space, "[\"pages\"]", "listRemove", "{\"id\":${q(id)}}")) }
+    if within == "team" { ops.push(op("team", up, space, "[\"team_pages\"]", "listRemove", "{\"id\":${q(id)}}")) }
+    ops
+}
+
+/// A file for a block that is not on show: where it is, what it is called and how large.
+pub fn given(id: str, space: str, a: potion.doc.Art, size: str) -> Vec<str> {
+    let props = differ(.None, art_props(a))
+    if size != "" { props.push(("size", "[[${q(size)}]]")) }
+    let ops: Vec<str> = [set_props(id, space, object(props))]
+    let b = potion.doc.Block { kind: .Media, art: .Some(a.clone()) }
+    let format = differ(.None, settings(b, space))
+    if !format.is_empty() { ops.push(op("block", id, space, "[\"format\"]", "update", object(format))) }
+    ops
+}
+/// The same for a page's icon or cover.
+pub fn worn(id: str, space: str, what: str, url: str) -> Vec<str> { [one_setting(id, space, if what == "cover" { "page_cover" } else { "page_icon" }, q(url))] }

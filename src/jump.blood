@@ -1,0 +1,68 @@
+/// The way from a search result to its place in the page: scrolls there once the page is here, and
+/// tints the words for a moment. Nothing is selected, so typing goes on as after any other opening.
+namespace potion.around
+
+pub struct Jump {
+    page: str = ""
+    block: str = ""
+    words: Vec<str> = []
+    /// When it was asked for, and when it got there.
+    at: i64 = 0
+    there: i64 = 0
+    /// Where the line was in the page then, and how far the page was scrolled.
+    top: f32 = 0.0
+    scroll: f32 = 0.0
+}
+
+priv const SECOND: i64 = 1_000_000_000
+/// How long a page may take to arrive, and how long the tint stays.
+priv const PATIENT: i64 = 20
+priv const GLOW: i64 = 3
+
+/// Asks for a place in a page that is being opened.
+pub fn jump_to(mut s: potion.app.State, page: str, block: str, words: [str]) {
+    s.around.jump = if words.is_empty() { .None } else { .Some(Jump { page: page.clone(), block: block.clone(), words: words.to_vec(), at: s.now.ns }) }
+}
+
+/// Goes there when it can. After every message.
+priv fn follow_jump(mut s: potion.app.State) needs { potion.layout.Metrics } {
+    let .Some(j) = s.around.jump.clone() else { return }
+    let over = if j.there != 0 { s.now.ns - j.there > GLOW * SECOND } else { s.now.ns - j.at > PATIENT * SECOND }
+    if s.open != j.page || over { s.around.jump = .None; return }
+    // What arrives above the line moves it on; the reader's own scrolling isn't undone.
+    if j.there != 0 && (s.is_table() || s.scroll != j.scroll) { return }
+    if s.is_table() {
+        let hit: Option<(u64, u64)> = .None
+        if s.desk.t.rows.find_index({ r => r.id == j.block && j.block != "" }) is .Some(r) { for c in 0..s.desk.t.rows[r].cells.len() { if potion.quick.has_all(s.desk.t.rows[r].cells[c], j.words) { hit = .Some((r, c)); break } } }
+        if hit is .None { hit = potion.quick.cell_of(s.desk.t, j.words) }
+        let .Some((r, c)) = hit else { return }
+        for d in 0..potion.grid.shown_rows(s) {
+            if potion.grid.row_of(s, d) != .Some(r) { continue }
+            for k in 0..potion.grid.shown_cols(s) { if potion.grid.col_of(s, k) == .Some(c) { s.cell = (d, k); s.mark = (d, k) } }
+            potion.grid.show_cell(mut s)
+            break
+        }
+        s.around.jump = .None
+        return
+    }
+    let b = s.ed.blocks.find_index({ x => x.src == j.block && j.block != "" }) ?? (potion.quick.line_of(s.ed.blocks, j.words) ?? 0)
+    // Block 0 is the title: the line isn't here yet, if it ever will be.
+    if b == 0 || b >= s.lay.blocks.len() { return }
+    if j.there != 0 && s.lay.tops[b] == j.top { return }
+    let on = potion.quick.marks(s.ed.blocks[b].text, j.words)
+    potion.seek.reveal(mut s, b, if on.is_empty() { 0 } else { on[0].0 })
+    if j.there == 0 { j.there = s.now.ns }
+    j.top = s.lay.tops[b]
+    j.scroll = s.scroll
+    j.block = s.ed.blocks[b].src.clone()
+    s.around.jump = .Some(move j)
+}
+
+/// The words to tint in a block, if it is the one that was jumped to.
+pub fn glowing(s: potion.app.State, b: u64) -> Vec<(u64, u64)> {
+    let .Some(j) = s.around.jump else { return [] }
+    if j.there == 0 || s.open != j.page || b == 0 { return [] }
+    let x = s.ed.blocks[b]
+    if (if j.block != "" { x.src != j.block } else { potion.quick.line_of(s.ed.blocks, j.words) != .Some(b) }) { return [] }
+    potion.quick.marks(x.text, j.words)
+}

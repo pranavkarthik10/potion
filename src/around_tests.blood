@@ -155,3 +155,30 @@ test "find in page counts, steps round, and follows edits" {
         assert s.save()
     }
 }
+
+test "a line is shown once, with its place, whatever its accents, and opening it goes there" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let s = begin("/q5")
+        let long = note(mut s, "Long", "start")
+        for _ in 0..80 { s.ed.newline(); text(mut s, "more") }
+        s.ed.newline()
+        text(mut s, "Meet at the Café Ørsted, ÀÉ")
+        for _ in 0..40 { s.ed.newline(); text(mut s, "after") }
+        let _ = s.save()
+        let _other = note(mut s, "Other", "")
+        look_for(mut s, "ørsted café")
+        let .Some(p) = s.around.quick.clone() else { assert false; return }
+        assert p.hits.len() == 1 && p.hits[0].at.id == long
+        assert p.hits[0].snip == "Meet at the Café Ørsted, ÀÉ" && p.hits[0].snip_on == [(12, 17), (18, 25)]
+        send(mut s, .Around { m: .QuickGo { tab: false } })
+        assert s.open == long && s.scroll > 500.0 && s.ed.sel.empty()
+        let .Some(b) = s.ed.blocks.find_index({ x => x.text.starts_with("Meet") }) else { assert false; return }
+        assert potion.around.glowing(s, b) == [(12, 17), (18, 25)] && potion.around.glowing(s, 3).is_empty()
+        assert s.lay.tops[b] + s.doc_top() > s.scroll && s.lay.tops[b] + s.doc_top() < s.scroll + s.body_h()
+        // Scrolling away is not undone, and the tint goes.
+        s.scroll = 0.0
+        for _ in 0..12 { send(mut s, .Tick) }
+        assert s.scroll == 0.0 && potion.around.glowing(s, b).is_empty()
+    }
+}

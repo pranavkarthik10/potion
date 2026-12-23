@@ -2,10 +2,19 @@
 namespace potion.sync
 
 /// A file on this Mac, as `mac/shell.m` describes it.
+@derive(std.Json)
 pub struct File { pub path: str = "", pub name: str = "", pub mime: str = "", pub size: u64 = 0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
 
 /// One file on its way. `what` is the thing it is for: a block's contents, or the page's icon or cover.
-pub struct Upload { pub n: u64 = 0, pub page: str = "", pub block: str = "", pub what: str = "art", pub file: File = File {}, pub art: Option<potion.doc.Art> = .None, pub url: str = "", sent: bool = false }
+@derive(std.Json)
+pub struct Upload {
+    pub n: u64 = 0, pub page: str = "", pub block: str = "", pub what: str = "art", pub file: File = File {}, pub art: Option<potion.doc.Art> = .None, pub url: str = "", sent: bool = false
+    /// Where the file came from: `file` is a copy that waits. And the page's block and workspace.
+    pub from: str = "", raw: str = "", space: str = "", tries: u64 = 0
+}
+
+/// A larger file than this is sent from where it is, not from a copy.
+priv const COPY_MOST: u64 = 500_000_000
 
 /// A key for the picture of a file that Notion doesn't have yet.
 pub fn local_key(path: str) -> str { "file:$path" }
@@ -41,31 +50,93 @@ pub fn size_text(n: u64) -> str {
 }
 
 /// Puts a file in the queue. `block` is the block it is for, which Notion must have by the time it goes.
-pub fn upload(mut s: potion.app.State, page: str, block: str, what: str, f: File, art: Option<potion.doc.Art>) {
+/// A copy of the file waits in Potion's own folder, so that it can go after a restart, whatever became of it.
+pub fn upload(mut s: potion.app.State, page: str, block: str, what: str, f: File, art: Option<potion.doc.Art>) needs { std.sys.Fs } {
     s.net.sent += 1
-    s.net.files.push(Upload { n: s.net.sent, page: page.clone(), block: block.clone(), what: what.clone(), file: f.clone(), art: art.clone() })
+    let u = Upload { n: s.net.sent, page: page.clone(), block: block.clone(), what: what.clone(), file: f.clone(), art: art.clone(), from: f.path.clone() }
+    if s.lib.live.get_view(page) is .Some(x) { u.raw = x.raw.clone(); u.space = x.space.clone() }
+    let ours = "${waiting_dir(s.lib.root)}/${s.net.maker.uuid()}"
+    if s.lib.root != "" && f.size <= COPY_MOST { if (try take_copy(waiting_dir(s.lib.root), f.path, ours)) is .Ok(_) { u.file.path = move ours } }
+    s.net.files.push(move u)
+    keep(mut s)
+}
+
+priv fn take_copy(dir: str, from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 448)? }
+    let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})?
+    // All of it is on the disk before anything counts on it.
+    let fd = std.sys.Fs.open(to, .Read)?
+    let synced = try std.sys.Fs.sync(fd, .Ordered)
+    std.sys.Fs.close(move fd)?
+    if synced is .Err(e) { fail e }
+}
+
+/// Files that waited when the app last stopped start over, and show in their page again.
+priv fn show_waiting(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.net.files_seen { return }
+    s.net.files_seen = true
+    for i in 0..s.net.files.len() {
+        let u = s.net.files[i].clone()
+        if u.block == "" || !u.file.mime.starts_with("image/") || s.previews.contains(u.block) { continue }
+        let key = local_key(u.from)
+        let _ = s.previews.put(u.block.clone(), key.clone())
+        potion.mac.Mac.pic_file(u.file.path, key, 1600.0, 0.0)
+    }
 }
 
 /// Asks where the next file may go. One at a time, after everything typed has been sent.
 priv fn pump_files(mut s: potion.app.State) needs { potion.mac.Mac } {
-    if s.net.files.is_empty() || s.net.files[0].sent || s.dirty { return }
+    if s.net.files.is_empty() || s.net.files[0].sent || s.dirty || s.now.ns < s.net.file_at { return }
     let u = s.net.files[0].clone()
-    let .Some(x) = s.lib.live.get_view(u.page) else { drop_file(mut s, u.n); return }
-    let on = if u.block != "" { u.block.clone() } else { x.raw.clone() }
-    let body = "{\"bucket\":\"secure\",\"name\":${q(u.file.name)},\"contentType\":${q(u.file.mime)},\"record\":{\"table\":\"block\",\"id\":${q(on)},\"spaceId\":${q(x.space)}},\"supportExtraHeaders\":true,\"contentLength\":${u.file.size}}"
+    let on = if u.block != "" { u.block.clone() } else { u.raw.clone() }
+    let body = "{\"bucket\":\"secure\",\"name\":${q(u.file.name)},\"contentType\":${q(u.file.mime)},\"record\":{\"table\":\"block\",\"id\":${q(on)},\"spaceId\":${q(u.space)}},\"supportExtraHeaders\":true,\"contentLength\":${u.file.size}}"
     s.net.files[0].sent = post("getUploadFileUrl", body, "upload ${u.n}")
 }
 
-priv fn drop_file(mut s: potion.app.State, n: u64) {
-    if s.net.files.find_index({ u => u.n == n }) is .Some(i) { let _ = s.net.files.try_remove(i) }
-}
-
-priv fn failed(mut s: potion.app.State, n: u64, why: str) {
+/// A file is done with. Only the copy made here goes.
+priv fn drop_file(mut s: potion.app.State, n: u64) needs { std.sys.Fs } {
     let .Some(i) = s.net.files.find_index({ u => u.n == n }) else { return }
     let u = s.net.files[i].clone()
     let _ = s.net.files.try_remove(i)
+    s.net.gone.push(u.file.path.clone())
+}
+
+/// Deletes the copies of files that are done with, once the disk no longer says they wait.
+priv fn sweep_files(mut s: potion.app.State) needs { std.sys.Fs } {
+    if s.net.unkept { return }
+    for path in std.mem.take(mut s.net.gone) { if path.starts_with("${waiting_dir(s.lib.root)}/") { let _ = try std.sys.Fs.remove(path) } }
+}
+
+/// It didn't get there, but may another time.
+priv fn retry(mut s: potion.app.State, i: u64) {
+    s.net.files[i].sent = false
+    s.net.files[i].url = ""
+    s.net.files[i].tries += 1
+    s.net.file_at = s.now.ns + wait(s.net.files[i].tries)
+}
+
+priv fn passing(code: str) -> bool { code == "0" || code == "408" || code == "429" || code.starts_with("5") }
+
+/// Notion won't have it. A copy whose original is gone, such as a pasted picture, is put where it can be found.
+priv fn failed(mut s: potion.app.State, n: u64, why: str) needs { std.sys.Fs } {
+    let .Some(i) = s.net.files.find_index({ u => u.n == n }) else { return }
+    let u = s.net.files[i].clone()
     let _ = s.previews.remove(u.block)
-    s.notice = "Couldn’t upload “${u.file.name}”$why. Click its place in the page to try again."
+    let ours = u.file.path != u.from
+    let there = !u.from.contains("/potion-") && ((try std.sys.Fs.exists(u.from)) is .Ok(true))
+    if ours && !there {
+        let dir = "${s.lib.root}/Not uploaded"
+        let _ = try std.sys.Fs.make_dir_all(dir)
+        let to = "$dir/${s.now.ns / 1_000_000} ${u.file.name.replace("/", "-")}"
+        if (try std.sys.Fs.rename(u.file.path, to)) is .Err(_) { retry(mut s, i); return }
+        let _ = s.net.files.try_remove(i)
+        s.notice = "Couldn’t upload “${u.file.name}”$why. It is in the folder “Not uploaded”, beside your notes."
+    } else {
+        drop_file(mut s, n)
+        s.notice = "Couldn’t upload “${u.file.name}”$why. Click its place in the page to try again."
+    }
+    keep(mut s)
+    sweep_files(mut s)
 }
 
 /// Where a file goes, what its address will be, and what has to be said when it is put there.
@@ -82,8 +153,10 @@ priv fn place_in(body: str) -> (str, str, str) fails { std.json.Bad } {
 }
 
 /// The answer to `getUploadFileUrl`.
-priv fn told_where(mut s: potion.app.State, n: u64, code: str, body: str) needs { potion.mac.Mac } {
+priv fn told_where(mut s: potion.app.State, n: u64, code: str, body: str) needs { potion.mac.Mac, std.sys.Fs } {
     let .Some(i) = s.net.files.find_index({ u => u.n == n }) else { return }
+    if code == "401" { sign_in_again(mut s) }
+    if passing(code) || code == "401" { retry(mut s, i); return }
     let got: Option<(str, str, str)> = try place_in(body)
     let (url, to, heads) = got ?? ("", "", "")
     if code != "200" || url == "" || to == "" { failed(mut s, n, if body.contains("too large") || code == "413" { ", as it is too large for this workspace" } else { "" }); return }
@@ -94,31 +167,62 @@ priv fn told_where(mut s: potion.app.State, n: u64, code: str, body: str) needs 
 
 /// The file is there. Its block, icon or cover is changed like any edit, so it is saved like one.
 priv fn told_done(mut s: potion.app.State, n: u64, code: str) needs { std.sys.Fs } {
-    if !code.starts_with("2") { failed(mut s, n, ""); return }
     let .Some(i) = s.net.files.find_index({ u => u.n == n }) else { return }
+    if !code.starts_with("2") {
+        // The place it was given is only good for a while, so a refusal may be about that.
+        let there = (try std.sys.Fs.exists(s.net.files[i].file.path)) is .Ok(true)
+        if code == "0" && !there { failed(mut s, n, ", as the file is gone") }
+        else if passing(code) || s.net.files[i].tries < 4 { retry(mut s, i) } else { failed(mut s, n, "") }
+        return
+    }
     let u = s.net.files[i].clone()
-    let _ = s.net.files.try_remove(i)
     // The picture that is on show already is the same one.
-    if s.pics.lookup(local_key(u.file.path)) is .Some(p) { let _ = s.pics.put(u.url.clone(), p); s.known(u.url) }
+    if s.pics.lookup(local_key(u.from)) is .Some(p) { let _ = s.pics.put(u.url.clone(), p); s.known(u.url) }
     let _ = s.previews.remove(u.block)
+    drop_file(mut s, n)
+    give_file(mut s, u)
+    // What the block says now and the file's leaving the queue were written together, or are now.
+    keep(mut s)
+    sweep_files(mut s)
+}
+
+/// Puts an uploaded file in its block, or in the page's icon or cover.
+priv fn give_file(mut s: potion.app.State, u: Upload) needs { std.sys.Fs } {
     let art: Option<potion.doc.Art> = if u.art is .Some(a) { .Some(potion.doc.Art { url: u.url.clone(), ..a.clone() }) } else { .None }
-    if u.page == s.open {
+    if u.page == s.open && !potion.page.in_past(s) && !s.frozen() {
+        let here = u.what != "art" || s.ed.blocks.any({ b => b.src == u.block })
         if art is .Some(a) { s.ed.give_art(u.block, a) } else { s.ed.wear(u.what, u.url) }
+        // The page on show may be older than the block.
+        if !here { tell_file(mut s, u, art); return }
+        s.settle_now()
+        let _ = s.save()
         if u.what == "art" && u.file.w < 1.0 { size_of(mut s, u) }
         return
     }
-    // The page was left. It is changed as it is, without opening it.
-    let .Some(x) = s.lib.live.lookup(u.page) else { return }
-    let e = potion.doc.Editor.new(x.blocks.clone(), x.links.clone())
-    e.look = x.look.clone()
-    if art is .Some(a) { if e.blocks.any({ b => b.src == u.block }) { e.give_art(u.block, a) } else { return } } else { e.wear(u.what, u.url) }
-    let p = potion.push.page(mut s.net.maker, x, e.blocks, e.links, s.net.user, s.now.ns / 1_000_000)
-    potion.push.dress(mut p, e.look, s.now.ns / 1_000_000)
-    let _ = s.net.hoped.put(u.page.clone(), p.item.print)
-    let ops = p.ops.clone()
-    s.lib.put_live(p.item.clone())
-    send(mut s, u.page, x.space, move ops)
-    if u.what == "art" && u.file.w < 1.0 { size_of(mut s, u) }
+    let known = s.lib.live.lookup(u.page)
+    if known is .Some(x) { if !x.partial && !x.away {
+        // The page was left. It is changed as it is, without opening it.
+        let e = potion.doc.Editor.new(x.blocks.clone(), x.links.clone())
+        e.look = x.look.clone()
+        if art is .Some(a) { if e.blocks.any({ b => b.src == u.block }) { e.give_art(u.block, a) } else { tell_file(mut s, u, art); return } } else { e.wear(u.what, u.url) }
+        let p = potion.push.page(mut s.net.maker, x, e.blocks, e.links, s.net.user, s.now.ns / 1_000_000)
+        potion.push.dress(mut p, e.look, s.now.ns / 1_000_000)
+        let _ = s.net.hoped.put(u.page.clone(), p.item.print)
+        let ops = p.ops.clone()
+        s.lib.put_live(p.item.clone())
+        send(mut s, u.page, x.space, move ops)
+        if u.what == "art" && u.file.w < 1.0 { size_of(mut s, u) }
+        return
+    } }
+    tell_file(mut s, u, art)
+}
+
+/// After a restart the page may not be here, or not as it is now. Its block can be told all the same.
+priv fn tell_file(mut s: potion.app.State, u: Upload, art: Option<potion.doc.Art>) needs { std.sys.Fs } {
+    let size = if u.what == "art" && u.file.w < 1.0 { size_text(u.file.size) } else { "" }
+    let ops = if art is .Some(a) { potion.push.given(u.block, u.space, a, size) } else { potion.push.worn(u.raw, u.space, u.what, u.url) }
+    expect_other(mut s, u.page)
+    send(mut s, u.page, u.space, move ops)
 }
 
 /// Notion shows how big a file is beside its name.
@@ -134,8 +238,8 @@ priv fn size_of(mut s: potion.app.State, u: Upload) needs { std.sys.Fs } {
 priv fn pump_marks(mut s: potion.app.State) needs { potion.mac.Mac } {
     if s.net.marks.is_empty() || s.dirty { return }
     let .Some((page, block, url)) = s.net.marks.try_remove(0) else { return }
-    let .Some(x) = s.lib.live.get_view(page) else { return }
-    let _ = post("setBookmarkMetadata", "{\"blockId\":${q(block)},\"url\":${q(url)},\"spaceId\":${q(x.space)}}", "mark $block ${x.space}")
+    let space = if s.lib.live.get_view(page) is .Some(x) { x.space.clone() } else { home(s) }
+    let _ = post("setBookmarkMetadata", "{\"blockId\":${q(block)},\"url\":${q(url)},\"spaceId\":${q(space)}}", "mark $block $space")
 }
 
 /// It takes Notion a few seconds more to have them.

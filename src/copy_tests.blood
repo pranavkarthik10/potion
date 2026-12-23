@@ -1,0 +1,415 @@
+/// The offline copy, with a real file in a temporary folder, filled from a stand-in for Notion.
+namespace potion.copy_tests
+
+/// A Mac that is there only as far as the offline copy goes. What is asked of Notion is left in the
+/// folder `/net`, for the test to answer.
+pub layer Kept: potion.mac.Mac needs { potion.mac.Sys, std.sys.Fs } {
+    fn look(_how: i32) {}
+    fn keys(_menus: str) {}
+    fn listen(_on: bool) {}
+    fn zone() -> str { "UTC" }
+    fn store(what: str, sql: str, a: str, b: str, c: str) -> Option<str> {
+        if potion.mac.Sys.store(what, sql, a, b, c) != 1 { return .None }
+        let got = potion.mac.taken()
+        // How full this Mac's own disk is has nothing to do with it. `/free` says how much is left.
+        if what == "room" { let left: Option<str> = try std.sys.Fs.read_text("/free"); if (try got.rfind(" ")).ok() is .Some(k) { got = "${got[..k]} ${left ?? "50000000000"}" } }
+        // Nothing is left to happen later, so that every run is the same.
+        if what.starts_with("put") || what.starts_with("ask") { let _ = potion.mac.Sys.store("wait", "", "", "", ""); return .Some("") }
+        .Some(move got)
+    }
+    fn notion_ready() -> bool { true }
+    fn put(_file: str, _url: str, _heads: str, tag: str) -> bool { let _: Option<()> = try leave("put", "", tag); true }
+    fn notion_post(name: str, body: str, tag: str) -> bool { let _: Option<()> = try leave(name, body, tag); true }
+    fn start(_menus: str) -> i32 { -1 }
+    fn next() -> i32 { 0 }
+    fn dark() -> bool { false }
+    fn menu(_spec: str, _x: f32, _y: f32) -> i32 { 0 }
+    fn ask(_title: str, _note: str, _value: str, _ok: str) -> Option<str> { .None }
+    fn confirm(_title: str, _note: str, _ok: str) -> bool { true }
+    fn date(_value: str) -> potion.mac.DatePick { .Keep }
+    fn save_to(_name: str) -> Option<str> { .None }
+    fn open_url(_url: str) -> bool { false }
+    fn reveal(_path: str) {}
+    fn copy(_text: str) {}
+    fn paste() -> Option<str> { .None }
+    fn beep() {}
+    fn trace(_label: str) {}
+    fn title_bar(_clicks: u32) {}
+    fn query(_path: str, _sql: str) -> potion.mac.Rows { .Missing }
+    fn notion_sign_in() {}
+    fn notion_sign_out() {}
+    fn notion_reply() -> Option<str> { .None }
+    fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
+    fn pdf(_html: str, _path: str) -> bool { false }
+    fn live(_keys: str) {}
+    fn pick(_pictures: bool, _many: bool) -> str { "" }
+    fn paste_files() -> str { "" }
+    fn dropped() -> Option<str> { .None }
+    fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
+    fn pic_next() -> Option<potion.mac.Pic> { .None }
+}
+
+pub fn leave(name: str, body: str, tag: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let had: Option<str> = try std.sys.Fs.read_text("/net")
+    std.sys.Fs.write_atomic("/net", "${had ?? ""}$name\x01$tag\x01$body\x02")?
+}
+
+/// Everything asked of Notion since the last time: the endpoint, the tag and the body.
+pub fn posts() -> Vec<(str, str, str)> needs { std.sys.Fs } {
+    let had: Option<str> = try std.sys.Fs.read_text("/net")
+    let _ = try std.sys.Fs.write_atomic("/net", "")
+    let out: Vec<(str, str, str)> = []
+    for one in (had ?? "").split("\x02") {
+        let p: Vec<str> = []
+        for x in one.split("\x01") { p.push(x.clone()) }
+        if p.len() == 3 { out.push((p[0].clone(), p[1].clone(), p[2].clone())) }
+    }
+    out
+}
+
+/// Answers whatever was asked, and lets time pass, until nothing more happens or `most` rounds are over.
+pub fn talk(mut s: potion.app.State, mut w: potion.notion.World, most: u64) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..most {
+        for (name, tag, body) in posts() {
+            let (code, said) = w.answer(name, body)
+            potion.sync.heard(mut s, "$tag $code\n$said")
+        }
+        potion.around_tests.send(mut s, .Wake)
+        potion.around_tests.send(mut s, .Tick)
+    }
+}
+
+pub const HOME: str = "11111111-1111-4111-8111-111111111111"
+pub const TRIP: str = "22222222-2222-4222-8222-222222222222"
+pub const LINE: str = "33333333-3333-4333-8333-333333333333"
+pub const DEEP: str = "33333333-3333-4333-8333-333333333334"
+pub const VIEW: str = "44444444-4444-4444-8444-444444444441"
+pub const DB: str = "44444444-4444-4444-8444-444444444442"
+pub const LOOK: str = "44444444-4444-4444-8444-444444444443"
+pub const ROW: str = "55555555-5555-4555-8555-555555555551"
+pub const ROW2: str = "55555555-5555-4555-8555-555555555552"
+pub const NOTE: str = "55555555-5555-4555-8555-555555555553"
+
+/// A page with a page and a database in it, and a row with something on its page.
+pub fn sample() -> potion.notion.World {
+    let w = potion.notion.World {}
+    let schema = "{\"title\":{\"name\":\"Name\",\"type\":\"title\"},\"a\\\"b\":{\"name\":\"City\",\"type\":\"text\"},\"ch\":{\"name\":\"Done\",\"type\":\"checkbox\"}}"
+    w.start("{\"recordMap\":{\"block\":{${potion.notion.a_page(HOME, "Plans", "sp", [LINE.clone(), TRIP.clone(), VIEW.clone()], 100)},${potion.notion.a_line(LINE, "Buy a ticket", HOME, [DEEP.clone()])},${potion.notion.a_line(DEEP, "Café by the harbour", LINE, [])},${potion.notion.a_page(TRIP, "Trip", HOME, [], 90)},\"$VIEW\":{\"value\":{\"value\":{\"id\":\"$VIEW\",\"version\":2,\"type\":\"collection_view\",\"alive\":true,\"parent_id\":\"$HOME\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"collection_id\":\"$DB\",\"view_ids\":[\"$LOOK\"]}}},${potion.notion.a_row(ROW, "{\"title\":[[\"Ann\"]],\"a\\\"b\":[[\"Oslo\"]],\"ch\":[[\"Yes\"]]}", DB, [NOTE.clone()], 95)},${potion.notion.a_row(ROW2, "{\"title\":[[\"Bo\"]],\"a\\\"b\":[[\"Rome\"]]}", DB, [], 80)},${potion.notion.a_line(NOTE, "Likes pancakes", ROW, [])}},\"collection\":{\"$DB\":{\"value\":{\"value\":{\"id\":\"$DB\",\"version\":2,\"alive\":true,\"parent_id\":\"$VIEW\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"name\":[[\"Friends\"]],\"schema\":$schema}}}},\"collection_view\":{\"$LOOK\":{\"value\":{\"value\":{\"id\":\"$LOOK\",\"version\":2,\"alive\":true,\"type\":\"table\",\"parent_id\":\"$VIEW\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"format\":{}}}}}}}")
+    w
+}
+
+/// The app as it starts, signed in, with nothing of Notion's here but what it kept.
+pub fn begin(root: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.app.State {}
+    if (try potion.store.Library.open(root)) is .Ok(l) { s.lib = l.clone() }
+    s.net.user = "me"
+    s.net.spaces = ["sp"]
+    potion.sync.wake(mut s)
+    s.net.user = "me"
+    s.net.spaces = ["sp"]
+    s.signed_in = true
+    s.around.live.open = true
+    potion.around_tests.send(mut s, .Started)
+    let _ = posts()
+    s
+}
+
+pub fn item(s: potion.app.State, raw: str) -> potion.notion.Item { s.lib.live.lookup(potion.notion.note_id(raw)) ?? potion.notion.Item { id: "none" } }
+
+test "the copy fills itself, politely, and only once" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        w.page_size = 2
+        let s = begin(root)
+        talk(mut s, mut w, 60)
+        assert s.copy.ready && s.copy.left == 0 && s.copy.all == 5 && !potion.copy.busy(s)
+        assert w.asked.contains("rows $DB") && w.asked.contains("page $HOME 0") && w.asked.contains("page $HOME 1") && w.asked.contains("page $ROW 0")
+        // Nothing is inside these, so there is nothing to ask.
+        assert !w.asked.contains("page $TRIP 0") && !w.asked.contains("page $ROW2 0")
+        let n = w.asked.filter({ a => a.starts_with("page ") || a.starts_with("rows ") }).len()
+        // The next run looks for what changed, and finds nothing to fetch.
+        let again = begin(root)
+        w.asked = []
+        talk(mut again, mut w, 30)
+        assert again.copy.left == 0 && again.copy.got == 5 && w.asked.filter({ a => a.starts_with("page ") || a.starts_with("rows ") }).is_empty() && n >= 4
+        assert w.asked.contains("search 100") && !w.asked.contains("search 1000")
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "without a connection every page opens as it was, with its database and rows" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        let s = begin(root)
+        talk(mut s, mut w, 60)
+        let off = begin(root)
+        potion.sync.heard(mut off, "net 200\noff")
+        // The page is known by name only, as from a tab or a search.
+        potion.around.reach(mut off, potion.strip.Spot { id: potion.notion.note_id(HOME), name: "Plans", block: HOME.clone(), space: "sp" })
+        off.show(potion.notion.note_id(HOME))
+        potion.around_tests.send(mut off, .Tick)
+        let x = item(off, HOME)
+        assert !x.partial && !x.away && off.why_frozen() == "" && off.ed.blocks.len() == 5 && off.ed.blocks[2].text == "Café by the harbour"
+        let t = item(off, DB)
+        assert t.table is .Some(k) && k.title == "Friends" && k.rows.len() == 2 && k.rows.any({ r => r.cells[0] == "Ann" })
+        off.show(potion.notion.note_id(ROW))
+        potion.around_tests.send(mut off, .Tick)
+        assert off.ed.blocks.len() == 2 && off.ed.blocks[1].text == "Likes pancakes" && off.why_frozen() == ""
+        for p in posts() { assert !p.1.starts_with("copy ") }
+        // Saving what came from the copy, with nothing typed, sends nothing.
+        let (pages, noisy) = potion.bench.loud(off)
+        assert pages >= 3 && noisy.is_empty() && off.net.out.is_empty()
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "quitting at any moment loses nothing of the copy, and it goes on from there" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(20))
+        let w = sample()
+        w.page_size = 2
+        let turns: u64 = 0
+        // A new run every other round, so that answers are lost and requests cut short.
+        for n in 0..60u64 {
+            let s = begin(root)
+            talk(mut s, mut w, 1 + n % 6)
+            let _ = potion.mac.Mac.store("shut", "", "", "", "")
+            turns += 1
+            if s.copy.all == 5 && s.copy.left == 0 { break }
+        }
+        let s = begin(root)
+        talk(mut s, mut w, 2)
+        assert s.copy.all == 5 && s.copy.left == 0
+        let whole = potion.copy.read_in(mut s, HOME)
+        assert whole
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "it backs off from errors, stops without a connection, and goes on after" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        let s = begin(root)
+        potion.around_tests.send(mut s, .Tick)
+        let first = posts()
+        assert first.len() == 1 && first[0].1 == "copy look sp"
+        potion.sync.heard(mut s, "copy look sp 429\n")
+        for _ in 0..20 { potion.around_tests.send(mut s, .Tick) }
+        assert posts().filter({ p => p.1.starts_with("copy ") }).is_empty()
+        for _ in 0..200 { potion.around_tests.send(mut s, .Tick) }
+        assert posts().filter({ p => p.1.starts_with("copy ") }).len() == 1
+        potion.sync.heard(mut s, "copy look sp 0\n")
+        potion.sync.heard(mut s, "net 200\noff")
+        for _ in 0..200 { potion.around_tests.send(mut s, .Tick) }
+        assert posts().is_empty() && potion.copy.state(s).contains("connection")
+        potion.sync.heard(mut s, "net 200\non")
+        talk(mut s, mut w, 80)
+        assert s.copy.all == 5 && s.copy.left == 0
+        // What people do goes first: nothing is fetched while something typed still waits.
+        potion.sync.send(mut s, "x", "sp", ["{\"pointer\":{\"table\":\"space\",\"id\":\"sp\"},\"path\":[],\"command\":\"update\",\"args\":{}}"])
+        s.copy.look_at = 1
+        for _ in 0..10 { potion.around_tests.send(mut s, .Tick) }
+        assert posts().filter({ p => p.1.starts_with("copy ") }).is_empty()
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "a changed page is fetched again, a deleted one goes, and an older answer changes nothing" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        let s = begin(root)
+        talk(mut s, mut w, 60)
+        w.now = s.now.ns / 1_000_000
+        w.edit("{\"pointer\":{\"table\":\"block\",\"id\":\"$NOTE\"},\"path\":[],\"command\":\"replaceTextInBlock\",\"args\":{\"textValue\":[[\"Likes waffles\"]]}}")
+        w.edit("{\"pointer\":{\"table\":\"block\",\"id\":\"$TRIP\"},\"path\":[],\"command\":\"update\",\"args\":{\"alive\":false}}")
+        w.asked = []
+        // Enough time for both the look at what changed and the daily check.
+        for step in [30i64, 3000, 30] { std.sys.Clock.Test.set_step(std.time.seconds(step)); talk(mut s, mut w, 40) }
+        
+        assert w.asked.contains("page $ROW 0") && !w.asked.contains("page $HOME 0")
+        assert potion.copy.find(mut s, ["waffles"]).len() == 1 && potion.copy.find(mut s, ["pancakes"]).is_empty()
+        assert potion.copy.find(mut s, ["trip"]).is_empty() && s.copy.all == 4
+        potion.sync.heard(mut s, "find 200\n{\"recordMap\":{\"block\":{${potion.notion.a_line(NOTE, "Likes pancakes", ROW, [])}}}}")
+        assert potion.copy.find(mut s, ["waffles"]).len() == 1
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "words are found in lines and cells, whatever their accents, with the page they are on" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        let s = begin(root)
+        talk(mut s, mut w, 60)
+        let a = potion.copy.find(mut s, ["cafe"])
+        assert a.len() == 1 && a[0].page == HOME && a[0].block == DEEP && a[0].text == "Café by the harbour" && !a[0].title
+        let b = potion.copy.find(mut s, ["oslo"])
+        assert b.len() == 1 && b[0].page == ROW && b[0].col == "City"
+        assert potion.copy.find(mut s, ["harbour", "by", "caf"]).len() == 1 && potion.copy.find(mut s, ["harbour", "oslo"]).is_empty()
+        // A tick in a box is no word, and signs with a meaning in SQL are only signs.
+        assert potion.copy.find(mut s, ["yes"]).is_empty() && potion.copy.find(mut s, ["%"]).is_empty() && potion.copy.find(mut s, ["'"]).is_empty()
+        let x = potion.copy.find(mut s, ["friends"])
+        assert x.len() == 1 && x[0].page == DB && x[0].title
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "pausing lasts, clearing deletes, and another person starts with nothing" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        let s = begin(root)
+        talk(mut s, mut w, 60)
+        potion.copy.pause(mut s, true)
+        let two = begin(root)
+        w.asked = []
+        talk(mut two, mut w, 30)
+        assert two.copy.paused && w.asked.is_empty() && two.copy.got == 5
+        potion.copy.clear(mut two)
+        assert two.copy.paused && two.copy.all == 0 && potion.copy.find(mut two, ["cafe"]).is_empty()
+        potion.copy.pause(mut two, false)
+        talk(mut two, mut w, 60)
+        assert two.copy.got == 5
+        let other = potion.app.State {}
+        other.lib.root = root.clone()
+        other.net.user = "someone else"
+        assert potion.copy.ensure(mut other) && other.copy.all == 0
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "only this user can read it, and a broken file is made again" {
+    provide { std.sys.Host, potion.mac.Sys, Kept } {
+        let d = std.test.TempDir.new()?
+        let dir = "${d.path()}/sub/.offline"
+        assert potion.mac.Mac.store("open", "create table a(x)", dir, "10", "") is .Some(m) && m == "new"
+        let _ = potion.mac.Mac.store("put", "insert into a values(?1)", "kept", "", "")
+        assert potion.mac.Mac.store("get", "select x from a", "", "", "") is .Some(r) && r == "kept\n"
+        // What fails half way leaves nothing behind.
+        let _ = potion.mac.Mac.store("put", "insert into a values('half'); insert into nowhere values(1)", "", "", "")
+        assert potion.mac.Mac.store("get", "select count(*) from a", "", "", "") is .Some(n) && n == "1\n"
+        for f in ["copy.db", "copy.db-wal"] { let st: Option<std.sys.Stat> = try std.sys.Fs.stat("$dir/$f"); assert st is .Some(z) && z.mode & 511 == 384 }
+        let there: Option<std.sys.Stat> = try std.sys.Fs.stat(dir)
+        assert there is .Some(y) && y.mode & 511 == 448
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+        // The same file again, and then one that is no database.
+        assert potion.mac.Mac.store("open", "create table a(x)", dir, "10", "") is .Some(o) && o == "old"
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+        let _ = try std.sys.Fs.write_atomic("$dir/copy.db", "this is not a database, only words that go on for a while")
+        assert potion.mac.Mac.store("open", "create table a(x)", dir, "10", "") is .Some(p) && p == "new"
+        // One with another shape is made again too.
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+        assert potion.mac.Mac.store("open", "create table b(x)", dir, "10", "") is .Some(q) && q == "new"
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+        d.close()?
+    }
+}
+
+test "quick find looks inside every page, shows each once, and leads to the line" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        let s = begin(root)
+        talk(mut s, mut w, 60)
+        // A new run knows no pages but those of the copy, and has no connection.
+        let t = begin(root)
+        potion.sync.heard(mut t, "net 200\noff")
+        find_here(mut t, "CAFE")
+        let .Some(p) = t.around.quick.clone() else { assert false; return }
+        assert p.hits.len() == 1 && p.hits[0].at.name == "Plans" && p.hits[0].snip == "Café by the harbour" && p.hits[0].snip_on == [(0, 5)] && p.hits[0].block == DEEP
+        potion.around_tests.send(mut t, .Around { m: .QuickGo { tab: false } })
+        for _ in 0..4 { potion.around_tests.send(mut t, .Tick) }
+        assert t.open == potion.notion.note_id(HOME)
+        let .Some(b) = t.ed.blocks.find_index({ x => x.src == DEEP }) else { assert false; return }
+        assert potion.around.glowing(t, b) == [(0, 5)]
+        // A cell shows its column, and leads to the row's page, which is named with what it is in.
+        find_here(mut t, "oslo")
+        let .Some(q) = t.around.quick.clone() else { assert false; return }
+        assert q.hits.len() == 1 && q.hits[0].at.id == potion.notion.note_id(ROW) && q.hits[0].snip == "City: Oslo" && q.hits[0].snip_on == [(6, 10)] && q.hits[0].path.starts_with("Plans / ")
+        potion.around_tests.send(mut t, .Around { m: .Shut })
+        // Notion finds the same page: it is there once, with the line from here.
+        potion.sync.heard(mut t, "net 200\non")
+        find_here(mut t, "harbour")
+        if t.around.quick.clone() is .Some(x) { x.asked = "harbour"; t.around.quick = .Some(move x) }
+        potion.quick.heard(mut t, true, "{\"results\":[{\"id\":\"$HOME\",\"highlight\":{\"text\":\"by the <gzkNfoUU>harbour</gzkNfoUU>\"}}],\"recordMap\":{\"block\":{${potion.notion.a_page(HOME, "Plans", "sp", [LINE.clone()], 100)}}}}")
+        let .Some(r) = t.around.quick.clone() else { assert false; return }
+        assert r.hits.len() == 1 && r.hits[0].snip == "Café by the harbour" && r.hits[0].block == DEEP
+        // Moving a page asks for a place, not for words.
+        t.around.quick = .None
+        potion.around_tests.cmd(mut t, potion.cmd.MOVE_TO)
+        if t.around.quick.clone() is .Some(x) { x.field.set("harbour"); t.around.quick = .Some(move x); potion.quick.look(mut t); assert t.around.quick is .Some(y) && y.hits.is_empty() }
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+priv fn find_here(mut s: potion.app.State, q: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    if s.around.quick is .None { potion.around_tests.cmd(mut s, potion.cmd.QUICK) }
+    if s.around.quick.clone() is .Some(p) { p.field.set(q); s.around.quick = .Some(move p) }
+    potion.quick.look(mut s)
+}
+
+test "a nearly full disk stops it, and it goes on once there is room" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let _ = try std.sys.Fs.write_atomic("/free", "1900000000")
+        let w = sample()
+        let s = begin(root)
+        talk(mut s, mut w, 30)
+        assert s.copy.got < 5 && potion.copy.state(s).contains("less than 2 GB")
+        // A disk with 4 GB left has plenty of room for words.
+        let _ = try std.sys.Fs.write_atomic("/free", "4000000000")
+        potion.copy.weigh(mut s)
+        talk(mut s, mut w, 80)
+        assert s.copy.got == 5 && s.copy.stuck == ""
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
