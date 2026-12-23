@@ -678,6 +678,33 @@ priv fn worded(v: V, items: [potion.notion.Item], near: Near, face: potion.table
     out.replace("\n", " ")
 }
 
+/// The type of what a formula gives, as Notion writes it. Its server can't filter or sort by a formula that doesn't say.
+pub fn result(items: [potion.notion.Item], now: potion.when.Now, i: u64, c: u64) -> str {
+    let near = Near { now }
+    learn(items, mut near)
+    let .Some(t) = items[i].table else { return "{\"type\":\"unknown\"}" }
+    let _ = near.codes.put("$i ${t.columns[c].id}", potion.formula.read(items[i].defs.lookup(t.columns[c].id) ?? ""))
+    for r in 0..t.rows.len() { let v = value(items, near, Here { item: i, row: r }, c); if !blank(v) && !(v is .Nil) { return typed(v) } }
+    "{\"type\":\"unknown\"}"
+}
+
+priv fn typed(v: V) -> str {
+    match v {
+        .List(xs) => { for x in xs { if !blank(x) { return "{\"type\":\"array\",\"of\":${typed(x)}}" } }; "{\"type\":\"unknown\"}" }
+        .Page(_) => "{\"type\":\"block\"}"
+        _ => "{\"type\":${potion.props.q(sort_of(v))}}"
+    }
+}
+
+/// Where every database and row is.
+priv fn learn(items: [potion.notion.Item], mut near: Near) {
+    for i in 0..items.len() {
+        let .Some(t) = items[i].table else { continue }
+        let _ = near.dbs.put(items[i].raw.clone(), i)
+        for r in 0..t.rows.len() { if t.rows[r].id != "" { let _ = near.rows.put(t.rows[r].id.clone(), (i, r)) } }
+    }
+}
+
 /// Fills in every computed column.
 pub fn settle(mut items: Vec<potion.notion.Item>, now: potion.when.Now) {
     let todo: Vec<(u64, u64)> = []
@@ -686,11 +713,7 @@ pub fn settle(mut items: Vec<potion.notion.Item>, now: potion.when.Now) {
     }
     if todo.is_empty() { return }
     let near = Near { now }
-    for i in 0..items.len() {
-        let .Some(t) = items[i].table else { continue }
-        let _ = near.dbs.put(items[i].raw.clone(), i)
-        for r in 0..t.rows.len() { if t.rows[r].id != "" { let _ = near.rows.put(t.rows[r].id.clone(), (i, r)) } }
-    }
+    learn(items, mut near)
     for (i, c) in todo {
         let .Some(t) = items[i].table else { continue }
         if t.columns[c].wire == "formula" { let _ = near.codes.put("$i ${t.columns[c].id}", potion.formula.read(items[i].defs.lookup(t.columns[c].id) ?? "")) }

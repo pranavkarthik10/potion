@@ -196,3 +196,19 @@ test "a row dragged into someone's group is theirs" {
         assert says(s, 1, "Who") == "Bo Park"
     }
 }
+
+test "a formula says what it gives, so Notion can sort and filter by it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        for (text, gives) in [("prop(\"Cost\") * 2", "number"), ("prop(\"Notes\") + \"!\"", "text"), ("prop(\"Paid\")", "checkbox"), ("prop(\"When\")", "date")] {
+            assert play(mut s, "col Double; line Edit formula; wipe; type $text; key Enter; save") == ""
+            let made = potion.drive.table(s).columns[potion.drive.col(s, "Double")].making.clone()
+            assert "$text ${made.contains("\"result_type\":{\"type\":\"$gives\"}")}" == "$text true"
+            assert s.net.unsent().contains("\"result_type\"")
+        }
+        // The sample's own formula said nothing, and until it was edited it couldn't be sorted by.
+        let fresh = begin()
+        assert !potion.props.ordered(potion.drive.table(fresh).columns[potion.drive.col(fresh, "Double")])
+        assert potion.props.ordered(potion.drive.table(s).columns[potion.drive.col(s, "Double")])
+    }
+}

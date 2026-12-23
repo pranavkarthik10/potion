@@ -170,6 +170,27 @@ pub fn again(mut s: potion.app.State) {
     }
 }
 
+/// The type of what a formula would give in a database, as Notion writes it.
+pub fn gives(s: potion.app.State, db: str, making: str) -> str {
+    let .Some(x) = s.lib.live.lookup(db) else { return "" }
+    let .Some(t) = of(s, db) else { return "" }
+    // Every kind of value, in case the columns it is about are still empty.
+    let r = t.rows.len()
+    t.add_row(r)
+    t.rows[r].id = "~"
+    for c in 0..t.columns.len() {
+        let w = potion.props.wire(t.columns[c])
+        t.rows[r].cells[c] = match w { "number" | "auto_increment_id" => "1", "checkbox" => "1", "date" | "created_time" | "last_edited_time" => "2026-01-01", "person" | "relation" | "file" | "created_by" | "last_edited_by" | "rollup" | "formula" => "", _ => if t.columns[c].options.is_empty() { "a" } else { t.columns[c].options[0].name.clone() } }
+    }
+    let k = t.columns.len()
+    potion.props.add(mut t, k, "formula", "~")
+    let _ = x.defs.put("~", making.clone())
+    x.table = .Some(move t)
+    let all: Vec<potion.notion.Item> = [move x]
+    for o in s.lib.live.values_view() { if !(o.table is .None) && !o.simple && o.id != db { all.push(o.clone()) } }
+    potion.reckon.result(all, s.now, 0, k)
+}
+
 /// Copies what was worked out onto the table on screen, which may have been changed since.
 priv fn take_worked(mut t: potion.table.Table, x: potion.notion.Item) {
     let .Some(n) = x.table.clone() else { return }

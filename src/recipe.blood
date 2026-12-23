@@ -38,6 +38,12 @@ priv fn first_in(seg: str) -> str fails { std.json.Bad } {
     match c.next_elem()? { .Some(x) => x.as_str()?, .None => "" }
 }
 
+/// The same with the type of what it gives.
+pub fn formula_typed(making: str, gives: str) -> str { "${making[..making.len() - 2]},\"result_type\":$gives}}" }
+
+/// Whether Notion can sort and filter by a column. It can't by a formula that doesn't say what it gives.
+pub fn ordered(c: potion.table.Column) -> bool { c.wire != "formula" || (c.making.contains("\"result_type\"") && !c.making.contains("\"unknown\"")) }
+
 /// Whether a formula is only words and columns of its own database, so that it can be typed here and nothing in it is lost.
 pub fn formula_plain(making: str) -> bool {
     let all = pieces_of(making)

@@ -632,7 +632,7 @@ priv fn save_formula(mut s: potion.app.State) needs { potion.layout.Metrics, pot
     let .Some(t) = potion.base.of(s, p.db) else { return }
     let .Some(x) = s.lib.live.get_view(p.db) else { return }
     match potion.props.formula_code(p.f.text, t, x.raw, x.space) {
-        .Some(making) => finish(mut s, "formula", making)
+        .Some(making) => { let gives = potion.base.gives(s, p.db, making); finish(mut s, "formula", potion.props.formula_typed(making, gives)) }
         .None => { potion.mac.Mac.beep(); note(mut s, "This formula isn’t finished, or uses something Potion can’t read") }
     }
 }

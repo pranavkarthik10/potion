@@ -102,7 +102,7 @@ priv fn sort_lines(mut m: Menu, t: potion.table.Table, p: potion.views.Plan) {
     }
     m.rule()
     m.open(if p.sorts.is_empty() { "Sort By" } else { "Add Sort" })
-    for c in t.columns { if !p.sorts.any({ s => s.prop == c.id }) { m.add(.SortBy { id: c.id.clone(), down: false }, c.name, symbol_of(c), false) } }
+    for c in t.columns { if potion.props.ordered(c) && !p.sorts.any({ s => s.prop == c.id }) { m.add(.SortBy { id: c.id.clone(), down: false }, c.name, symbol_of(c), false) } }
     m.close()
     if p.sorts.len() > 1 { m.add(.Unsort(""), "Remove All Sorts", "trash", false) }
 }
@@ -145,7 +145,8 @@ priv fn first_ask(c: potion.table.Column) -> str { let (a, _n) = potion.alter.as
 /// Whether a value is typed, or a day picked, rather than chosen from a list.
 priv fn typed(c: potion.table.Column) -> bool { !(c.kind is .Select | .Check) && !potion.views.many(c) && !potion.views.named(c) && potion.views.what(c) != "file" }
 
-pub fn filtered(c: potion.table.Column) -> bool { !(c.wire == "rollup" || c.wire == "button" || c.wire == "location" || c.wire == "place" || (c.locked && c.face.as == "" && potion.props.symbol(c.wire) == "questionmark.circle")) }
+/// Whether a new filter can be about a column.
+pub fn filtered(c: potion.table.Column) -> bool { potion.props.ordered(c) && !(c.wire == "rollup" || c.wire == "button" || c.wire == "location" || c.wire == "place" || (c.locked && c.face.as == "" && potion.props.symbol(c.wire) == "questionmark.circle")) }
 
 /// The values a filter can be given from a list, as `(kind, value, name)`.
 priv fn values(t: potion.table.Table, k: u64, ask: str) -> Vec<(str, str, str)> {

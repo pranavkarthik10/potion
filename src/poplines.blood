@@ -252,9 +252,9 @@ priv fn column_lines(s: potion.app.State, p: Pop, t: potion.table.Table) -> Vec<
     } else {
         if !out.is_empty() { out.push(rule()) }
         let viewed = if s.face() is .Some(f) { !(f.view is .None) } else { false }
-        if viewed { out.push(item("filter", "Filter…", "line.3.horizontal.decrease")) }
-        out.push(item("up", "Sort ascending", "arrow.up"))
-        out.push(item("down", "Sort descending", "arrow.down"))
+        let can = potion.props.ordered(c)
+        if viewed && can { out.push(item("filter", "Filter…", "line.3.horizontal.decrease")) }
+        if can { out.push(item("up", "Sort ascending", "arrow.up")); out.push(item("down", "Sort descending", "arrow.down")) }
         if !potion.props.calcs(c).is_empty() { out.push(into("calc", "Calculate", "sum", potion.props.calc_name(worked(s, p, t)))) }
         if viewed { out.push(Line { look: .Switch, on: if s.face() is .Some(f) { f.cols.any({ k => k.c == p.c && k.wrap }) } else { false }, ..item("wrap", "Wrap text", "text.append") }) }
         if p.c > 0 { out.push(item("hide", "Hide in view", "eye.slash")) }
