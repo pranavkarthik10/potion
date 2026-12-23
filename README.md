@@ -31,8 +31,9 @@ Shorter is better. Measured on one Mac, an M5 Pro, on December 23, 2026, against
   simple tables, pictures, files, embeds and bookmarks. `/` and `@` menus, and blocks you can drag.
 - **Databases:** table, board, gallery, list, calendar and timeline, with filters, sorting, groups,
   calculations, templates, rollups and formulas.
-- **Around them:** tabs, quick find (⌘K) that looks inside pages, find in page, comments, page history,
-  backlinks, the Trash, and export to HTML, Markdown and PDF.
+- **Around them:** tabs, quick find (⌘K) that looks inside pages, macOS Spotlight indexing (with a switch in
+  Settings) and `potion://page/<id>` links, find in page, comments, page history, backlinks, the Trash, and
+  export to HTML, Markdown and PDF.
 - **Offline:** pages you can open are saved slowly in the background, and can be read and edited without a
   connection. Edits wait on disk and are sent in order later. Databases with more than 10,000 rows are only
   partly saved, and saving stops at 700 MB or when the disk is nearly full.

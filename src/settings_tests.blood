@@ -129,6 +129,23 @@ test "the look and the page to start with are kept" {
     }
 }
 
+test "Spotlight indexing is on by default, decodes on from older settings, and toggles in Preferences" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        // Older `.settings.json` without a `spotlight` field defaults to on.
+        assert (try std.json.decode<potion.settings.Kept>("{}")) is .Ok(k) && k.spotlight
+        let s = begin()
+        assert s.around.kept.spotlight
+        send(mut s, .Cmd { id: potion.cmd.SETTINGS })
+        assert click(mut s, "Index pages in Spotlight", 0)
+        assert !s.around.kept.spotlight
+        let again = begin()
+        assert !again.around.kept.spotlight
+        send(mut again, .Cmd { id: potion.cmd.SETTINGS })
+        assert click(mut again, "Index pages in Spotlight", 0)
+        assert again.around.kept.spotlight
+    }
+}
+
 test "Escape and the workspace menu's command open and close the settings" {
     provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
         let s = begin()

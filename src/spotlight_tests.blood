@@ -1,0 +1,458 @@
+/// Spotlight indexing, privacy guarantees across crashes, and untrusted URL/activity opening.
+namespace potion.spotlight_tests
+
+/// A fake Mac that uses real SQLite for the offline copy (`Sys.store`) and records every
+/// Spotlight call in `/spot-log`, reading queued opens from `/spot-open` and replies from
+/// `/spot-reply` (or auto-acknowledging unless `/spot-hold` is present).
+pub layer SpotMac: potion.mac.Mac needs { potion.mac.Sys, std.sys.Fs } {
+    fn spotlight(what: str, data: str) -> Option<str> {
+        if what == "hook" { return .Some("") }
+        if what == "available" { return .Some("1") }
+        if what == "open" {
+            let had: Option<str> = try std.sys.Fs.read_text("/spot-open")
+            let text = had ?? ""
+            if text == "" { return .None }
+            let cut = (try text.find("\n")).ok() ?? text.len()
+            let first = text[..cut].clone()
+            let rest: str = if cut < text.len() { text[cut + 1..].clone() } else { "" }
+            let _ = try std.sys.Fs.write_atomic("/spot-open", rest)
+            return .Some(move first)
+        }
+        if what == "reply" {
+            let had: Option<str> = try std.sys.Fs.read_text("/spot-reply")
+            let text = had ?? ""
+            if text == "" { return .None }
+            let cut = (try text.find("\x02")).ok() ?? text.len()
+            let first = text[..cut].clone()
+            let rest: str = if cut < text.len() { text[cut + 1..].clone() } else { "" }
+            let _ = try std.sys.Fs.write_atomic("/spot-reply", rest)
+            return .Some(move first)
+        }
+        // Record every index / delete_ids / delete_domain / clear_all command.
+        let prev: Option<str> = try std.sys.Fs.read_text("/spot-log")
+        let _ = try std.sys.Fs.write_atomic("/spot-log", "${prev ?? ""}$what\x01$data\x02")
+        // Unless `/spot-hold` is set (to simulate quitting halfway or errors), queue an ok reply.
+        let hold: Option<str> = try std.sys.Fs.read_text("/spot-hold")
+        let mode = (hold ?? "").trim()
+        if mode != "hold" {
+            let status = if mode == "err" { "err" } else { "ok" }
+            let rep: Option<str> = try std.sys.Fs.read_text("/spot-reply")
+            let _ = try std.sys.Fs.write_atomic("/spot-reply", "${rep ?? ""}$what $status\x02")
+        }
+        .Some("")
+    }
+    fn sum(_tex: str, _display: bool) -> str { "" }
+    fn store(what: str, sql: str, a: str, b: str, c: str) -> Option<str> {
+        if potion.mac.Sys.store(what, sql, a, b, c) != 1 { return .None }
+        let got = potion.mac.taken()
+        if what == "room" {
+            if (try got.rfind(" ")).ok() is .Some(k) { got = "${got[..k]} 50000000000" }
+        }
+        if what.starts_with("put") || what.starts_with("ask") {
+            let _ = potion.mac.Sys.store("wait", "", "", "", "")
+            return .Some("")
+        }
+        .Some(move got)
+    }
+    fn look(_how: i32) {}
+    fn keys(_menus: str) {}
+    fn listen(_on: bool) {}
+    fn zone() -> str { "UTC" }
+    fn notion_ready() -> bool { true }
+    fn put(_file: str, _url: str, _heads: str, tag: str) -> bool { let _: Option<()> = try potion.copy_tests.leave("put", "", tag); true }
+    fn notion_post(name: str, body: str, tag: str) -> bool { let _: Option<()> = try potion.copy_tests.leave(name, body, tag); true }
+    fn start(_menus: str) -> i32 { -1 }
+    fn next() -> i32 { 0 }
+    fn dark() -> bool { false }
+    fn menu(_spec: str, _x: f32, _y: f32) -> i32 { 0 }
+    fn ask(_title: str, _note: str, _value: str, _ok: str) -> Option<str> { .None }
+    fn confirm(_title: str, _note: str, _ok: str) -> bool { true }
+    fn date(_value: str) -> potion.mac.DatePick { .Keep }
+    fn save_to(_name: str) -> Option<str> { .None }
+    fn open_url(_url: str) -> bool { false }
+    fn reveal(_path: str) {}
+    fn copy(_text: str) {}
+    fn paste() -> Option<str> { .None }
+    fn beep() {}
+    fn trace(_label: str) {}
+    fn title_bar(_clicks: u32) {}
+    fn query(_path: str, _sql: str) -> potion.mac.Rows { .Missing }
+    fn notion_sign_in() {}
+    fn notion_sign_out() {}
+    fn notion_reply() -> Option<str> { .None }
+    fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
+    fn pdf(_html: str, _path: str) -> bool { false }
+    fn live(_keys: str) {}
+    fn pick(_pictures: bool, _many: bool) -> str { "" }
+    fn paste_files() -> str { "" }
+    fn dropped() -> Option<str> { .None }
+    fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
+    fn pic_next() -> Option<potion.mac.Pic> { .None }
+}
+
+priv fn take_log() -> Vec<(str, str)> needs { std.sys.Fs } {
+    let had: Option<str> = try std.sys.Fs.read_text("/spot-log")
+    let _ = try std.sys.Fs.write_atomic("/spot-log", "")
+    let out: Vec<(str, str)> = []
+    for one in (had ?? "").split("\x02") {
+        if one == "" { continue }
+        let at = (try one.find("\x01")).ok() ?? one.len()
+        out.push((one[..at].clone(), if at < one.len() { one[at + 1..].clone() } else { "" }))
+    }
+    out
+}
+
+priv fn set_hold(mode: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic("/spot-hold", mode) }
+priv fn push_open(url: str) needs { std.sys.Fs } {
+    let had: Option<str> = try std.sys.Fs.read_text("/spot-open")
+    let cur = had ?? ""
+    let _ = try std.sys.Fs.write_atomic("/spot-open", if cur == "" { url } else { "$cur\n$url" })
+}
+priv fn push_reply(msg: str) needs { std.sys.Fs } {
+    let had: Option<str> = try std.sys.Fs.read_text("/spot-reply")
+    let _ = try std.sys.Fs.write_atomic("/spot-reply", "${had ?? ""}$msg\x02")
+}
+
+priv fn pump_rounds(mut s: potion.app.State, n: u64) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..n {
+        potion.around_tests.send(mut s, .Tick)
+        potion.around_tests.send(mut s, .Wake)
+    }
+}
+
+priv fn begin_user(root: str, user: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.app.State {}
+    if (try potion.store.Library.open(root)) is .Ok(l) { s.lib = l.clone() }
+    potion.sync.wake(mut s)
+    potion.settings.wake(mut s)
+    s.net.user = user.clone()
+    if user != "" { s.net.spaces = ["sp"]; s.signed_in = true }
+    s.around.live.open = true
+    potion.around_tests.send(mut s, .Started)
+    let _ = potion.copy_tests.posts()
+    s
+}
+
+test "parse_url and parse_id accept only well-formed page ids and reject untrusted inputs" {
+    let hex = "11111111111141118111111111111111"
+    let dashed = "11111111-1111-4111-8111-111111111111"
+    let note = "n$hex"
+    assert potion.spotlight.parse_url("potion://page/$dashed") == .Some(note.clone())
+    assert potion.spotlight.parse_url("potion://page/$hex") == .Some(note.clone())
+    assert potion.spotlight.parse_url("potion://page/$note") == .Some(note.clone())
+    assert potion.spotlight.parse_url("POTION://PAGE/11111111-1111-4111-8111-1111111111AB") == .Some("n111111111111411181111111111111ab")
+    assert potion.spotlight.parse_url("potion://page/m5x9k2a") == .Some("m5x9k2a")
+
+    // Everything untrusted or malformed must be rejected.
+    let bad: [str; 16] = [
+        "", "potion://page/", "potion://exec/run", "potion://settings/look", "http://page/$hex"
+        "javascript:alert(1)", "potion://page/../../etc/passwd", "potion://page/a/b", "potion://page/$hex/"
+        "potion://page/$hex?cmd=quit", "potion://page/$hex#frag", "potion://page/ $hex", "potion://page/$hex%20"
+        "potion://page/11111111-1111-4111-8111-11111111111g", "potion://page/UpperLocal", "potion://page/has_underscore"
+    ]
+    for u in bad { assert potion.spotlight.parse_url(u) is .None }
+
+    assert potion.spotlight.emoji_only("🧪") == "🧪"
+    assert potion.spotlight.emoji_only("☕️") == "☕️"
+    assert potion.spotlight.emoji_only("https://example.com/icon.png") == ""
+    assert potion.spotlight.emoji_only("/icons/page.svg") == ""
+    assert potion.spotlight.emoji_only("plain") == ""
+    // Multi-byte UTF-8 truncation stays valid.
+    let capped = potion.spotlight.cap_text("café 🧪 hello", 7)
+    assert capped.len() <= 7 && capped.starts_with("caf")
+}
+
+test "startup stays quiet, typing stays quiet, and pages index incrementally from the offline copy" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, SpotMac, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(500))
+        let w = potion.copy_tests.sample()
+        // Give Plans an emoji icon and Trip a URL icon to verify emoji-only thumbnails.
+        w.edit("{\"pointer\":{\"table\":\"block\",\"id\":\"${potion.copy_tests.HOME}\"},\"path\":[\"format\"],\"command\":\"update\",\"args\":{\"page_icon\":\"🧭\"}}")
+        w.edit("{\"pointer\":{\"table\":\"block\",\"id\":\"${potion.copy_tests.TRIP}\"},\"path\":[\"format\"],\"command\":\"update\",\"args\":{\"page_icon\":\"https://example.com/x.png\"}}")
+        let s = begin_user(root, "me")
+
+        // First seconds after launch: Spotlight must do nothing.
+        pump_rounds(mut s, 3)
+        assert take_log().is_empty()
+
+        // Fill the offline copy and let Spotlight run once startup delay passes.
+        potion.copy_tests.talk(mut s, mut w, 60)
+        pump_rounds(mut s, 10)
+        let first = take_log()
+        assert !first.is_empty()
+        let payload: str = ""
+        for e in first { assert e.0.starts_with("index "); payload.push("${e.1}\n") }
+        // Plans (emoji icon, body text), Trip (path "Plans", URL icon ignored), Friends (db), Ann (path "Plans / Friends", cell "Oslo", body "Likes pancakes").
+        assert payload.contains("\"title\":\"Plans\"") && payload.contains("\"emoji\":\"🧭\"") && payload.contains("Café by the harbour")
+        assert payload.contains("\"title\":\"Trip\"") && payload.contains("\"desc\":\"Plans\"") && !payload.contains("example.com/x.png")
+        assert payload.contains("\"title\":\"Ann\"") && payload.contains("\"desc\":\"Plans / Friends\"") && payload.contains("Oslo") && payload.contains("Likes pancakes")
+        assert payload.contains("\"domain\":\"u:me\"") && s.spot.kept.items.len() == 5
+
+        // Running more ticks with no changes does ZERO indexing.
+        std.sys.Clock.Test.set_step(std.time.seconds(20))
+        pump_rounds(mut s, 6)
+        assert take_log().is_empty()
+
+        // While the user is typing (dirty / recently changed), Spotlight pauses.
+        s.dirty = true
+        s.changed_at = s.now.ns
+        s.spot.scan_at = 0
+        std.sys.Clock.Test.set_step(std.time.millis(500))
+        pump_rounds(mut s, 3)
+        assert take_log().is_empty()
+        s.dirty = false
+
+        // Editing one block in Notion re-indexes ONLY the affected page, not the other four.
+        std.sys.Clock.Test.set_step(std.time.seconds(5))
+        w.now = s.now.ns / 1_000_000
+        w.edit("{\"pointer\":{\"table\":\"block\",\"id\":\"${potion.copy_tests.NOTE}\"},\"path\":[],\"command\":\"replaceTextInBlock\",\"args\":{\"textValue\":[[\"Likes waffles\"]]}}")
+        w.edit("{\"pointer\":{\"table\":\"block\",\"id\":\"${potion.copy_tests.ROW}\"},\"path\":[],\"command\":\"update\",\"args\":{\"last_edited_time\":${w.now + 10}}}")
+        s.copy.look_at = 1
+        s.copy.sweep_at = 1
+        potion.copy_tests.talk(mut s, mut w, 30)
+        s.spot.scan_at = 0
+        pump_rounds(mut s, 6)
+        let upd = take_log()
+        assert !upd.is_empty()
+        for e in upd {
+            assert e.0.starts_with("index ") && e.1.contains("\"title\":\"Ann\"")
+            assert !e.1.contains("\"title\":\"Trip\"") && !e.1.contains("\"title\":\"Bo\"")
+        }
+        assert upd[upd.len() - 1].1.contains("Likes waffles")
+
+        // Core Spotlight delegate `reindex_ids` re-indexes only the asked page, `reindex_all` re-indexes all 5.
+        push_reply("reindex_ids\n${potion.spotlight.item_id(potion.notion.note_id(potion.copy_tests.TRIP))}")
+        pump_rounds(mut s, 4)
+        let one_re = take_log()
+        assert one_re.len() == 1 && one_re[0].0.starts_with("index ") && one_re[0].1.contains("\"title\":\"Trip\"") && !one_re[0].1.contains("\"title\":\"Plans\"")
+        push_reply("reindex_all")
+        pump_rounds(mut s, 4)
+        let all_re = take_log()
+        assert all_re.len() == 1 && all_re[0].0.starts_with("index ") && all_re[0].1.contains("\"title\":\"Plans\"") && all_re[0].1.contains("\"title\":\"Trip\"") && all_re[0].1.contains("\"title\":\"Ann\"")
+
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "thousands-scale batching splits work into small chunks of 25" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, SpotMac, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(2))
+        let s = begin_user(root, "")
+        // Create 60 local notes so they must be split into 25 + 25 + 10 batches.
+        for i in 0..60u64 {
+            let id = s.lib.create(false, "", s.now.ns + i.to_i64() * 1_000_000)
+            if s.lib.index(id) is .Some(k) {
+                let p = potion.md.read("# Note $i\nBody words for note $i.", .Note)
+                let _ = try s.lib.write_note(k, p.blocks, p.links, .Some(s.now.ns + i.to_i64() * 1_000_000))
+            }
+        }
+        pump_rounds(mut s, 12)
+        let log = take_log()
+        assert log.len() == 3
+        for e in log { assert e.0.starts_with("index ") }
+        assert s.spot.kept.items.len() == 60
+        assert potion.spotlight.idle(s)
+    }
+    d.close()?
+    }
+}
+
+test "trashed, ancestor-trashed, deleted and revoked pages are removed from Spotlight" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, SpotMac, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(2))
+        let w = potion.copy_tests.sample()
+        let s = begin_user(root, "me")
+        potion.copy_tests.talk(mut s, mut w, 60)
+        pump_rounds(mut s, 6)
+        let _ = take_log()
+        assert s.spot.kept.items.len() == 5
+
+        // Revoke ROW2 in Notion (role: "none") via sweep and trash HOME (parent of TRIP, DB, ROW).
+        potion.sync.heard(mut s, "copy sweep ${potion.copy_tests.ROW2} 200\n{\"recordMap\":{\"block\":{\"${potion.copy_tests.ROW2}\":{\"value\":{\"role\":\"none\"}}}}}")
+        w.edit("{\"pointer\":{\"table\":\"block\",\"id\":\"${potion.copy_tests.HOME}\"},\"path\":[],\"command\":\"update\",\"args\":{\"alive\":false}}")
+        s.copy.sweep_at = 1
+        potion.copy_tests.talk(mut s, mut w, 30)
+        s.spot.scan_at = 0
+        pump_rounds(mut s, 6)
+        let log = take_log()
+        let deleted: str = ""
+        for (k, v) in log { if k.starts_with("delete_ids ") { deleted.push("$v\n") } }
+        // HOME, TRIP (child of HOME), DB (child of HOME), ROW (in DB), and revoked ROW2 are ALL removed.
+        assert deleted.contains(potion.notion.note_id(potion.copy_tests.HOME))
+        assert deleted.contains(potion.notion.note_id(potion.copy_tests.TRIP))
+        assert deleted.contains(potion.notion.note_id(potion.copy_tests.ROW))
+        assert deleted.contains(potion.notion.note_id(potion.copy_tests.ROW2))
+        assert s.spot.kept.items.is_empty()
+
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "turning Spotlight off, signing out, switching users and halfway quits preserve privacy" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, SpotMac, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(2))
+        let w = potion.copy_tests.sample()
+        let s = begin_user(root, "alice")
+        // Also add a local note so we verify sign-out keeps local notes while Settings OFF clears everything.
+        let local = s.lib.create(false, "", s.now.ns)
+        if s.lib.index(local) is .Some(k) {
+            let p = potion.md.read("# Local Note\nOnly on this Mac.", .Note)
+            let _ = try s.lib.write_note(k, p.blocks, p.links, .Some(s.now.ns))
+        }
+        potion.copy_tests.talk(mut s, mut w, 60)
+        pump_rounds(mut s, 6)
+        let _ = take_log()
+        assert s.spot.kept.user == "alice" && s.spot.kept.items.len() == 6
+
+        // 1. Simulate app quitting HALFWAY during sign-out (before delete_domain confirms!).
+        set_hold("hold")
+        assert potion.sync.part(mut s)
+        let signout_log = take_log()
+        assert signout_log.any({ e => e.0.starts_with("delete_domain ") && e.1.contains("u:alice") })
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+
+        // Next launch (as Bob, or signed out) MUST retry and complete the domain delete!
+        set_hold("")
+        let bob = begin_user(root, "bob")
+        pump_rounds(mut bob, 3)
+        let retry_log = take_log()
+        assert retry_log.any({ e => e.0.starts_with("delete_domain ") && e.1.contains("u:alice") })
+        assert bob.spot.kept.drop_domains.is_empty()
+        // Local note is still tracked under "mac".
+        assert bob.spot.kept.items.any({ e => e.id == local && e.domain == "mac" })
+
+        // 2. Simulate user switch WITHOUT part() (e.g. crash right after user changed).
+        bob.spot.kept.user = "carol"
+        bob.spot.kept.items.push(potion.spotlight.Entry { id: "n1111", domain: "u:carol", print: 9 })
+        pump_rounds(mut bob, 2)
+        let switch_log = take_log()
+        assert switch_log.any({ e => e.0.starts_with("delete_domain ") && e.1.contains("u:carol") })
+
+        // 3. Turn Spotlight OFF in Settings, simulating a crash before clear_all confirms.
+        set_hold("hold")
+        potion.settings.set_spotlight(mut bob, false)
+        assert !bob.around.kept.spotlight && bob.spot.kept.clearing
+        let off_log = take_log()
+        assert off_log.any({ e => e.0.starts_with("clear_all ") })
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+
+        // Next launch: setting is still OFF, pending clear finishes, and NOTHING is indexed!
+        set_hold("")
+        let after = begin_user(root, "bob")
+        assert !after.around.kept.spotlight
+        pump_rounds(mut after, 10)
+        let after_log = take_log()
+        assert after_log.any({ e => e.0.starts_with("clear_all ") })
+        assert !after_log.any({ e => e.0.starts_with("index ") })
+        assert !after.spot.kept.clearing && after.spot.kept.items.is_empty()
+
+        // Even a Core Spotlight reindex_all callback while OFF does NOT index anything.
+        push_reply("reindex_all")
+        pump_rounds(mut after, 4)
+        let reindex_log = take_log()
+        assert !reindex_log.any({ e => e.0.starts_with("index ") })
+
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "write-ahead intent recovers if app crashes mid-indexing batch" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, SpotMac, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(2))
+        set_hold("hold")
+        let s = begin_user(root, "")
+        let id = s.lib.create(false, "", s.now.ns)
+        if s.lib.index(id) is .Some(k) {
+            let p = potion.md.read("# Draft\nHello world.", .Note)
+            let _ = try s.lib.write_note(k, p.blocks, p.links, .Some(s.now.ns))
+        }
+        pump_rounds(mut s, 6)
+        let sent = take_log()
+        assert sent.len() == 1 && sent[0].0.starts_with("index ")
+        // Intent was written to disk with print == 0 before confirmation!
+        assert s.spot.kept.items.len() == 1 && s.spot.kept.items[0].print == 0
+
+        // Trash the note before restarting (simulating crash + deletion).
+        if s.lib.index(id) is .Some(k) { let _ = try s.lib.set_trashed(k, true) }
+        set_hold("")
+        let again = begin_user(root, "")
+        pump_rounds(mut again, 4)
+        let recovery = take_log()
+        // Because write-ahead intent tracked `id`, the restarted app STILL deletes it from Spotlight!
+        assert recovery.any({ e => e.0.starts_with("delete_ids ") && e.1.contains(id) })
+        assert again.spot.kept.items.is_empty()
+    }
+    d.close()?
+    }
+}
+
+test "opening from Spotlight and potion://page/<id> works on cold launch, while running, and from offline copy" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, SpotMac, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(500))
+        let w = potion.copy_tests.sample()
+        let s = begin_user(root, "me")
+        potion.copy_tests.talk(mut s, mut w, 60)
+        let _ = take_log()
+
+        // 1. Cold launch with a queued Spotlight / URL open for a page only in copy.db (ROW -> "Ann").
+        let row_note = potion.notion.note_id(potion.copy_tests.ROW)
+        push_open("potion://page/${potion.copy_tests.ROW}")
+        let cold = begin_user(root, "me")
+        assert cold.open == row_note
+        assert cold.ed.blocks.any({ b => b.text == "Likes pancakes" })
+
+        // 2. While running, open a full-page/database via its holding block UUID (`VIEW` -> `DB`), closing Settings first.
+        potion.around_tests.send(mut cold, .Cmd { id: potion.cmd.SETTINGS })
+        assert cold.around.prefs is .Some(_)
+        push_open("potion://page/${potion.copy_tests.VIEW}")
+        potion.around_tests.send(mut cold, .Wake)
+        assert cold.around.prefs is .None
+        assert cold.open == potion.notion.note_id(potion.copy_tests.DB)
+
+        // 3. Untrusted / malformed URLs do nothing at all.
+        let before = cold.open.clone()
+        push_open("potion://exec/danger")
+        push_open("potion://page/../../etc/passwd")
+        potion.around_tests.send(mut cold, .Wake)
+        assert cold.open == before
+
+        // 4. Opening a trashed page refuses to open it and shows a plain notice.
+        let local = cold.lib.create(false, "", cold.now.ns)
+        if cold.lib.index(local) is .Some(k) {
+            let p = potion.md.read("# Secret\nPrivate.", .Note)
+            let _ = try cold.lib.write_note(k, p.blocks, p.links, .Some(cold.now.ns))
+            let _ = try cold.lib.set_trashed(k, true)
+        }
+        push_open("potion://page/$local")
+        potion.around_tests.send(mut cold, .Wake)
+        assert cold.open == before && cold.notice.contains("Trash")
+
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}

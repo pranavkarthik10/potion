@@ -89,6 +89,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/side.blood` | The sidebar under the pointer. |
 | `src/side_view.blood` | The rows of the sidebar and its edge, hover labels, and the card that shows a page. |
 | `src/snap.blood` | Draws one scene to a picture without opening a window, to check how things look. |
+| `src/spotlight.blood` | Decides which pages go into macOS Spotlight, keeps the index private, and opens Spotlight and `potion://page/<id>` links. |
 | `src/store.blood` | The notes folder. |
 | `src/strip.blood` | Tabs along the top, and the pages each has been to. |
 | `src/sums.blood` | Equations as pictures. |
@@ -115,6 +116,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `mac/math.m` | Reads, sets and draws equations. |
 | `mac/copy.m` | The offline copy's SQLite file and pictures. |
 | `mac/pdf.m` | Printing a page to PDF. |
+| `mac/spotlight.m` | Core Spotlight indexing and AppKit hooks for Spotlight results and `potion://` links. |
 
 Tests are in the `src/*_tests.blood` files. They use made-up pages and never reach the network.
 
