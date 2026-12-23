@@ -1,5 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="800" height="276" viewBox="0 0 800 276" role="img" font-family="-apple-system,BlinkMacSystemFont,system-ui,&quot;Segoe UI&quot;,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="308" viewBox="-30 -14 860 308" role="img" font-family="-apple-system,BlinkMacSystemFont,system-ui,&quot;Segoe UI&quot;,sans-serif">
 <title>Potion compared with Notion: launch 0.27 s against 2.0 s; memory 271 MB against 1,411 MB; app size 7 MB against 489 MB</title>
+<rect x="-29.5" y="-13.5" width="859" height="307" rx="10" fill="#ffffff" stroke="#e7e7e7"/>
 <text x="0" y="41" font-size="22" font-weight="600" letter-spacing="-.3" fill="#191919">7× faster</text>
 <text x="0" y="63" font-size="13" fill="#666666"><tspan fill="#191919">Launch</tspan>, until the page is filled in</text>
 <text x="298" y="37" font-size="13" text-anchor="end" fill="#191919">Potion</text>
