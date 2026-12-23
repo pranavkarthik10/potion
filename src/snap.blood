@@ -40,7 +40,7 @@ priv fn run(told: str, out: str, dark: bool, own: str, net: potion.sync.Net, hol
             { mut s, move m, mut c => potion.act(mut s, move m, mut c) })
         {
             turns += 1
-            if turns == 1 { s.host = r.window_handle(ui.app.MAIN); if own != "" { s.net.spaces = net.spaces.clone(); s.net.names = net.names.clone(); s.net.order = net.order.clone(); s.net.shared = net.shared.clone(); s.net.icons = net.icons.clone(); s.net.space = net.space.clone(); s.net.stars = net.stars.clone(); s.net.user = net.user.clone(); s.net.over = net.over.clone(); s.signed_in = true; s.net.local = own.clone(); let _ = potion.sync.fresh_items(mut s) }; potion.staged(mut s, scene, mut c); r.invalidate_all() }
+            if turns == 1 { s.host = r.window_handle(ui.app.MAIN); if own != "" { s.net.spaces = net.spaces.clone(); s.net.names = net.names.clone(); s.net.order = net.order.clone(); s.net.shared = net.shared.clone(); s.net.icons = net.icons.clone(); s.net.space = net.space.clone(); for sp in net.spaces { s.net.views.push((sp.clone(), "view")) }; s.net.stars = net.stars.clone(); s.net.user = net.user.clone(); s.net.over = net.over.clone(); s.signed_in = true; s.net.local = own.clone(); let _ = potion.sync.fresh_items(mut s) }; potion.staged(mut s, scene, mut c); r.invalidate_all() }
             let n = if turns >= 3 { turns - 3 } else { 0u64 }
             if turns >= 3 && !taps.is_empty() && n <= taps.len() {
                 let (x, y) = taps[std.num.min(n, taps.len() - 1)]
@@ -150,6 +150,18 @@ priv fn stage_page(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.ap
             if scene == "sum-panel" { s.scroll = 500.0; s.ask(potion.cmd.MATH, 18, s.ed.blocks[18].target.clone()) }
             if scene == "grip" { s.grip = .Some(5); s.drop = .Some(.Beside { near: 7, left: false, x: 600.0, y: 400.0, h: 40.0 }) }
             if scene == "turn" { let b = s.ed.blocks.len() - 1; s.caret_to(potion.doc.Pos { b, o: 7 }, false); s.scroll = 1200.0; s.arrange(); s.ed.newline(); s.type_text("/"); s.update_slash(); s.arrange() }
+        }
+        "deep" => {
+            // A page a long way in, for the path at the top.
+            let up: str = ""
+            for name in ["Home and garden", "Kitchen", "Renovation 2027", "Quotes", "Tiles", "Samples from Porto"] {
+                let id = s.lib.create(false, up, now.ns)
+                if s.lib.index(id) is .Some(i) { let p = potion.md.read("# $name\nThe first line of $name.\nAnd a second one, which is a good deal longer than the card is wide.", .Note); let _ = try s.lib.write_note(i, p.blocks, p.links, .Some(now.ns)) }
+                if s.lib.index(up) is .Some(k) { s.lib.notes[k].links.push(id.clone()) }
+                up = move id
+            }
+            s.list()
+            s.show(up)
         }
         "blank" => s.make(false, mut c)
         _ => { s.show(first); s.typing = true }

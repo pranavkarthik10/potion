@@ -337,7 +337,9 @@ priv fn same(s: potion.app.State, id: str, a: Aim) -> bool {
     if s.lib.index(id) is .Some(i) { if !s.lib.notes[i].notion { return s.lib.notes[i].parent == a.parent } }
     let .Some(x) = s.lib.live.get_view(id) else { return true }
     if a.to.within == "block" && (x.block.within != "block" || x.block.up != a.to.up) { return false }
-    let all = beside(s, a.parent, a.to)
+    // A list sorted by edits isn't in the order that is kept for it.
+    let sorted = a.kind == .Line && (a.to.within == "private" || a.to.within == "shared") && !s.rail.hand.contains(a.part)
+    let all = if sorted { shown_order(s, a.part, a.to.within) } else { beside(s, a.parent, a.to) }
     // Going to a whole part of the list changes nothing for a page that is in it.
     if a.kind == .Part { return all.contains(x.block.id) }
     all.contains(x.block.id) && placed(all, x.block.id, a.to) == all
@@ -366,15 +368,40 @@ priv fn reorder(mut s: potion.app.State, within: str, ids: [str]) {
 
 priv fn relist(mut s: potion.app.State, within: str, move all: Vec<str>) { match within { "private" => s.net.order = move all, "shared" => s.net.shared = move all, "stars" => s.net.stars = move all, _ => {} } }
 
-/// Puts a page somewhere, here and in Notion. `parent` is the note it goes into.
-priv fn put(mut s: potion.app.State, id: str, parent: str, n: potion.push.Nest) -> bool needs { std.sys.Fs } {
-    let .Some(i) = s.lib.index(id) else { return false }
-    if !s.lib.notes[i].notion {
-        let was = s.lib.notes[i].parent.clone()
-        s.lib.notes[i].parent = parent.clone()
-        if s.lib.notes[i].seen_at != 0 { if (try s.lib.rewrite(i)) is .Err(e) { s.lib.notes[i].parent = was; s.notice = "Couldn’t move this page: ${e.kind}."; return false } }
-        return true
+/// The same for a page kept on this Mac, which is in the page that links to it.
+priv fn put_here(mut s: potion.app.State, i: u64, parent: str) -> bool needs { potion.layout.Metrics, std.sys.Fs } {
+    let id = s.lib.notes[i].id.clone()
+    let was = s.lib.notes[i].parent.clone()
+    if parent != "" && !link(mut s, parent, id, true) { return false }
+    s.lib.notes[i].parent = parent.clone()
+    if s.lib.notes[i].seen_at != 0 {
+        if (try s.lib.rewrite(i)) is .Err(e) {
+            s.lib.notes[i].parent = was
+            if parent != "" { let _ = link(mut s, parent, id, false) }
+            s.notice = "Couldn’t move this page: ${e.kind}."
+            return false
+        }
     }
+    if was != "" && was != parent { let _ = link(mut s, was, id, false) }
+    // The text of the open page may be what changed.
+    if s.open != "" && (s.open == parent || s.open == was) { let open = s.open.clone(); let scroll = s.scroll; s.open = ""; s.show(open); s.scroll = scroll; s.arrange() }
+    true
+}
+
+/// Adds a link to a page at the end of another on this Mac, or takes out the ones there.
+priv fn link(mut s: potion.app.State, on: str, to: str, add: bool) -> bool needs { std.sys.Fs } {
+    let .Some(k) = s.lib.index(on) else { return !add }
+    let .Some(p) = s.lib.read_note(k) else { return false }
+    let blocks = p.blocks.clone()
+    if add { if !s.lib.notes[k].links.contains(to) { blocks.push(potion.doc.Block { kind: .Page, target: to.clone() }) } } else { blocks.retain({ b => !(b.kind is .Page) || b.target != to }) }
+    if (try s.lib.write_note(k, blocks, p.links, .None)) is .Err(e) { s.notice = "Couldn’t move this page: ${e.kind}."; return false }
+    true
+}
+
+/// Puts a page somewhere, here and in Notion. `parent` is the note it goes into.
+priv fn put(mut s: potion.app.State, id: str, parent: str, n: potion.push.Nest) -> bool needs { potion.layout.Metrics, std.sys.Fs } {
+    let .Some(i) = s.lib.index(id) else { return false }
+    if !s.lib.notes[i].notion { return put_here(mut s, i, parent) }
     let .Some(x) = s.lib.live.lookup(id) else { return false }
     let view_id = potion.sync.view_of(s, x.space)
     let raw = x.block.id.clone()
@@ -415,12 +442,13 @@ priv fn put(mut s: potion.app.State, id: str, parent: str, n: potion.push.Nest) 
 }
 
 /// Lets go of a page over a place in the list.
-pub fn drop(mut s: potion.app.State, id: str, a: Aim) needs { std.sys.Fs, potion.mac.Mac } {
+pub fn drop(mut s: potion.app.State, id: str, a: Aim) needs { potion.layout.Metrics, std.sys.Fs, potion.mac.Mac } {
     if same(s, id, a) { return }
     let .Some(i) = s.lib.index(id) else { return }
     let name = s.title_of(i)
     // What was typed goes first, so that it can't cross the move.
     let _ = s.save()
+    if s.dirty { return }
     let step = Step { id: id.clone(), from: potion.push.Nest { within: "mac" }, to: a.to.clone(), up_from: s.lib.notes[i].parent.clone(), up_to: a.parent.clone() }
     if s.lib.live.get_view(id) is .Some(x) {
         step.from = if a.to.within == "stars" { if s.net.stars.contains(x.block.id) { spot_in(s, x, "", "", "stars") } else { potion.push.Nest { within: "none" } } } else { here(s, x) }
@@ -454,7 +482,7 @@ pub fn drop(mut s: potion.app.State, id: str, a: Aim) needs { std.sys.Fs, potion
 }
 
 /// Makes a move, or takes it back.
-priv fn go(mut s: potion.app.State, t: Step, ahead: bool) -> bool needs { std.sys.Fs } {
+priv fn go(mut s: potion.app.State, t: Step, ahead: bool) -> bool needs { potion.layout.Metrics, std.sys.Fs } {
     if t.part == "" { return put(mut s, t.id, if ahead { t.up_to } else { t.up_from }, if ahead { t.to } else { t.from }) }
     let .Some(x) = s.lib.live.get_view(t.id) else { return false }
     let space = x.space.clone()
@@ -493,8 +521,10 @@ priv fn stands(s: potion.app.State, t: Step, ahead: bool) -> bool {
 }
 
 /// Undoes or redoes a move, when that is what was done last.
-pub fn undo(mut s: potion.app.State, back: bool) -> bool needs { std.sys.Fs } {
-    if s.edit is .Some(_) { return false }
+pub fn undo(mut s: potion.app.State, back: bool) -> bool needs { potion.layout.Metrics, std.sys.Fs } {
+    if s.edit is .Some(_) || (s.rail.done.is_empty() && s.rail.undone.is_empty()) { return false }
+    let _ = s.save()
+    if s.dirty { return false }
     let from = if back { std.mem.take(mut s.rail.done) } else { std.mem.take(mut s.rail.undone) }
     let due = !from.is_empty() && (from[from.len() - 1].mark == stamp(s) || (!from[from.len() - 1].mark.starts_with("${s.open} ") && s.ed.depth() == 0 && s.desk.edits == 0))
     let one: Option<Step> = if due { from.try_pop() } else { .None }

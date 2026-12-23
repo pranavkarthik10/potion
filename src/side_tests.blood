@@ -1,0 +1,296 @@
+/// Dragging pages about in the sidebar, its width, hover labels and page cards.
+namespace potion.side_tests
+
+priv fn send(mut s: potion.app.State, move m: potion.app.Msg) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.app.on(mut s, move m, mut c)
+}
+
+priv fn event(move kind: ui.InputKind, x: f32, y: f32) -> ui.InputEvent { ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, 248.0, 600.0), mods: ui.Mods {}, time_ns: 0 } }
+
+priv fn page(raw: str, up: str, title: str, kids: [str], edited: i64) -> potion.notion.Item {
+    let x = potion.notion.Item { id: potion.notion.note_id(raw), raw: raw.clone(), space: "sp", block: potion.notion.Holder { id: raw.clone(), up: if up == "" { "sp" } else { up.clone() }, within: if up == "" { "space" } else { "block" } }, parent: if up == "" { "" } else { potion.notion.note_id(up) }, edited, blocks: [potion.doc.Block { kind: .Title, text: title.clone(), src: raw.clone() }] }
+    for k in kids {
+        x.blocks.push(potion.doc.Block { kind: .Page, target: potion.notion.note_id(k), src: k.clone() })
+        let _ = x.nodes.put(k.clone(), potion.notion.Node { up: raw.clone(), wire: "page" })
+    }
+    x.print = std.hash.xxh64("$raw $title ${x.blocks.len()}", 1)
+    x
+}
+
+/// Private: a (with b, c and d in it), e, f. Shared: g, with h in it. Favorites: e, a.
+priv fn begin() -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.app.State {}
+    if (try potion.store.Library.open("/n")) is .Ok(l) { s.lib = l.clone() }
+    send(mut s, .Started)
+    s.signed_in = true
+    s.net.user = "me"
+    s.net.spaces = ["sp"]
+    s.net.names = ["Space"]
+    s.net.views = [("sp", "vw")]
+    s.net.order = ["f", "a", "e"]
+    s.net.shared = ["g"]
+    s.net.stars = ["e", "a"]
+    let _ = s.lib.set_live([page("a", "", "A", ["b", "c", "d"], 90), page("b", "a", "B", [], 80), page("c", "a", "C", [], 70), page("d", "a", "D", [], 60), page("e", "", "E", [], 50), page("f", "", "F", [], 40), page("g", "", "G", ["h"], 30), page("h", "g", "H", [], 20)])
+    for m in mut s.lib.notes { m.pinned = m.id == "ne" || m.id == "na" }
+    let _ = s.tree.put("na", true)
+    s.list()
+    s
+}
+
+/// The list as text: headings, and pages with a dot for each step in.
+priv fn seen(s: potion.app.State) -> str {
+    let out: str = ""
+    for r in s.rows { if out != "" { out.push(" ") }; if r.head != "" { out.push("[${r.head}]") } else { for _ in 0..r.deep { out.push(".") }; out.push(s.lib.notes[r.note].title) } }
+    out
+}
+
+/// The row of a page in a part of the list.
+priv fn row(s: potion.app.State, part: str, title: str) -> u64 { s.rows.find_index({ r => r.key.starts_with(part) && (if title == "" { r.head != "" } else { r.head == "" && s.lib.notes[r.note].title == title }) }) ?? 999 }
+
+/// Drags one row to a height within another, `at` from 0 to 1.
+priv fn drag(mut s: potion.app.State, from: u64, to: u64, at: f32, x: f32) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let y = s.rows[from].y + 15.0 - s.side_scroll
+    send(mut s, .Side { ev: event(.Down { button: .Left, clicks: 1 }, 100.0, y) })
+    send(mut s, .Side { ev: event(.Move, 100.0, y + 9.0) })
+    let end = s.rows[to].y + s.rows[to].h * at - s.side_scroll
+    send(mut s, .Side { ev: event(.Move, x, end) })
+    send(mut s, .Side { ev: event(.Up { button: .Left }, x, end) })
+}
+
+/// What is waiting to go to Notion, without what is the same in all of it.
+priv fn sent(mut s: potion.app.State) -> str {
+    let out: str = ""
+    for t in s.net.out { for o in t.ops { if out != "" { out.push("\n") }; out.push(o.replace(",\"spaceId\":\"sp\"", "").replace("{\"pointer\":{\"table\":", "").replace("\"", "")) } }
+    s.net.out = []
+    out
+}
+
+test "a page goes into another, and Undo puts it back between the same two" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        assert seen(s) == "[Favorites] E A .B .C .D [Private] A .B .C .D E F [Shared] G"
+        let open = s.open.clone()
+        drag(mut s, row(s, "private", "C"), row(s, "private", "F"), 0.5, 100.0)
+        // Dragging doesn't open the page.
+        assert s.open == open
+        assert seen(s) == "[Favorites] E A .B .D [Private] A .B .D E F .C [Shared] G"
+        assert sent(mut s) == "block,id:f},path:[content],command:insertChildrenAfter,args:{ids:[c]}}"
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        assert seen(s) == "[Favorites] E A .B .C .D [Private] A .B .C .D E F [Shared] G"
+        assert sent(mut s) == "block,id:a},path:[content],command:insertChildrenBefore,args:{ids:[c],before:d}}"
+        send(mut s, .Cmd { id: potion.cmd.REDO })
+        assert s.lib.notes[s.lib.index("nc") ?? 0].parent == "nf"
+        assert sent(mut s).contains("id:f}")
+    }
+}
+
+test "pages in a page change places, and a line says where" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        drag(mut s, row(s, "private", "D"), row(s, "private", "B"), 0.1, 100.0)
+        assert seen(s).starts_with("[Favorites] E A .D .B .C [Private] A .D .B .C E F")
+        assert sent(mut s) == "block,id:a},path:[content],command:insertChildrenBefore,args:{ids:[d],before:b}}"
+        // Just under an open page is the first place in it.
+        drag(mut s, row(s, "private", "E"), row(s, "private", "A"), 0.95, 100.0)
+        assert seen(s).contains("[Private] A .E .D .B .C F")
+        assert sent(mut s).starts_with("block,id:a},path:[content],command:insertChildrenBefore,args:{ids:[e]}}\nspace,id:sp},path:[pages],command:listRemove,args:{id:e}}\nspace_view,id:vw},path:[private_pages],command:listRemove,args:{id:e}}")
+        // Under the last page in a page, the pointer's side tells whether it stays in.
+        let c = row(s, "private", "C")
+        let y = s.rows[c].y + 29.0
+        assert potion.side.aim(s, "nb", 100.0, y) is .Some(a) && a.kind == .Line && a.parent == "na" && a.to.after == "c" && a.deep == 1
+        assert potion.side.aim(s, "nb", 10.0, y) is .Some(z) && z.parent == ""
+    }
+}
+
+test "nothing goes into itself, a page inside it, or a place Notion doesn't allow" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        let before = seen(s)
+        for to in ["A", "B", "C", "D"] { for at in [0.1f32, 0.5, 0.95] { if to == "A" && at == 0.1 { continue }; drag(mut s, row(s, "private", "A"), row(s, "private", to), at, 100.0) } }
+        assert seen(s) == before && sent(mut s) == ""
+        assert !potion.side.may_hold(s, "na", "na") && !potion.side.may_hold(s, "na", "nc") && potion.side.may_hold(s, "nc", "ne")
+        // What is shared is for Notion to say, so a private page can't be dropped at the top of it.
+        drag(mut s, row(s, "private", "F"), row(s, "shared", ""), 0.5, 100.0)
+        drag(mut s, row(s, "shared", "G"), row(s, "private", ""), 0.5, 100.0)
+        assert seen(s) == before && sent(mut s) == ""
+        // Nor can anything go into a locked page, or one of another workspace.
+        for id in ["ne", "nf"] { if s.lib.live.lookup(id) is .Some(x) { if id == "ne" { x.locked = true } else { x.space = "other" }; s.lib.put_live(move x) } }
+        assert !potion.side.may_hold(s, "nc", "ne") && !potion.side.may_hold(s, "nc", "nf")
+        // Letting go outside, and Escape, change nothing.
+        drag(mut s, row(s, "private", "C"), row(s, "private", "E"), 0.5, 600.0)
+        assert seen(s) == before && sent(mut s) == ""
+    }
+}
+
+test "Private keeps an order set by hand, after asking, and Undo sorts it by edits again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        s.tree = Map.new()
+        s.list()
+        assert seen(s) == "[Favorites] E A [Private] A E F [Shared] G"
+        drag(mut s, row(s, "private", "F"), row(s, "private", "A"), 0.1, 100.0)
+        assert seen(s) == "[Favorites] E A [Private] F A E [Shared] G"
+        assert sent(mut s) == "space_view,id:vw},path:[private_pages],command:listBefore,args:{id:f}}\nspace_view,id:vw},path:[private_pages],command:listAfter,args:{id:a,after:f}}\nspace_view,id:vw},path:[private_pages],command:listAfter,args:{id:e,after:a}}"
+        // From then on one page moves at a time.
+        drag(mut s, row(s, "private", "A"), row(s, "private", "E"), 0.9, 100.0)
+        assert seen(s) == "[Favorites] E A [Private] F E A [Shared] G"
+        assert sent(mut s) == "space_view,id:vw},path:[private_pages],command:listAfter,args:{id:a,after:e}}"
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        assert seen(s) == "[Favorites] E A [Private] F A E [Shared] G"
+        assert sent(mut s) == "space_view,id:vw},path:[private_pages],command:listBefore,args:{id:a,before:e}}"
+        // It is remembered.
+        potion.side.keep(mut s)
+        let t = potion.app.State {}
+        t.lib.root = s.lib.root.clone()
+        potion.side.wake(mut t)
+        assert t.rail.hand == ["private sp"]
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        assert seen(s) == "[Favorites] E A [Private] A E F [Shared] G" && s.rail.hand.is_empty() && s.net.order == ["f", "a", "e"]
+    }
+}
+
+test "out of a page to Private, and onto Favorites" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        drag(mut s, row(s, "private", "C"), row(s, "private", ""), 0.5, 100.0)
+        assert seen(s) == "[Favorites] E A .B .D [Private] A .B .D C E F [Shared] G"
+        assert sent(mut s) == "block,id:a},path:[content],command:removeChild,args:{id:c}}\nblock,id:c},path:[],command:update,args:{parent_id:sp,parent_table:space,alive:true}}\nblock,id:c},path:[permissions],command:set,args:[{type:user_permission,role:editor,user_id:me}]}\nspace_view,id:vw},path:[private_pages],command:listBefore,args:{id:c}}"
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        assert seen(s) == "[Favorites] E A .B .C .D [Private] A .B .C .D E F [Shared] G"
+        let _ = sent(mut s)
+        // A star between two others, and the page stays where it is.
+        drag(mut s, row(s, "private", "F"), row(s, "favorites", "E"), 0.95, 100.0)
+        assert seen(s) == "[Favorites] E F A .B .C .D [Private] A .B .C .D E F [Shared] G"
+        assert sent(mut s) == "space_view,id:vw},path:[bookmarked_pages],command:listAfter,args:{id:f,after:e}}"
+        drag(mut s, row(s, "favorites", "A"), row(s, "favorites", "E"), 0.1, 100.0)
+        assert s.net.stars == ["a", "e", "f"]
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        assert s.net.stars == ["e", "a"] && sent(mut s).ends_with("bookmarked_pages],command:listRemove,args:{id:f}}")
+    }
+}
+
+test "a private page is only shown to others after a yes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        // This Mac answers no.
+        let s = begin()
+        let before = seen(s)
+        drag(mut s, row(s, "private", "F"), row(s, "shared", "G"), 0.5, 100.0)
+        assert sent(mut s) == ""
+        s.tree = Map.new()
+        let _ = s.tree.put("na", true)
+        s.list()
+        assert seen(s) == before
+        // Within the same readers nothing is asked.
+        drag(mut s, row(s, "private", "F"), row(s, "private", "E"), 0.5, 100.0)
+        assert sent(mut s).starts_with("block,id:e}")
+    }
+}
+
+test "an edit made after a move is undone before it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        s.show("ne")
+        drag(mut s, row(s, "private", "C"), row(s, "private", "F"), 0.5, 100.0)
+        send(mut s, .Body { ev: event(.Focus, 0.0, 0.0) })
+        send(mut s, .Body { ev: event(.Text { text: "x" }, 0.0, 0.0) })
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        assert s.lib.notes[s.lib.index("nc") ?? 0].parent == "nf" && !s.ed.title().contains("x")
+    }
+}
+
+test "pages kept on this Mac go in and out of each other" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = potion.app.State {}
+        if (try potion.store.Library.open("/n")) is .Ok(l) { s.lib = l.clone() }
+        send(mut s, .Started)
+        for t in ["One", "Two"] { send(mut s, .Cmd { id: potion.cmd.NEW }); send(mut s, .Body { ev: event(.Text { text: t.clone() }, 0.0, 0.0) }) }
+        let _ = s.save()
+        s.list()
+        drag(mut s, row(s, "mac", "One"), row(s, "mac", "Two"), 0.5, 100.0)
+        assert seen(s) == "[Pages] Two .One"
+        drag(mut s, row(s, "mac", "Two"), row(s, "mac", "One"), 0.5, 100.0)
+        assert seen(s) == "[Pages] Two .One"
+        drag(mut s, row(s, "mac", "One"), row(s, "mac", ""), 0.5, 100.0)
+        assert s.lib.notes.all({ m => m.parent == "" })
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        assert seen(s) == "[Pages] Two .One"
+    }
+}
+
+test "the edge sets the width, a double click resets it, and it is remembered" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        send(mut s, .Rail { m: .Edge { ev: event(.Move, 248.0, 100.0) } })
+        assert s.cursor == .ResizeEW
+        send(mut s, .Rail { m: .Edge { ev: event(.Down { button: .Left, clicks: 1 }, 248.0, 100.0) } })
+        send(mut s, .Rail { m: .Edge { ev: event(.Move, 310.0, 100.0) } })
+        assert s.side_w() == 310.0
+        send(mut s, .Rail { m: .Edge { ev: event(.Move, 5.0, 100.0) } })
+        assert s.side_w() == 200.0
+        send(mut s, .Rail { m: .Edge { ev: event(.Move, 300.0, 100.0) } })
+        send(mut s, .Rail { m: .Edge { ev: event(.Up { button: .Left }, 300.0, 100.0) } })
+        let t = potion.app.State {}
+        t.lib.root = s.lib.root.clone()
+        potion.side.wake(mut t)
+        assert t.side_w() == 300.0
+        // Hiding it keeps the width.
+        send(mut s, .Cmd { id: potion.cmd.SIDEBAR })
+        assert s.side_w() == 0.0
+        send(mut s, .Cmd { id: potion.cmd.SIDEBAR })
+        assert s.side_w() == 300.0
+        send(mut s, .Rail { m: .Edge { ev: event(.Down { button: .Left, clicks: 2 }, 300.0, 100.0) } })
+        assert s.side_w() == 248.0
+    }
+}
+
+test "a click opens a page when it is let go, and the arrow opens the pages in it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        let y = s.rows[row(s, "private", "F")].y + 15.0
+        send(mut s, .Side { ev: event(.Down { button: .Left, clicks: 1 }, 100.0, y) })
+        assert s.open != "nf"
+        send(mut s, .Side { ev: event(.Up { button: .Left }, 102.0, y + 1.0) })
+        assert s.open == "nf"
+        let a = s.rows[row(s, "private", "A")].y + 15.0
+        send(mut s, .Side { ev: event(.Down { button: .Left, clicks: 1 }, 20.0, a) })
+        assert seen(s) == "[Favorites] E A [Private] A E F [Shared] G"
+        // The buttons at the right.
+        let i = row(s, "private", "A")
+        assert potion.side.zone(s, i, 20.0) == .Arrow && potion.side.zone(s, i, 100.0) == .Row && potion.side.zone(s, i, 200.0) == .More && potion.side.zone(s, i, 225.0) == .Plus
+    }
+}
+
+test "a label waits, shows its shortcut, and goes when something is clicked" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        send(mut s, .Rail { m: .Over { ev: event(.Move, 5.0, 5.0), text: "New page", id: potion.cmd.NEW } })
+        assert !s.tips.shown && s.cursor == .Pointer
+        // One from an earlier button does nothing.
+        potion.tips.due(mut s, 0)
+        assert !s.tips.shown
+        for n in 1..9 { potion.tips.due(mut s, n) }
+        assert s.tips.shown && s.tips.over is .Some(t) && t.keys == "⌘N"
+        // The next one along shows at once.
+        send(mut s, .Rail { m: .Over { ev: event(.Move, 5.0, 5.0), text: "Trash", id: 0 } })
+        assert s.tips.shown
+        send(mut s, .Dismiss)
+        assert !s.tips.shown
+        send(mut s, .Rail { m: .Over { ev: event(.Leave, 5.0, 5.0), text: "Trash", id: 0 } })
+        assert s.tips.over is .None && s.cursor == .Default
+        assert potion.tips.written("co^s:t") == "⌃⌥⇧⌘T" && potion.tips.written("") == "" && potion.tips.keys_of(potion.cmd.UP) == "⌃⌘↑"
+    }
+}
+
+test "a card says what is known, and a long path hides its middle" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        assert potion.tips.lines(s, s.lib.index("ne") ?? 0) == ["Empty page"]
+        send(mut s, .Rail { m: .Near { ev: event(.Move, 5.0, 5.0), page: "ne" } })
+        assert s.tips.over is .Some(t) && t.page == "ne" && !s.tips.shown
+        send(mut s, .Rail { m: .Near { ev: event(.Leave, 5.0, 5.0), page: "ne" } })
+        assert s.tips.over is .None
+        assert potion.tips.left_out(4) == (0, 0) && potion.tips.left_out(5) == (1, 3) && potion.tips.left_out(8) == (1, 6)
+    }
+}

@@ -14,7 +14,7 @@ pub struct Tips {
     hushed: bool = false
     n: u64 = 0
     /// When a label last went away. The next one shows at once.
-    warm: i64 = 0
+    warm: i64 = -1_000_000_000_000
 }
 
 pub const WAIT: u64 = 450
@@ -51,7 +51,7 @@ pub fn away(mut s: potion.app.State) {
 }
 
 /// Something was clicked or typed.
-pub fn hush(mut s: potion.app.State) { s.tips.shown = false; s.tips.hushed = true; s.tips.warm = 0; s.tips.n += 1 }
+pub fn hush(mut s: potion.app.State) { s.tips.shown = false; s.tips.hushed = true; s.tips.warm = -1_000_000_000_000; s.tips.n += 1 }
 
 pub fn due(mut s: potion.app.State, n: u64) { if n == s.tips.n && !s.tips.hushed && s.tips.over is .Some(_) { s.tips.shown = true } }
 

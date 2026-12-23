@@ -22,7 +22,7 @@ pub struct Net {
     /// The workspace being looked at, `ALL` of them, or nothing chosen yet.
     pub space: str = ""
     /// Each workspace's sidebar record, and the pages starred in them.
-    views: Vec<(str, str)> = []
+    pub views: Vec<(str, str)> = []
     pub stars: Vec<str> = []
     /// Everyone known by name, and who is in each workspace as far as it was asked.
     pub people: Vec<(str, potion.table.Part)> = []
