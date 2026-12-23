@@ -53,7 +53,10 @@ priv const MOST_ROWS: u64 = 10000
 priv const SCHEMA: str = "
 create table rec(id text primary key, t text, ver int, kind text, up text, within text, space text, dead int, edited int, hide int, json text);
 create index rec_up on rec(up);
-create table page(id text primary key, kind text, space text, got int default 0, tries int default 0, wait int default 0);
+create table page(id text primary key, kind text, space text, edited int default 0, got int default 0, tries int default 0, wait int default 0);
+create index page_new on page(edited) where got=0;
+create index page_old on page(edited) where got>0 and got<edited;
+create index page_db on page(got) where kind='db';
 create table col(coll text, id text, name text, kind text, primary key(coll, id));
 create table line(rec text, col text, text text, low text);
 create index line_rec on line(rec);
@@ -76,7 +79,8 @@ insert or replace into rec select id, t, coalesce(v->>'version',0), coalesce(v->
 insert or replace into col select ans.id, s.key, s.value->>'name', s.value->>'type' from ans, json_each(ans.v,'$.schema') s where ans.t='c' and json_type(ans.v,'$.schema')='object';
 insert or ignore into page(id,kind,space) select id, case t when 'c' then 'db' else 'page' end, space from rec where id in (select id from ans) and not dead and not hide and (t='c' or kind='page');
 delete from page where id in (select r.id from rec r join ans on ans.id=r.id where r.dead);
-update page set got=(select edited from rec where rec.id=page.id) where kind='page' and id in (select id from ans where coalesce(json_array_length(v,'$.content'),0)=0);
+update page set edited=(select edited from rec where rec.id=page.id) where id in (select id from ans);
+update page set got=max(edited,1) where kind='page' and id in (select id from ans where coalesce(json_array_length(v,'$.content'),0)=0);
 delete from line where rec in (select id from ans);
 insert into line(rec,col,text) select a.id, p.key, replace((select group_concat(s.value->>0,'') from json_each(p.value) s),char(0x2023),'') from ans a join rec r on r.id=a.id, json_each(a.v,'$.properties') p left join col on r.within='collection' and col.coll=r.up and col.id=p.key
  where a.t='b' and not r.dead and not r.hide and json_type(a.v,'$.properties')='object' and p.type='array'
@@ -94,7 +98,7 @@ select 'c'||json_extract(?1,'$.cursor') where json_array_length(?1,'$.cursor.sta
 "
 
 /// The page `?2` is here whole, as of the time its record says. A database is as of now, `?3`.
-priv const WHOLE: str = "update page set tries=0, wait=0, got=case kind when 'db' then cast(?3 as int) else (select edited from rec where rec.id=page.id) end where id=?2;"
+priv const WHOLE: str = "update page set tries=0, wait=0, got=case kind when 'db' then cast(?3 as int) else max(edited,1) end where id=?2;"
 
 /// Asking for `?2` counts as a try, so that one that never works isn't asked for all day long.
 priv const TRY: str = "update page set tries=tries+1, wait=cast(?3 as int)+min(86400000,60000*(1<<(2*min(tries,6)))) where id=?2;"
@@ -111,9 +115,11 @@ delete from page where id in (select id from rec where dead);
 /// The next page to fetch at `?1`: never fetched first, then changed ones, the latest first. One that is being
 /// worked on is left alone until it has been quiet for two minutes. A database doesn't say when its rows change.
 priv const NEXT: str = "
+with due(id,n) as (select id, 1 from (select id from page where got=0 and wait<=cast(?1 as int) order by edited desc limit 1)
+ union all select id, 2 from (select id from page where got>0 and got<edited and kind='page' and edited<cast(?1 as int)-120000 and wait<=cast(?1 as int) order by edited desc limit 1)
+ union all select id, 3 from (select id from page where kind='db' and got>0 and got<cast(?1 as int)-604800000 and wait<=cast(?1 as int) order by got limit 1))
 select json_object('id',p.id,'kind',p.kind,'space',p.space,'block',case p.kind when 'db' then r.up else p.id end,'view',case p.kind when 'db' then coalesce((select b.json->>'$.view_ids[0]' from rec b where b.id=r.up),'') else '' end)
- from page p join rec r on r.id=p.id where p.wait<=cast(?1 as int) and (p.got=0 or (p.kind='page' and p.got<r.edited and r.edited<cast(?1 as int)-120000) or (p.kind='db' and p.got<cast(?1 as int)-604800000))
- order by p.got=0 desc, r.edited desc limit 1"
+ from due join page p on p.id=due.id join rec r on r.id=p.id order by due.n limit 1"
 
 priv const COUNT: str = "select json_object('all',count(*),'got',coalesce(sum(got>0),0),'left',coalesce(sum(got=0 and tries<5),0)) from page"
 
