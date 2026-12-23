@@ -533,7 +533,7 @@ priv fn in_order(mut t: potion.table.Table) {
 
 /// `extra` is what this app doesn't draw: the character that stands in for a mention, what is shown
 /// in its place, and Notion's own marks, parted by `\x01`.
-struct Piece { text: str, marks: u8 = 0, url: str = "", extra: str = "" }
+struct Piece { text: str, marks: u8 = 0, url: str = "", original: str = "", extra: str = "" }
 
 /// The 32 hex digits that end a Notion address, as an id with its dashes.
 pub fn id_in(url: str) -> str {
@@ -602,7 +602,11 @@ priv fn pieces_in(ix: Index, c: std.json.Cursor) -> Vec<Piece> fails { std.json.
                 else if what == "s" { p.marks |= potion.doc.STRIKE }
                 else if what == "c" { p.marks |= potion.doc.CODE }
                 else if more is .Some(d) {
-                    if what == "a" { p.url = ix.address(d.as_str()?) }
+                    if what == "a" {
+                        let url = d.as_str()?
+                        p.url = ix.address(url)
+                        if p.url != url { p.original = move url }
+                    }
                     else if what == "e" { p.text = potion.tex.plain(d.as_str()?) }
                     else if what == "p" {
                         let id = d.as_str()?
@@ -691,12 +695,13 @@ priv fn Page.add(mut p: Page, like: potion.doc.Block, ps: [Piece]) {
     let b = like.clone()
     for x in ps {
         let link = p.link(x.url)
+        let original = p.link(x.original)
         let extra: u32 = 0
         // Two mentions side by side stay two, even of the same person.
         if x.extra != "" && !x.extra.starts_with("\x01") { p.links.push(x.extra.clone()); extra = p.links.len().to_u32() }
         else { extra = p.link(x.extra) }
         b.text.push(x.text)
-        potion.doc.push_span(mut b.spans, potion.doc.Span { len: x.text.len(), marks: x.marks, link, extra, solo: x.extra != "" && !x.extra.starts_with("\x01") })
+        potion.doc.push_span(mut b.spans, potion.doc.Span { len: x.text.len(), marks: x.marks, link, original, extra, solo: x.extra != "" && !x.extra.starts_with("\x01") })
     }
     p.blocks.push(move b)
 }
@@ -934,24 +939,23 @@ priv fn simple_order(format: str) -> (Vec<str>, bool) fails { std.json.Bad } {
 priv fn simple_table(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
     let none: Vec<str> = []
     let (order, headed) = (try simple_order(r.format)).ok() ?? (none, false)
-    let lines: Vec<Vec<str>> = []
-    let ids: Vec<str> = []
+    let t = potion.table.Table { title: "Table" }
     item.listed = order.clone()
+    for c in 0..order.len() {
+        t.columns.push(potion.table.Column { name: "Column ${c + 1}", kind: .Text, width: if c == 0 { 240 } else { 180 }, id: order[c].clone(), wire: "text" })
+    }
     for id in list_of(r.kids) {
         let .Some(i) = ix.blocks.lookup(id) else { continue }
         if ix.recs[i].dead { continue }
-        let cells: Vec<str> = []
-        for k in order { cells.push(words(ix, ix.recs[i].props, k).replace("\n", " ")) }
-        lines.push(move cells)
-        ids.push(id.clone())
+        let n = t.rows.len()
+        t.rows.push(potion.table.Row { cells: Vec.filled<str>(order.len(), ""), id: id.clone() })
+        for c in 0..order.len() { potion.props.put(mut t, n, c, parts_of(ix, ix.recs[i].props, order[c], "text")) }
     }
-    let t = potion.table.Table { title: "Table" }
-    if headed && !ids.is_empty() { item.head = ids[0].clone() }
-    for c in 0..order.len() {
-        let name = if headed && !lines.is_empty() { lines[0][c].clone() } else { "" }
-        t.columns.push(potion.table.Column { name: if name != "" { name } else { "Column ${c + 1}" }, kind: .Text, width: if c == 0 { 240 } else { 180 }, id: order[c].clone(), wire: "text" })
+    if headed && t.rows.try_remove(0) is .Some(row) {
+        item.head = row.id.clone()
+        t.headings = row.rich.clone()
+        for c in 0..order.len() { if row.cells[c] != "" { t.columns[c].name = row.cells[c].clone() } }
     }
-    for n in (if headed { 1u64 } else { 0u64 })..lines.len() { t.rows.push(potion.table.Row { cells: lines[n].clone(), id: ids[n].clone() }) }
     t.settle()
     t
 }

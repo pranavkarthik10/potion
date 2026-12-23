@@ -489,3 +489,18 @@ test "random edits of a plain table reach Notion exactly" {
         }
     }
 }
+
+test "an address doesn't make an unfamiliar block safe to copy or move" {
+    let w = World {}
+    let top = w.add("", "page", "[[\"Top\"]]")
+    let group = w.add(top, "toggle", "[[\"Group\"]]")
+    let id = w.add(group, "new_widget", "[]")
+    w.with(id, { mut c => let _ = c.props.put("source", "[[\"https://example.com/widget\"]]") })
+    let item = w.read()
+    let e = potion.doc.Editor.new(item.blocks.clone(), item.links.clone())
+    assert e.blocks[2].art is .Some(a) && a.url == "https://example.com/widget"
+    assert e.has_page(1, 3) && potion.push.stuck(item, item.blocks, 1, 3) != ""
+    let mk = potion.push.Maker {}
+    let p = potion.push.give(mut mk, item, "other", 1, 3, "", 9)
+    assert p.ops.is_empty() && p.item.blocks.len() == 3 && p.item.blocks[2].src == id
+}

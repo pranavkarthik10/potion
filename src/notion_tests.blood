@@ -90,3 +90,45 @@ test "Notion's own list of members is not a page" {
     l.push("{\"t\":\"b\",\"id\":\"me\",\"kind\":\"page\",\"up\":\"ppl\",\"within\":\"collection\",\"hide\":true,\"format\":\"{\\\"system_block_type\\\":\\\"person_profile_main\\\"}\"}\n")
     assert potion.notion.gather(l, potion.notion.Over {}, []).items.len() == 4
 }
+
+test "two links to the same page keep their own views and anchors until changed" {
+    let l: str = ""
+    let id = "11111111-2222-4333-8444-555555555555"
+    let bare = id.replace("-", "")
+    let a = "https://www.notion.so/Plan-$bare?v=week#block"
+    let b = "/$bare?v=month"
+    row(mut l, id, "page", "s", "space", "[\"line\"]", "{\"title\":[[\"Plan\"]]}")
+    row(mut l, "line", "text", id, "block", "", "{\"title\":[[\"Day\",[[\"a\",\"$a\"]]],[\"Next\",[[\"a\",\"$b\"]]]]}")
+    let h = potion.notion.gather(l, potion.notion.Over {}, [])
+    let e = potion.doc.Editor.new(h.items[0].blocks.clone(), h.items[0].links.clone())
+    assert e.link_at(potion.doc.Pos { b: 1, o: 0 }) == "potion:n$bare"
+    e.go(potion.doc.Pos { b: 1, o: 1 }, false)
+    e.insert("o")
+    let both = potion.push.segments(e.blocks[1], e.links)
+    assert both == "[[\"Doay\",[[\"a\",\"$a\"]]],[\"Next\",[[\"a\",\"$b\"]]]]"
+    e.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 1, o: 0 }, caret: potion.doc.Pos { b: 1, o: 4 } })
+    e.set_link("https://example.com")
+    let changed = potion.push.segments(e.blocks[1], e.links)
+    assert !changed.contains(a) && changed.contains("https://example.com") && changed.contains(b)
+}
+
+test "editing a simple table keeps its rich headers, mentions and line breaks" {
+    let l: str = ""
+    row(mut l, "aa", "page", "s", "space", "[\"tt\"]", "{\"title\":[[\"Trip\"]]}")
+    l.push("{\"t\":\"b\",\"id\":\"tt\",\"kind\":\"table\",\"up\":\"aa\",\"within\":\"block\",\"kids\":\"[\\\"t1\\\",\\\"t2\\\"]\",\"format\":\"{\\\"table_block_column_order\\\":[\\\"x\\\"],\\\"table_block_column_header\\\":true}\"}\n")
+    row(mut l, "t1", "table_row", "tt", "block", "", "{\"x\":[[\"Item\",[[\"b\"]]]]}")
+    row(mut l, "t2", "table_row", "tt", "block", "", "{\"x\":[[\"For\\n\",[[\"i\"]]],[\"‣\",[[\"u\",\"u1\"]]],[\" here\"]]}")
+    l.push("{\"t\":\"u\",\"id\":\"u1\",\"name\":\"Sam\"}\n")
+    let h = potion.notion.gather(l, potion.notion.Over {}, [])
+    let .Some(x) = h.items.find({ item => item.simple }) else { assert false; return }
+    let .Some(t) = x.table.clone() else { assert false; return }
+    let mk = potion.push.Maker {}
+    assert t.rows[0].cells[0] == "For @Sam here" && potion.push.table(mut mk, x, t, "me", 1).ops.is_empty()
+    t.columns[0].name = "Items"
+    t.rows[0].cells[0] = "To @Sam there"
+    let p = potion.push.table(mut mk, x, t, "me", 2)
+    assert p.ops.len() == 2 && p.ops[0].contains("[[\"Items\",[[\"b\"]]]]")
+    assert p.ops[1].contains("[[\"To\\n\",[[\"i\"]]],[\"‣\",[[\"u\",\"u1\"]]],[\" there\"]]")
+    let .Some(next) = p.item.table.clone() else { assert false; return }
+    assert potion.push.table(mut mk, p.item, next, "me", 3).ops.is_empty()
+}

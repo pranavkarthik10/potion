@@ -18,7 +18,7 @@ struct Near {
 }
 
 /// What a formula is worked out for, with the names it has given to things so far.
-struct Here { item: u64, row: u64, deep: u64 = 0, names: Vec<(str, V)> = [] }
+struct Here { item: u64, row: u64, deep: u64 = 0, left: u64 = 100_000, names: Vec<(str, V)> = [] }
 
 /// How far one computed column may lean on another.
 priv const DEEPEST: u64 = 12
@@ -110,6 +110,12 @@ priv fn order(a: V, b: V, items: [potion.notion.Item], near: Near) -> Ordering {
 // ---- what a row holds
 
 fn value(items: [potion.notion.Item], near: Near, h: Here, c: u64) -> V {
+    let here = h.clone()
+    read_cell(items, near, mut here, c)
+}
+
+/// Following another formula shares the work left, but none of the local names.
+priv fn read_cell(items: [potion.notion.Item], near: Near, mut h: Here, c: u64) -> V {
     let .Some(t) = items[h.item].table else { return .Nil }
     if c >= t.columns.len() || h.row >= t.rows.len() || h.deep > DEEPEST { return .Nil }
     let cell = t.rows[h.row].cells[c].clone()
@@ -123,8 +129,8 @@ fn value(items: [potion.notion.Item], near: Near, h: Here, c: u64) -> V {
         "formula" => {
             let .Some(code) = near.codes.get_view("${h.item} ${t.columns[c].id}") else { return .Nil }
             if !code.ok { return .Nil }
-            let inner = Here { item: h.item, row: h.row, deep: h.deep + 1 }
-            return run(items, near, mut inner, code, code.top)
+            h.deep += 1
+            return run(items, near, mut h, code, code.top)
         }
         "rollup" => return rolled(items, near, h, c)
         "person" | "relation" | "file" | "created_by" | "last_edited_by" => {
@@ -155,7 +161,8 @@ priv fn gathered(items: [potion.notion.Item], near: Near, h: Here, c: u64) -> (V
     let from: Option<(u64, u64)> = .None
     if near.dbs.lookup(t.columns[k].face.to) is .Some(i) { if items[i].table is .Some(o) { if o.columns.find_index({ x => x.id == what }) is .Some(j) { from = .Some((i, j)) } } }
     let out: Vec<V> = []
-    for v in listed(value(items, near, h, k)) {
+    // A broken rollup can name itself in place of a relation.
+    for v in listed(value(items, near, Here { item: h.item, row: h.row, deep: h.deep + 1 }, k)) {
         let .Page(id) = v else { continue }
         let .Some((i, r)) = near.rows.lookup(id) else { continue }
         let .Some(o) = items[i].table else { continue }
@@ -218,10 +225,15 @@ priv fn only(vs: [V]) -> Vec<V> {
 // ---- formulas
 
 fn run(items: [potion.notion.Item], near: Near, mut h: Here, code: potion.formula.Code, at: u64) -> V {
-    if h.deep > 60 { return .Nil }
+    // Nested maps can do a great deal of work without going very deep.
+    if h.deep > 60 || h.left == 0 { return .Nil }
+    h.left -= 1
     h.deep += 1
     let v = worked(items, near, mut h, code, at)
     h.deep -= 1
+    let size = match v { .List(xs) => xs.len(), .Str(s) => s.len() / 16, _ => 0u64 }
+    if size >= h.left { h.left = 0; return .Nil }
+    h.left -= size
     v
 }
 
@@ -254,7 +266,10 @@ priv fn worked(items: [potion.notion.Item], near: Near, mut h: Here, code: potio
             let c = t.columns.find_index({ x => x.id == n.text })
             if c is .None { c = t.columns.find_index({ x => x.name == n.text }) }
             let .Some(k) = c else { return .Nil }
-            return value(items, near, Here { item: place.0, row: place.1, deep: h.deep }, k)
+            let inner = Here { item: place.0, row: place.1, deep: h.deep, left: h.left }
+            let v = read_cell(items, near, mut inner, k)
+            h.left = inner.left
+            return v
         }
         "neg" => return some(match num(run(items, near, mut h, code, n.kids[0])) { .Some(x) => .Some(-x), .None => .None })
         "not" => return .Yes(!yes(run(items, near, mut h, code, n.kids[0])))
@@ -333,7 +348,7 @@ priv fn called(items: [potion.notion.Item], near: Near, mut h: Here, code: potio
         "map" | "filter" | "find" | "findIndex" | "some" | "every" | "sort" | "count" => if k > 1 {
             let xs = listed(run(items, near, mut h, code, n.kids[0]))
             let got: Vec<V> = []
-            for i in 0..xs.len() { got.push(each(items, near, mut h, code, n.kids[1], xs[i], i)) }
+            for i in 0..xs.len() { if h.left == 0 { return .Nil }; got.push(each(items, near, mut h, code, n.kids[1], xs[i], i)) }
             return match n.text {
                 "map" => .List(move got)
                 "filter" => { let out: Vec<V> = []; for i in 0..xs.len() { if yes(got[i]) { out.push(xs[i].clone()) } }; .List(move out) }
@@ -399,7 +414,14 @@ priv fn plain(name: str, vs: [V], items: [potion.notion.Item], near: Near) -> V 
             return .Str(move out)
         }
         "length" => return .Num(match a { .List(xs) => xs.len().to_f64(), _ => { let n: u64 = 0; for _ in text(a, items, near).chars() { n += 1 }; n.to_f64() } })
-        "repeat" => { let out: str = ""; let s = text(a, items, near); for _ in 0..whole(b, 0) { if out.len() > 20000 { break }; out.push(s) }; return .Str(move out) }
+        "repeat" => {
+            let s = text(a, items, near)
+            if s == "" { return .Str("") }
+            let out: str = ""
+            let count = std.num.min(whole(b, 0), 20000u64 / s.len() + 1)
+            for _ in 0..count { out.push(s) }
+            return .Str(move out)
+        }
         "padStart" | "padEnd" => {
             let s = text(a, items, near)
             let fill = text(arg(vs, 2), items, near)

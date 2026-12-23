@@ -111,7 +111,10 @@ pub fn segments(b: potion.doc.Block, links: [str]) -> str {
         if (s.marks & potion.doc.UNDERLINE) != 0 { marks.push("[\"_\"]") }
         if (s.marks & potion.doc.STRIKE) != 0 { marks.push("[\"s\"]") }
         if (s.marks & potion.doc.CODE) != 0 && !(stand != "" && sum) { marks.push("[\"c\"]") }
-        if s.link != 0 && !whole { marks.push("[\"a\",${q(address(links[s.link - 1]))}]") }
+        if s.link != 0 && !whole {
+            let url = if s.original != 0 { links[s.original - 1].clone() } else { address(links[s.link - 1]) }
+            marks.push("[\"a\",${q(url)}]")
+        }
         if raw != "" && (whole || stand == "") { marks.push(raw) }
         if whole { text = stand.clone() }
         // Neighbours that ended up alike are one run.
@@ -463,7 +466,7 @@ pub fn stuck(old: potion.notion.Item, blocks: [potion.doc.Block], a: u64, z: u64
     let top = blocks[a].indent
     for i in a..z {
         let b = blocks[i]
-        if b.strange() || b.kind is .Group | .Ref { return "Synced blocks and buttons can’t be moved to another page from here." }
+        if b.strange() || b.kind is .Group | .Ref { return "One of these blocks can’t be moved to another page from here." }
         if !(b.kind is .Page) || b.at != "" { continue }
         let wire = (old.nodes.lookup(b.src) ?? potion.notion.Node {}).wire
         if wire != "page" { return "Tables can’t be moved to another page from here." }
@@ -481,6 +484,7 @@ pub fn fetched(old: potion.notion.Item, blocks: [potion.doc.Block]) -> bool {
 /// Moves blocks `a..z` to the end of another page. Only pages keep who they are: everything else is
 /// made anew there and deleted here, as Notion ties a block to its page.
 pub fn give(mut mk: Maker, old: potion.notion.Item, to: str, a: u64, z: u64, who: str, now: i64) -> Push {
+    if stuck(old, old.blocks, a, z) != "" { return Push { item: old.clone() } }
     let sp = old.space.clone()
     let item = old.clone()
     let ops: Vec<str> = []
@@ -734,7 +738,7 @@ priv fn plain(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, n
         let names: Vec<str> = []
         for c in t.columns {
             let same = was.columns.any({ o => o.id == c.id && o.name == c.name })
-            if !same { names.push("${q(c.id)}:[[${q(c.name)}]]") }
+            if !same { names.push("${q(c.id)}:${potion.props.changed(mut t.headings, c.id, c.name)}") }
         }
         if !names.is_empty() { let all = list(names); ops.push(set_props(old.head, sp, "{${all[1..all.len() - 1]}}")) }
     }
@@ -749,7 +753,10 @@ priv fn plain(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, n
             let c = t.columns[k].clone()
             let had: str = ""
             if known is .Some(f) { if was.columns.find_index({ o => o.id == c.id }) is .Some(w) { had = was.rows[f].cells[w].clone() } }
-            if had != t.rows[r].cells[k] { props.push("${q(c.id)}:${potion.props.from_text("text", t.rows[r].cells[k])}") }
+            if had != t.rows[r].cells[k] {
+                let cell = t.rows[r].cells[k].clone()
+                props.push("${q(c.id)}:${potion.props.changed(mut t.rows[r].rich, c.id, cell)}")
+            }
         }
         let all = list(props)
         let body = "{${all[1..all.len() - 1]}}"

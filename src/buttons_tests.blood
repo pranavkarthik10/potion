@@ -40,7 +40,7 @@ test "a button shows its own name, and only the button answers to the pointer" {
 }
 
 test "blocks are inserted after the button, copied by Notion" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
         std.sys.Clock.Test.set_step(std.time.seconds(1))
         let s = world("/b2", potion.jobs.PG)
         let b = block_at(s, potion.jobs.B1)
@@ -123,7 +123,7 @@ test "what isn't fully understood refuses all of it" {
 }
 
 test "a button in a row edits that row, adds a page and opens it" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
         std.sys.Clock.Test.set_step(std.time.seconds(1))
         let s = world("/b5", potion.jobs.CC)
         let k = s.desk.t.columns.find_index({ c => c.id == "bt" }) ?? 99
@@ -162,5 +162,31 @@ test "a page a button adds starts from the template once Notion has it, though n
         for _ in 0..3 { for _ in 0..s.net.out.len() { potion.sync.heard(mut s, "save 200\n{}") }; tick(mut s) }
         potion.sync.heard(mut s, "around filled x2 500\n{}")
         assert s.around.shelf.fills.any({ f => f.kids.contains("x1") }) && !s.around.shelf.fills.any({ f => f.kids.contains("x2") })
+    }
+}
+
+test "each step sees the choices and checkboxes left by the last one" {
+    let a = edit("mu", "append", "[[\"[\\\"a\\\"]\"]]")
+    let c = edit("mu", "append", "[[\"[\\\"c\\\"]\"]]")
+    assert wrote(planned([a, c], "")) == "mu=[[\"a\"]];mu=[[\"a,c\"]];"
+    assert wrote(planned([edit("ok", "replace", "[[\"true\"]]"), edit("ok", "replace", "[[\"false\"]]")], "\"ok\":[[\"No\"]]")) == "ok=[[\"Yes\"]];ok=[[\"No\"]];"
+}
+
+test "Potion names the changes and the web address before anything runs" {
+    let k = potion.recipes.Known {}
+    let _ = k.recs.put(potion.jobs.ROW.clone(), potion.notion.record_in(potion.jobs.world(""), "block", potion.jobs.ROW))
+    let _ = k.recs.put(potion.jobs.CC.clone(), potion.notion.record_in(potion.jobs.world(""), "collection", potion.jobs.CC))
+    let open = ("open_page", "{\"target\":{\"type\":\"url\",\"url\":\"https://example.com/go\"}}", "")
+    let steps = [edit("nu", "replace", "[[\"42\"]]"), open]
+    let p = planned(steps, "")
+    let note = potion.recipes.summary(k, potion.recipes.Seat { page: potion.jobs.ROW }, p)
+    assert note.contains("Cost") && note.contains("One") && note.contains("https://example.com/go")
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = world("/cancel", potion.jobs.CC)
+        potion.buttons.press_cell(mut s, s.desk_note(), "bt", potion.jobs.ROW)
+        answer(mut s, "a3", potion.jobs.button("a3", "Read more", "", steps), potion.jobs.world(""))
+        tick(mut s)
+        assert s.around.rack.run is .None && s.net.out.is_empty() && s.notice == ""
     }
 }
