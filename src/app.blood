@@ -131,8 +131,8 @@ pub struct State {
     /// The body has the keyboard.
     pub typing: bool = false
     pub blink: bool = true
-    pub x: f32 = 0.0
-    pub y: f32 = 0.0
+    pub x: f32 = -1000.0
+    pub y: f32 = -1000.0
     pub cursor: ui.PointerCursor = .Default
 
     pub desk: potion.table.Desk = potion.table.Desk {}
@@ -1161,8 +1161,10 @@ pub fn State.on_tick(s: State, x: f32, y: f32) -> Option<u64> {
 pub fn State.inset(s: State, b: u64) -> Option<potion.shape.Inset> {
     if !(s.ed.blocks[b].kind is .Page) || s.ed.blocks[b].src == "" { return .None }
     let .Some(x) = s.lib.live.get_view(s.open) else { return .None }
-    let .Some(n) = x.nodes.get_view(s.ed.blocks[b].src) else { return .None }
-    if n.wire != "collection_view" && n.wire != "table" { return .None }
+    // One just put in is still among what Undo might bring back.
+    let src = s.ed.blocks[b].src
+    let wire = if x.nodes.get_view(src) is .Some(n) { n.wire.clone() } else if x.gone.get_view(src) is .Some(n) { n.wire.clone() } else { "" }
+    if wire != "collection_view" && wire != "table" { return .None }
     let .Some(d) = s.lib.live.get_view(s.ed.blocks[b].target) else { return .None }
     if d.dead { return .None }
     if s.ed.grids.get_view(s.ed.blocks[b].target) is .Some(t) { return .Some(potion.shape.Inset.new(t.rows.len(), d.simple, !d.simple || d.head != "")) }
@@ -1556,7 +1558,10 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }
         .Wake => {
+            let was = s.ed.edits
             s.hear_notion()
+            // A file that arrived changes its block.
+            if s.ed.edits != was { s.arrange() }
             s.dark = potion.mac.Mac.dark()
             s.hear_drops()
             loop {

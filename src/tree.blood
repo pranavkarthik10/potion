@@ -745,6 +745,7 @@ pub fn Editor.paste(mut e: Editor, move blocks: Vec<Block>, links: [str]) {
         b.indent += deep
         let blank = e.blocks[at].text.is_empty() && at > 0
         if first && !b.kind.is_atom() && !b.kind.is_hold() && (b.kind is .Body || !blank) {
+            if blank && b.tone != "" { e.blocks[at].tone = b.tone.clone() }
             e.blocks[at].absorb(b)
         } else if first && blank {
             e.blocks[at] = move b

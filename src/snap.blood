@@ -100,6 +100,19 @@ pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>
             s.slash = .Some(potion.app.Slash { from: potion.doc.Pos { b: s.ed.sel.caret.b, o: 0 }, found: potion.cmd.slashes() })
             s.arrange()
         }
+        "kinds" | "kinds2" | "emoji" | "sum-panel" | "grip" | "turn" => {
+            potion.sample.sign_in(mut s)
+            potion.sample.open(mut s, "Every kind", potion.sample.every())
+            s.ed.look.icon = "🧪"
+            s.arrange()
+            s.y = 300.0
+            s.x = 300.0
+            if scene == "kinds2" { s.scroll = 620.0; s.grip = .Some(18) }
+            if scene == "emoji" { s.ask(potion.cmd.ICON, 0, "") }
+            if scene == "sum-panel" { s.scroll = 500.0; s.ask(potion.cmd.MATH, 18, s.ed.blocks[18].target.clone()) }
+            if scene == "grip" { s.grip = .Some(5); s.drop = .Some(.Beside { near: 7, left: false, x: 600.0, y: 400.0, h: 40.0 }) }
+            if scene == "turn" { let b = s.ed.blocks.len() - 1; s.caret_to(potion.doc.Pos { b, o: 7 }, false); s.scroll = 1200.0; s.arrange(); s.ed.newline(); s.type_text("/"); s.update_slash(); s.arrange() }
+        }
         "blank" => s.make(false, mut c)
         _ => { s.show(first); s.typing = true }
     }

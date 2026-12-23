@@ -1,0 +1,393 @@
+/// Drives the block editor the way the window does, on a page in a made-up workspace.
+namespace potion.blocks_tests
+
+/// Runs the messages of a test. What it sends to Notion only ever goes in `s.net.out`.
+priv fn send(mut s: potion.app.State, move m: potion.app.Msg) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.app.on(mut s, move m, mut c)
+    s.signed_in = true
+}
+
+priv fn event(move kind: ui.InputKind, x: f32, y: f32, mods: ui.Mods) -> ui.InputEvent {
+    ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, 832.0, 668.0), mods, time_ns: 0 }
+}
+
+priv fn text(mut s: potion.app.State, t: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    for i in 0..t.len() { send(mut s, .Body { ev: event(.Text { text: t[i..i + 1].clone() }, 0.0, 0.0, ui.Mods {}) }) }
+}
+
+priv fn key(mut s: potion.app.State, k: ui.KeyIn, mods: ui.Mods) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    send(mut s, .Body { ev: event(.Key { key: k, repeat: false }, 0.0, 0.0, mods) })
+}
+
+priv fn go(mut s: potion.app.State, x: f32, y: f32) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { send(mut s, .Body { ev: event(.Move, x, y, ui.Mods {}) }) }
+priv fn down(mut s: potion.app.State, x: f32, y: f32) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { send(mut s, .Body { ev: event(.Down { button: .Left, clicks: 1 }, x, y, ui.Mods {}) }) }
+priv fn up(mut s: potion.app.State, x: f32, y: f32) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { send(mut s, .Body { ev: event(.Up { button: .Left }, x, y, ui.Mods {}) }) }
+
+/// The page as one line: each block's depth, kind and words.
+priv fn drawn(s: potion.app.State) -> str {
+    let out: str = ""
+    for i in 1..s.ed.blocks.len() {
+        let b = s.ed.blocks[i]
+        if i > 1 { out.push(", ") }
+        let kind = "${b.kind}"
+        let from = (try std.text.rfind(kind, ".")).ok()
+        out.push("${b.indent} ${if from is .Some(k) { kind[k + 1..].clone() } else { kind.clone() }}")
+        if b.text != "" { out.push(" ${b.text}") }
+    }
+    out
+}
+
+priv fn b(kind: potion.doc.Kind, indent: u64, words: str) -> potion.doc.Block { let x = potion.doc.Block.plain(kind, words); x.indent = indent; x }
+
+priv fn begin(blocks: [potion.doc.Block]) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.app.State {}
+    if (try potion.store.Library.open("/n")) is .Ok(l) { s.lib = l.clone() }
+    potion.sample.sign_in(mut s)
+    potion.sample.open(mut s, "Page", blocks)
+    s
+}
+
+/// All that is waiting to be sent, as one text.
+priv fn sent(s: potion.app.State) -> str { let out: str = ""; for t in s.net.out { for o in t.ops { out.push(o); out.push("\n") } }; out }
+
+test "making blocks with the slash menu" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([b(.Body, 0, "")])
+        s.caret_to(potion.doc.Pos { b: 1, o: 0 }, false)
+        text(mut s, "/toggle l")
+        key(mut s, .Enter, ui.Mods {})
+        text(mut s, "Fold")
+        key(mut s, .Enter, ui.Mods {})
+        text(mut s, "In")
+        assert drawn(s) == "0 Toggle Fold, 1 Body In"
+        key(mut s, .Enter, ui.Mods {})
+        key(mut s, .Enter, ui.Mods {})
+        text(mut s, "/callout")
+        key(mut s, .Enter, ui.Mods {})
+        text(mut s, "Note")
+        assert drawn(s) == "0 Toggle Fold, 1 Body In, 0 Box, 1 Body Note"
+        assert s.ed.blocks[3].icon != ""
+        key(mut s, .Enter, ui.Mods {})
+        key(mut s, .Enter, ui.Mods {})
+        text(mut s, "/red back")
+        key(mut s, .Enter, ui.Mods {})
+        assert s.ed.blocks[5].tone == "red_background"
+        text(mut s, "/2 col")
+        key(mut s, .Enter, ui.Mods {})
+        text(mut s, "L")
+        assert drawn(s) == "0 Toggle Fold, 1 Body In, 0 Box, 1 Body Note, 0 Columns, 1 Column, 2 Body L, 1 Column, 2 Body"
+        while s.ed.undo_once() {}
+        assert drawn(s) == "0 Body"
+        while s.ed.redo_once() {}
+        assert drawn(s).ends_with("2 Body L, 1 Column, 2 Body")
+        assert s.save() && sent(s).contains("\"column_list\"") && sent(s).contains("\"callout\"")
+    }
+}
+
+test "an equation is typed in a panel, and undone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([b(.Body, 0, "")])
+        s.caret_to(potion.doc.Pos { b: 1, o: 0 }, false)
+        text(mut s, "/equation")
+        key(mut s, .Enter, ui.Mods {})
+        assert s.picker is .Some(_)
+        text(mut s, "x^2")
+        key(mut s, .Enter, ui.Mods {})
+        assert s.picker is .None && s.ed.blocks[1].kind is .Math && s.ed.blocks[1].target == "x^2"
+        assert s.ed.undo_once() && s.ed.blocks[1].target == ""
+        assert s.ed.redo_once()
+        text(mut s, "so /inline eq")
+        key(mut s, .Enter, ui.Mods {})
+        text(mut s, "y")
+        key(mut s, .Enter, ui.Mods {})
+        assert s.save() && sent(s).contains("⁍")
+    }
+}
+
+test "mentions of a day, a person and a page" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([b(.Body, 0, "")])
+        s.caret_to(potion.doc.Pos { b: 1, o: 0 }, false)
+        text(mut s, "See @tomorrow")
+        key(mut s, .Enter, ui.Mods {})
+        text(mut s, " @rob")
+        assert s.slash is .Some(m) && m.found.len() == 1
+        key(mut s, .Enter, ui.Mods {})
+        assert s.ed.blocks[1].text.ends_with("@Robin Sample")
+        assert s.save()
+        let out = sent(s)
+        assert out.contains("\"start_date\"") && out.contains("[\"u\",\"33333333")
+        let first = s.open.clone()
+        potion.sample.open(mut s, "Other", [b(.Body, 0, "")])
+        s.caret_to(potion.doc.Pos { b: 1, o: 0 }, false)
+        text(mut s, "[[pag")
+        assert s.slash is .Some(p) && p.found.len() == 1
+        key(mut s, .Enter, ui.Mods {})
+        assert s.ed.links.any({ l => l == "${potion.md.PAGE_LINK}$first" })
+        assert s.ed.blocks[1].text == "📄\u{a0}Page"
+    }
+}
+
+test "a pasted address links words, or becomes what is chosen" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([b(.Body, 0, "Read this")])
+        s.ed.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 1, o: 5 }, caret: potion.doc.Pos { b: 1, o: 9 } })
+        s.paste_text("https://example.com/a")
+        assert s.ed.blocks[1].text == "Read this" && s.ed.link_at(potion.doc.Pos { b: 1, o: 6 }) == "https://example.com/a"
+        let end = s.ed.end()
+        s.caret_to(end, false)
+        key(mut s, .Enter, ui.Mods {})
+        s.paste_text("https://example.com/b")
+        assert s.slash is .Some(_)
+        key(mut s, .Down, ui.Mods {})
+        key(mut s, .Enter, ui.Mods {})
+        assert s.ed.blocks[2].art is .Some(a) && a.kind == "bookmark" && a.url == "https://example.com/b"
+        assert s.net.marks.len() == 1 && sent(s).contains("\"bookmark\"")
+        assert s.ed.undo_once() && s.ed.undo_once()
+        assert s.ed.blocks[2].text == "https://example.com/b"
+    }
+}
+
+test "copied blocks keep what the clipboard can't" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let red = b(.Body, 0, "Red")
+        red.tone = "red"
+        let s = begin([red, b(.Toggle, 0, "Fold"), b(.Body, 1, "In"), b(.Body, 0, "")])
+        s.ed.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 1, o: 0 }, caret: potion.doc.Pos { b: 3, o: 2 } })
+        s.copy_text(false)
+        s.caret_to(potion.doc.Pos { b: 4, o: 0 }, false)
+        let md = potion.md.write(s.ed.blocks[1..4], s.ed.links, .Clip)
+        s.paste_text(md)
+        assert drawn(s) == "0 Body Red, 0 Toggle Fold, 1 Body In, 0 Body Red, 0 Toggle Fold, 1 Body In"
+        assert s.ed.blocks[4].tone == "red" && s.ed.blocks[5].src == ""
+    }
+}
+
+test "the handle adds, moves and puts beside" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([b(.Body, 0, "One"), b(.Body, 0, "Two"), b(.Body, 0, "Three")])
+        let (cx, w) = s.column()
+        let mid = s.top_of(1) + 14.0
+        go(mut s, cx + 40.0, mid)
+        assert s.grip == .Some(1)
+        let (gx, gy) = s.grip_at(1)
+        // On the way to it, it stays.
+        go(mut s, gx + 30.0, gy + 10.0)
+        assert s.grip == .Some(1)
+        down(mut s, gx + 30.0, gy + 10.0)
+        go(mut s, gx + 32.0, s.top_of(3) + 28.0)
+        assert s.drop is .Some(.Line { to: 4, deep: 0, .. })
+        up(mut s, gx + 32.0, s.top_of(3) + 28.0)
+        assert drawn(s) == "0 Body Two, 0 Body Three, 0 Body One"
+        // To the right of another block.
+        go(mut s, cx + 40.0, s.top_of(3) + 14.0)
+        let (hx, hy) = s.grip_at(3)
+        go(mut s, hx + 30.0, hy + 8.0)
+        down(mut s, hx + 30.0, hy + 8.0)
+        go(mut s, cx + w - 10.0, s.top_of(1) + 14.0)
+        assert s.drop is .Some(.Beside { near: 1, left: false, .. })
+        up(mut s, cx + w - 10.0, s.top_of(1) + 14.0)
+        assert drawn(s) == "0 Columns, 1 Column, 2 Body Two, 1 Column, 2 Body One, 0 Body Three"
+        assert s.save() && sent(s).contains("\"column_list\"")
+        assert s.ed.undo_once() && s.ed.undo_once() && drawn(s) == "0 Body One, 0 Body Two, 0 Body Three"
+        // The plus.
+        s.arrange()
+        go(mut s, cx + 40.0, s.top_of(1) + 14.0)
+        let (px, py) = s.grip_at(1)
+        go(mut s, px + 10.0, py + 10.0)
+        down(mut s, px + 10.0, py + 10.0)
+        assert s.slash is .Some(_) && drawn(s) == "0 Body One, 0 Body /, 0 Body Two, 0 Body Three"
+    }
+}
+
+test "a drag that goes nowhere changes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin(potion.sample.every())
+        let was = drawn(s)
+        let (cx, _w) = s.column()
+        for i in 1..s.ed.blocks.len() {
+            if s.lay.blocks[i].hidden { continue }
+            s.scroll = std.num.max(s.lay.tops[i] - 200.0, 0.0)
+            s.arrange()
+            go(mut s, cx + s.lay.slots[i].left + 20.0, s.top_of(i) + 12.0)
+            let .Some(g) = s.grip else { assert false; continue }
+            let (x, y) = s.grip_at(g)
+            go(mut s, x + 34.0, y + 12.0)
+            down(mut s, x + 34.0, y + 12.0)
+            go(mut s, x + 44.0, y + 12.0)
+            up(mut s, x + 44.0, y + 12.0)
+            assert drawn(s) == was
+        }
+        s.dirty = true
+        assert s.save() && sent(s) == ""
+    }
+}
+
+test "every block's menu, and one step back from each" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let n = potion.sample.every().len() + 1
+        let s = begin(potion.sample.every())
+        let was = drawn(s)
+        let ids: Vec<i32> = [potion.cmd.DELETE_BLOCK, potion.cmd.DUPLICATE, potion.cmd.UP, potion.cmd.DOWN, potion.cmd.INK + 3, potion.cmd.BACK_INK + 4]
+        for k in 0..15i32 { ids.push(potion.cmd.TURN + k) }
+        for i in 1..n {
+            for id in ids {
+                let (a, z) = s.reach(i)
+                let edits = s.ed.edits
+                let c = ui.Cmds.new<potion.app.Msg>()
+                s.do_blocks(id, i, a, z, mut c)
+                s.settle()
+                // Whatever it made can be sent, and laid out.
+                if i % 5 == 0 { s.dirty = true; assert s.save() }
+                if s.ed.edits != edits { let _ = s.ed.undo_once() }
+                let wrong = if drawn(s) == was { "" } else { "$i $id: ${drawn(s)}" }
+                assert wrong == ""
+                s.arrange()
+            }
+        }
+    }
+}
+
+test "columns are resized by the space between them" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([potion.doc.Block { kind: .Columns }, potion.doc.Block { kind: .Column, indent: 1 }, b(.Body, 2, "L"), potion.doc.Block { kind: .Column, indent: 1 }, b(.Body, 2, "R")])
+        let (cx, _w) = s.column()
+        let x = cx + s.lay.slots[4].left - potion.shape.GAP / 2.0
+        let y = s.top_of(1) + 10.0
+        go(mut s, x, y)
+        assert s.cursor is .ResizeEW
+        down(mut s, x, y)
+        go(mut s, x + 60.0, y)
+        go(mut s, x + 100.0, y)
+        up(mut s, x + 100.0, y)
+        assert s.ed.blocks[2].share > 0.6 && s.ed.blocks[4].share < 0.4
+        assert s.save() && sent(s).contains("column_ratio")
+        assert s.ed.undo_once() && s.ed.blocks[2].share == 0.0
+    }
+}
+
+test "a plain table is made, typed in, grown and undone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([b(.Body, 0, "")])
+        s.caret_to(potion.doc.Pos { b: 1, o: 0 }, false)
+        text(mut s, "/table")
+        key(mut s, .Enter, ui.Mods {})
+        assert s.ed.blocks[1].kind is .Page && s.inset(1) is .Some(n) && n.shown == 3
+        text(mut s, "a")
+        key(mut s, .Tab, ui.Mods {})
+        text(mut s, "b")
+        key(mut s, .Enter, ui.Mods {})
+        text(mut s, "c")
+        key(mut s, .Tab, ui.Mods {})
+        key(mut s, .Tab, ui.Mods {})
+        // Past the last cell there is a new row.
+        key(mut s, .Tab, ui.Mods {})
+        text(mut s, "d")
+        key(mut s, .Escape, ui.Mods {})
+        let id = s.ed.blocks[1].target.clone()
+        let .Some(t) = s.grid_of(id) else { assert false; return }
+        assert t.rows.len() == 4 && t.rows[0].cells == ["a", "b"] && t.rows[1].cells[0] == "" && t.rows[1].cells[1] == "c" && t.rows[3].cells[0] == "d"
+        assert s.save() && sent(s).contains("\"table_row\"") && sent(s).contains("[[\"d\"]]")
+        s.change_grid(potion.cmd.COL_GONE, 1, 0, 0)
+        assert s.grid_of(id) is .Some(u) && u.columns.len() == 1 && u.rows[0].cells == ["b"]
+        assert s.save()
+        assert s.ed.undo_once() && s.grid_of(id) is .Some(v) && v.columns.len() == 2 && v.rows[0].cells == ["a", "b"]
+        s.dirty = true
+        assert s.save()
+        assert s.lib.live.get_view(id) is .Some(x) && x.table is .Some(w) && w.rows[0].cells == ["a", "b"]
+    }
+}
+
+test "the page's icon, cover and font" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([b(.Body, 0, "Words")])
+        send(mut s, .Cmd { id: potion.cmd.ICON })
+        text(mut s, "rocket")
+        key(mut s, .Enter, ui.Mods {})
+        assert s.ed.look.icon == "🚀" && s.look() is .Some(k) && k.icon == "🚀"
+        send(mut s, .Cmd { id: potion.cmd.COVER })
+        send(mut s, .Cmd { id: potion.cmd.FONT_SERIF })
+        send(mut s, .Cmd { id: potion.cmd.SMALL })
+        send(mut s, .Cmd { id: potion.cmd.WIDE })
+        assert s.save()
+        let out = sent(s)
+        assert out.contains("\"page_icon\":\"🚀\"") && out.contains("\"page_cover\":\"/images/") && out.contains("\"page_font\":\"serif\"") && out.contains("\"page_small_text\":true") && out.contains("\"page_full_width\":true")
+        for _ in 0..5u64 { assert s.ed.undo_once() }
+        assert s.ed.look.icon == "" && s.ed.look.cover == "" && s.ed.look.font == ""
+        s.net.out = []
+        s.dirty = true
+        assert s.save() && sent(s).contains("\"page_icon\":null")
+    }
+}
+
+test "blocks go to another page, and Undo fetches them back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([b(.Body, 0, "There")])
+        let there = s.open.clone()
+        let raw = s.ed.blocks[0].src.clone()
+        potion.sample.open(mut s, "Here", [b(.Toggle, 0, "Goes"), b(.Body, 1, "with it"), b(.Body, 0, "Stays")])
+        s.move_to(1, 3, there)
+        assert drawn(s) == "0 Body Stays"
+        let out = sent(s)
+        assert out.contains("\"parent_id\":\"$raw\"") && !out.contains("\"alive\":false")
+        s.settle()
+        assert s.save() && !sent(s).contains("\"alive\":false")
+        assert s.ed.undo_once() && drawn(s) == "0 Toggle Goes, 1 Body with it, 0 Body Stays"
+        s.net.out = []
+        s.settle()
+        assert s.save()
+        // Out of the page it went to, and into this one.
+        assert sent(s).contains("\"id\":\"$raw\"") && sent(s).contains("\"removeChild\"") && !sent(s).contains("\"alive\":false")
+    }
+}
+
+test "a picture goes in, is sized, captioned and filled in when it has been sent" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([b(.Body, 0, "Above"), b(.Body, 0, "Below")])
+        s.hear_drop("drop ${s.side_w() + 200.0} ${s.top_h() + s.top_of(2) + 2.0}\n400 200 5000\timage/png\tcat.png\t/tmp/cat.png")
+        assert drawn(s) == "0 Body Above, 0 Media, 0 Body Below"
+        assert s.net.files.len() == 1 && s.net.files[0].block == s.ed.blocks[2].src
+        assert s.previews.lookup(s.ed.blocks[2].src) == .Some("file:/tmp/cat.png")
+        s.net.files[0].url = "attachment:x:cat.png"
+        s.net.out = []
+        potion.sync.heard(mut s, "put ${s.net.files[0].n} 200\n")
+        s.settle()
+        assert s.save() && sent(s).contains("attachment:x:cat.png") && sent(s).contains("display_source")
+        s.arrange()
+        let r = s.picture_at(2)
+        assert r.w == 400.0 && r.h == 200.0
+        go(mut s, r.x + r.w - 5.0, r.y + 100.0)
+        assert s.drag is .None
+        down(mut s, r.x + r.w - 5.0, r.y + 100.0)
+        go(mut s, r.x + r.w - 55.0, r.y + 100.0)
+        assert s.ed.blocks[2].art is .Some(q) && q.w == 300.0
+        up(mut s, r.x + r.w - 55.0, r.y + 100.0)
+        assert s.picture_at(2).w == 300.0
+        let c = ui.Cmds.new<potion.app.Msg>()
+        s.do_blocks(potion.cmd.CAPTION, 2, 2, 3, mut c)
+        text(mut s, "A cat")
+        key(mut s, .Enter, ui.Mods {})
+        assert s.ed.blocks[2].art is .Some(a) && a.note == "A cat"
+        // Undo goes back past all of it, but never to a picture that was not sent.
+        assert s.ed.undo_once() && s.ed.undo_once()
+        assert s.ed.blocks[2].art is .Some(z) && z.url == "attachment:x:cat.png" && z.w == 400.0
+        assert s.ed.undo_once() && drawn(s) == "0 Body Above, 0 Body Below"
+    }
+}
+
+test "what Notion finds out about a bookmark doesn't end undo" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([b(.Body, 0, "")])
+        s.caret_to(potion.doc.Pos { b: 1, o: 0 }, false)
+        s.put_art("bookmark", "https://example.com")
+        let edits = s.ed.edits
+        let told = s.ed.blocks.clone()
+        told[1].art = .Some(potion.doc.Art { kind: "bookmark", url: "https://example.com", name: "Example", about: "Of itself" })
+        assert s.ed.take_arts(told, s.ed.links, s.ed.look)
+        assert s.ed.edits == edits && s.ed.blocks[1].art is .Some(a) && a.name == "Example"
+        told[2].text = "changed"
+        assert !s.ed.take_arts(told, s.ed.links, s.ed.look)
+        assert s.ed.undo_once() && drawn(s) == "0 Body"
+    }
+}
