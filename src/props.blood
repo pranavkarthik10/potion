@@ -198,7 +198,7 @@ pub fn value(c: potion.table.Column, row: potion.table.Row, k: u64) -> str {
     if had.text == cell { return whole(had.parts) }
     if cell == "" { return from_text(w, "") }
     match w {
-        "title" | "text" => mended(had.parts, cell)
+        "title" | "text" => whole(mended(had.parts, cell))
         "date" => {
             // The time zone and reminder stay when only the day is changed.
             let m = Moment.of(cell)
@@ -226,55 +226,139 @@ priv fn marks_of(json: str) -> str fails { std.json.Bad } {
 }
 
 /// Whether a part stands for something, like a mention, rather than being the words it shows.
-priv fn stands(p: potion.table.Part) -> bool { p.json.starts_with("[\"‣\"") || p.json.starts_with("[\"⁍\"") }
-
-/// Styled text after its words were changed: what is the same at either end keeps its styles and mentions.
-priv fn mended(ps: [potion.table.Part], cell: str) -> str {
-    let old: str = ""
-    for p in ps { old.push(p.shown) }
-    let flat = old.replace("\n", " ")
-    let lo: u64 = 0
-    while lo < flat.len() && lo < cell.len() && flat.byte(lo) == cell.byte(lo) { lo += 1 }
-    let tail: u64 = 0
-    while tail < flat.len() - lo && tail < cell.len() - lo && flat.byte(flat.len() - 1 - tail) == cell.byte(cell.len() - 1 - tail) { tail += 1 }
-    // Whole characters only.
-    while lo > 0 && lo < cell.len() && (cell.byte(lo) & 0xc0) == 0x80 { lo -= 1 }
-    while tail > 0 && (cell.byte(cell.len() - tail) & 0xc0) == 0x80 { tail -= 1 }
-    let hi = flat.len() - tail
-    // A mention changed in part is gone as a whole, and its words are what was typed.
-    let at: u64 = 0
-    for p in ps {
-        let end = at + p.shown.len()
-        if stands(p) && at < hi && end > lo && end > at { hi = std.num.max(hi, end); lo = std.num.min(lo, at) }
-        if stands(p) && at < lo && end > lo { lo = at }
-        if stands(p) && at < hi && end > hi { hi = end }
-        at = end
-    }
-    let new: view str = cell[lo..cell.len() - (flat.len() - hi)]
-    let out: Vec<str> = []
-    let done = new == ""
-    at = 0
-    for p in ps {
-        let end = at + p.shown.len()
-        let a = if lo > at { std.num.min(lo, end) - at } else { 0u64 }
-        let z = if hi < end { std.num.max(hi, at) - at } else { p.shown.len() }
-        if stands(p) { if end <= lo || at >= hi { if at >= hi && !done { out.push("[${q(new)}]"); done = true }; out.push(p.json.clone()) }; at = end; continue }
-        let before: view str = p.shown[0..a]
-        let after: view str = p.shown[z..]
-        if !done && end >= lo && (end > lo || a > 0 || hi > lo) {
-            // New words take the style of the run they are typed in.
-            if at >= lo && z == 0 { out.push(reworded(p.json, "$new${p.shown}")) } else { out.push(reworded(p.json, "$before$new$after")) }
-            done = true
-            at = end
-            continue
+priv fn stands(p: potion.table.Part) -> bool {
+    let bits = potion.tree.parse(p.json).items()
+    if bits.is_empty() { return false }
+    if bits[0].text() == "‣" || bits[0].text() == "⁍" { return true }
+    if bits.len() > 1 {
+        for mark in bits[1].items() {
+            let pair = mark.items()
+            if !pair.is_empty() && ["p", "u", "d", "e", "lm", "plc"].any({ x => x == pair[0].text() }) { return true }
         }
-        if a == p.shown.len() || z == 0 { if p.shown != "" { out.push(p.json.clone()) } }
-        else if a > 0 || z < p.shown.len() { out.push(reworded(p.json, "$before$after")) }
-        at = end
     }
-    if !done { out.push("[${q(new)}]") }
-    let all: str = "["
-    for i in 0..out.len() { if i > 0 { all.push(",") }; all.push(out[i]) }
-    all.push("]")
-    all
+    false
+}
+
+/// A character, or a whole mention, date or equation. A line break shows as a space in the field.
+struct Letter { part: u64, text: str, shown: str, atom: bool }
+
+/// Where each letter survived, in bytes of the new cell.
+priv fn kept(xs: [Letter], cell: str) -> Vec<Option<u64>> {
+    let out = Vec.filled<Option<u64>>(xs.len(), .None)
+    let i: u64 = 0
+    let at: u64 = 0
+    while i < xs.len() && cell[at..].starts_with(xs[i].shown) {
+        out[i] = .Some(at)
+        at += xs[i].shown.len()
+        i += 1
+    }
+    let end = xs.len()
+    let to = cell.len()
+    while end > i && cell[at..to].ends_with(xs[end - 1].shown) {
+        end -= 1
+        to -= xs[end].shown.len()
+        out[end] = .Some(to)
+    }
+    if i == end || at == to { return out }
+    // For long replacements look for stretches of the same run instead of comparing every pair.
+    if (end - i) * (to - at) > 1_500_000 {
+        while i < end {
+            let start = i
+            let word: str = ""
+            while i < end && i < start + 32 && xs[i].part == xs[start].part {
+                if i > start && (xs[i].text == "\n" || xs[start].text == "\n") { break }
+                word.push(xs[i].shown)
+                i += 1
+            }
+            let .Ok(k) = try cell[at..to].find(word) else { continue }
+            at += k
+            for x in start..i { out[x] = .Some(at); at += xs[x].shown.len() }
+        }
+        return out
+    }
+    // The most text we can keep from each pair of places. An atom must match all at once.
+    let w = to - at + 1
+    let best = Vec.filled<u64>((end - i + 1) * w, 0)
+    let x = end
+    while x > i {
+        x -= 1
+        let j = to
+        while j > at {
+            j -= 1
+            let n = (x - i) * w + j - at
+            best[n] = std.num.max(best[n + 1], best[n + w])
+            if cell.is_char_boundary(j) && cell[j..to].starts_with(xs[x].shown) {
+                let len = xs[x].shown.len()
+                best[n] = std.num.max(best[n], len + best[n + w + len])
+            }
+        }
+    }
+    let j = at
+    while x < end && j < to {
+        let n = (x - i) * w + j - at
+        let len = xs[x].shown.len()
+        if cell.is_char_boundary(j) && cell[j..to].starts_with(xs[x].shown) && best[n] == len + best[n + w + len] {
+            out[x] = .Some(j)
+            j += len
+            x += 1
+        } else if best[n + w] >= best[n + 1] { x += 1 } else { j += 1 }
+    }
+    out
+}
+
+priv fn add_run(mut runs: Vec<(u64, str)>, part: u64, text: str) {
+    let n = runs.len()
+    if n > 0 && runs[n - 1].0 == part { runs[n - 1].1.push(text) }
+    else { runs.push((part, text.clone())) }
+}
+
+/// New words take the style of the run they replace, never the identity of a mention.
+priv fn mended(ps: [potion.table.Part], cell: str) -> Vec<potion.table.Part> {
+    let xs: Vec<Letter> = []
+    for k in 0..ps.len() {
+        let s: view str = ps[k].shown
+        let atom = stands(ps[k])
+        let i: u64 = 0
+        while i < s.len() {
+            let to = if atom { s.len() } else { s.next_grapheme(i) }
+            xs.push(Letter { part: k, text: s[i..to].clone(), shown: s[i..to].clone().replace("\n", " "), atom })
+            i = to
+        }
+    }
+    let where = kept(xs, cell)
+    let runs: Vec<(u64, str)> = []
+    let at: u64 = 0
+    let from: u64 = 0
+    for i in 0..=xs.len() {
+        let .Some(j) = if i == xs.len() { Option<u64>.Some(cell.len()) } else { where[i] } else { continue }
+        if at < j {
+            let part = if from < i && !xs[from].atom { xs[from].part }
+                else if from > 0 && !xs[from - 1].atom { xs[from - 1].part }
+                else if i < xs.len() && !xs[i].atom { xs[i].part }
+                else { ps.len() }
+            add_run(mut runs, part, cell[at..j].clone())
+        }
+        if i == xs.len() { break }
+        add_run(mut runs, xs[i].part, xs[i].text)
+        at = j + xs[i].shown.len()
+        from = i + 1
+    }
+    let out: Vec<potion.table.Part> = []
+    for (k, text) in runs {
+        if k < ps.len() && text == ps[k].shown { out.push(ps[k].clone()); continue }
+        let json = if k == ps.len() { "[${q(text)}]" } else { reworded(ps[k].json, text) }
+        out.push(potion.table.Part { shown: text.clone(), json: move json })
+    }
+    out
+}
+
+/// Keep the runs just written, so later typing can't bring back a mention someone removed.
+pub fn changed(mut rich: Vec<potion.table.Rich>, col: str, cell: str) -> str {
+    let .Some(i) = rich.find_index({ k => k.col == col }) else { return from_text("text", cell) }
+    if rich[i].text == cell { return whole(rich[i].parts) }
+    let ps = mended(rich[i].parts, cell)
+    let raw = if cell == "" { "null" } else { whole(ps) }
+    if plain("text", cell, raw) || cell == "" { let _ = rich.try_remove(i) }
+    else { rich[i].text = cell.clone(); rich[i].parts = move ps }
+    raw
 }

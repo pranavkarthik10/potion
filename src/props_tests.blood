@@ -71,3 +71,22 @@ test "dates read as their column says" {
     assert potion.props.date_text("2026-12-22T09:30/2026-12-22T10:00", "MMM d", "", NOW) == "Dec 22 9:30 AM → 10:00 AM"
     assert potion.props.date_text("2026-12-22T09:30", "MMM d", " ", NOW) == "Dec 22"
 }
+
+test "separate edits keep the mentions, dates, equations and styles between them" {
+    let who = part("@Sam", "[\"‣\",[[\"u\",\"u1\"]]]")
+    let when = part("Dec 22", "[\"‣\",[[\"d\",{\"type\":\"date\",\"start_date\":\"2026-12-22\"}]]]")
+    let sum = part("x²", "[\"⁍\",[[\"e\",\"x^2\"]]]")
+    let ps = [part("A", "[\"A\"]"), who.clone(), part(" is\nhere ", "[\" is\\nhere \",[[\"i\"]]]"), when.clone(), sum.clone(), part("B", "[\"B\"]")]
+    assert after("text", ps, "X@Sam is here Dec 22x²Y") == "[[\"X\"],${who.json},[\" is\\nhere \",[[\"i\"]]],${when.json},${sum.json},[\"Y\"]]"
+    assert after("title", [who.clone(), when.clone(), sum.clone()], "!@SamDec 22x²?") == "[[\"!\"],${who.json},${when.json},${sum.json},[\"?\"]]"
+    assert after("text", [who.clone()], "@Sal") == "[[\"@Sal\"]]"
+}
+
+test "a long edit on both sides of a line break and a mention keeps both" {
+    let line: str = ""
+    for _ in 0..700 { line.push("a") }
+    let who = part("@Sam", "[ \"‣\", [[\"u\",\"u1\"]]]")
+    let ps = [part("A$line\n$line", "[\"A$line\\n$line\"]"), who.clone(), part("B", "[\"B\"]")]
+    let got = after("text", ps, "X$line $line@SamY")
+    assert got == "[[\"X$line\\n$line\"],${who.json},[\"Y\"]]"
+}

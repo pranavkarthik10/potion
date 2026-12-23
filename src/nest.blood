@@ -734,7 +734,7 @@ pub fn Editor.paste(mut e: Editor, move blocks: Vec<Block>, links: [str]) {
     e.erase_selection()
     let base = e.links.len().to_u32()
     for l in links { e.links.push(l.clone()) }
-    for b in mut blocks { for s in mut b.spans { if s.link > 0 { s.link += base }; if s.extra > 0 { s.extra += base } } }
+    for b in mut blocks { for s in mut b.spans { if s.link > 0 { s.link += base }; if s.original > 0 { s.original += base }; if s.extra > 0 { s.extra += base } } }
     let p = e.sel.caret
     let n = e.blocks[p.b].text.len()
     if e.blocks[p.b].kind.is_atom() { e.open_below(p.b); p = e.sel.caret; n = 0 }

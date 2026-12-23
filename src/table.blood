@@ -115,6 +115,8 @@ pub struct Table {
     pub title: str = ""
     pub columns: Vec<Column> = []
     pub rows: Vec<Row> = []
+    /// The first row of a plain table, when its cells name the columns.
+    pub headings: Vec<Rich> = []
     pub look: Look = .Grid
     pub views: Vec<potion.views.View> = []
     /// Properties this app doesn't show, by id.

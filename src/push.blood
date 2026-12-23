@@ -111,7 +111,10 @@ pub fn segments(b: potion.doc.Block, links: [str]) -> str {
         if (s.marks & potion.doc.UNDERLINE) != 0 { marks.push("[\"_\"]") }
         if (s.marks & potion.doc.STRIKE) != 0 { marks.push("[\"s\"]") }
         if (s.marks & potion.doc.CODE) != 0 && !(stand != "" && sum) { marks.push("[\"c\"]") }
-        if s.link != 0 && !whole { marks.push("[\"a\",${q(address(links[s.link - 1]))}]") }
+        if s.link != 0 && !whole {
+            let url = if s.original != 0 { links[s.original - 1].clone() } else { address(links[s.link - 1]) }
+            marks.push("[\"a\",${q(url)}]")
+        }
         if raw != "" && (whole || stand == "") { marks.push(raw) }
         if whole { text = stand.clone() }
         // Neighbours that ended up alike are one run.
@@ -733,7 +736,7 @@ priv fn plain(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, n
         let names: Vec<str> = []
         for c in t.columns {
             let same = was.columns.any({ o => o.id == c.id && o.name == c.name })
-            if !same { names.push("${q(c.id)}:[[${q(c.name)}]]") }
+            if !same { names.push("${q(c.id)}:${potion.props.changed(mut t.headings, c.id, c.name)}") }
         }
         if !names.is_empty() { let all = list(names); ops.push(set_props(old.head, sp, "{${all[1..all.len() - 1]}}")) }
     }
@@ -748,7 +751,10 @@ priv fn plain(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, n
             let c = t.columns[k].clone()
             let had: str = ""
             if known is .Some(f) { if was.columns.find_index({ o => o.id == c.id }) is .Some(w) { had = was.rows[f].cells[w].clone() } }
-            if had != t.rows[r].cells[k] { props.push("${q(c.id)}:${potion.props.from_text("text", t.rows[r].cells[k])}") }
+            if had != t.rows[r].cells[k] {
+                let cell = t.rows[r].cells[k].clone()
+                props.push("${q(c.id)}:${potion.props.changed(mut t.rows[r].rich, c.id, cell)}")
+            }
         }
         let all = list(props)
         let body = "{${all[1..all.len() - 1]}}"
