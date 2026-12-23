@@ -210,6 +210,7 @@ pub layer Agrees: potion.mac.Mac {
     fn look(_how: i32) {}
     fn keys(_menus: str) {}
     fn listen(_on: bool) {}
+    fn capture(_what: str, _text: str) -> i32 { 0 }
     fn zone() -> str { "UTC" }
     fn pic_next() -> Option<potion.mac.Pic> { .None }
     fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }

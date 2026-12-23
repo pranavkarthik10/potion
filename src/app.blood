@@ -1773,6 +1773,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
                 if s.open == "" { s.show_first() }
                 if s.open != "" { s.focus_body(mut c) }
             }
+            potion.capture.begin(mut s)
         }
         .Size { info } => {
             let back = info.focused && !s.focused
@@ -1842,6 +1843,9 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             }
         }
         .Quit => {
+            // Something sent from the quick capture panel a moment ago may still be on its way here.
+            potion.capture.last_words(mut s)
+            s.hear_notion()
             s.leave()
             potion.strip.leaving(mut s)
             s.around.tabs_due = true

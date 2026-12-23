@@ -34,6 +34,7 @@ pub struct Around {
     /// The settings panel, what was chosen in it, and who is in the workspace.
     pub prefs: Option<potion.settings.Panel> = .None
     pub kept: potion.settings.Kept = potion.settings.Kept {}
+    pub grab: potion.capture.Capture = potion.capture.Capture {}
     pub folk: potion.people.Folk = potion.people.Folk {}
     pub lately: potion.bin.Lately = potion.bin.Lately {}
     pub page: potion.page.Pages = potion.page.Pages {}
@@ -144,6 +145,7 @@ priv fn choose(mut s: potion.app.State, i: u64, tab: bool, mut c: ui.Cmds<potion
     if i >= p.hits.len() { return }
     let x = p.hits[i].at.clone()
     if p.what == .Start { potion.settings.set_start(mut s, "page", x); shut(mut s, mut c); return }
+    if p.what == .Capture { potion.settings.set_capture(mut s, x); shut(mut s, mut c); return }
     if p.what == .Move {
         potion.quick.learn(mut s)
         s.around.quick = .None
@@ -266,6 +268,7 @@ pub fn run(mut s: potion.app.State, id: i32, mut c: ui.Cmds<potion.app.Msg>) nee
     }
     match id {
         potion.cmd.QUICK => if s.around.quick is .Some(_) { shut(mut s, mut c) } else { open_quick(mut s, .Open, mut c) }
+        potion.cmd.CAPTURE => { let _ = potion.mac.Mac.capture("show", "") }
         potion.cmd.GO_BACK | potion.cmd.GO_AHEAD => { potion.strip.go(mut s, id == potion.cmd.GO_BACK); s.focus_body(mut c) }
         potion.cmd.TAB_NEW => {
             potion.strip.open(mut s, potion.strip.Spot {}, true)
@@ -298,6 +301,7 @@ pub fn after(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { po
     potion.seek.follow(mut s)
     follow_jump(mut s)
     potion.review.follow(mut s)
+    potion.capture.follow(mut s)
 }
 
 /// Answers to what was asked here. `tag` is what follows "around ".
@@ -305,6 +309,7 @@ pub fn heard(mut s: potion.app.State, tag: str, code: str, body: str) needs { po
     let good = code == "200"
     if tag == "quick" { potion.quick.heard(mut s, good, body) }
     else if tag.starts_with("copy ") || tag.starts_with("copycheck ") || tag == "printed" || tag.starts_with("links ") || tag.starts_with("past ") || tag.starts_with("then ") { potion.page.heard(mut s, tag, good, body) }
+    else if tag.starts_with("capture ") { potion.capture.heard(mut s, tag[8..].clone(), good, body) }
     else if tag == "news" { potion.live.read(mut s, good, body) }
     else if tag.starts_with("check ") { potion.live.check(mut s, tag[6..].clone(), code, body) }
     else if tag.starts_with("fill ") || tag.starts_with("filled ") || tag.starts_with("kids ") || tag.starts_with("kinds ") { potion.templates.heard(mut s, tag, good, body) }

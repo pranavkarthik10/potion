@@ -5,7 +5,7 @@ namespace potion.settings
 /// What was chosen. `look` is "light", "dark" or nothing for the Mac's own. `start` is "top" for the
 /// first page of the sidebar, "page" for the one in `page`, or nothing for where one left off.
 @derive(std.Json)
-pub struct Kept { pub look: str = "", pub start: str = "", pub page: potion.strip.Spot = potion.strip.Spot {}, pub keys: Vec<potion.keys.Key> = [], pub pressed: Vec<str> = [], pub spotlight: bool = true }
+pub struct Kept { pub look: str = "", pub start: str = "", pub page: potion.strip.Spot = potion.strip.Spot {}, pub keys: Vec<potion.keys.Key> = [], pub pressed: Vec<str> = [], pub spotlight: bool = true, pub capture: potion.capture.Choice = potion.capture.Choice {} }
 
 @derive(Copy, Eq)
 pub enum Tab { Account, Look, Keys, People }
@@ -28,6 +28,8 @@ pub enum Act {
     Never
     Where
     Again
+    Capture
+    CaptureTo
 }
 
 @derive(Copy, Eq)
@@ -72,6 +74,7 @@ pub fn wake(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
     let text: Option<str> = try std.sys.Fs.read_text(file(s))
     if text is .Some(t) { if (try std.json.decode<Kept>(t)) is .Ok(k) { s.around.kept = k.clone() } }
     potion.mac.Mac.look(look_number(s.around.kept.look))
+    potion.capture.wake(mut s)
 }
 
 priv fn look_number(look: str) -> i32 { if look == "light" { 1 } else if look == "dark" { 2 } else { 0 } }
@@ -109,16 +112,26 @@ pub fn set_spotlight(mut s: potion.app.State, on: bool) needs { potion.mac.Mac, 
     potion.spotlight.set_enabled(mut s, on)
 }
 
+/// Where quick capture goes from now on. Nowhere in particular is the last place used.
+pub fn set_capture(mut s: potion.app.State, x: potion.strip.Spot) needs { std.sys.Fs } {
+    s.around.kept.capture.to = x.clone()
+    // A place picked for the draft in the panel was picked before this.
+    s.around.grab.had.now = potion.strip.Spot {}
+    keep(mut s)
+}
+
 /// Gives a command another key, here and in the menus.
 pub fn set_key(mut s: potion.app.State, id: i32, key: str) needs { potion.mac.Mac, std.sys.Fs } {
     potion.keys.put(mut s.around.kept.keys, id, key)
     potion.mac.Mac.keys(potion.keys.bar(s.around.kept.keys))
+    potion.capture.arm(mut s)
     keep(mut s)
 }
 
 pub fn reset_keys(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
     s.around.kept.keys = []
     potion.mac.Mac.keys(potion.cmd.bar())
+    potion.capture.arm(mut s)
     keep(mut s)
 }
 
@@ -210,7 +223,7 @@ pub fn page(s: potion.app.State, p: Panel) -> Vec<Bit> {
     let g = Page { w: sheet_w(s), y: 4.0 }
     match p.tab {
         .Account => account(s, mut g)
-        .Look => look(s, mut g)
+        .Look => look(s, p, mut g)
         .Keys => keys(s, p, mut g)
         .People => people(s, p, mut g)
     }
@@ -242,12 +255,19 @@ priv fn account(s: potion.app.State, mut g: Page) {
     g.add(Bit { kind: .Words, h: 56.0, text: "Sign out of Notion", note: "Your pages can still be read here, but not changed.", value: "Sign out", hots: [move b] })
 }
 
-priv fn look(s: potion.app.State, mut g: Page) {
+priv fn look(s: potion.app.State, p: Panel, mut g: Page) {
     let k = s.around.kept
     g.head("Appearance")
     g.pick("Theme", "How Potion looks on this Mac.", look_name(k.look), .Look)
     g.head("When Potion opens")
     g.pick("Open on start", "The page you see first.", start_name(k), .Start)
+    g.head("Quick capture")
+    g.toggle("Open from any app", "Opens over any app. If another one answers too, change the keys.", !k.capture.off, .Capture)
+    if !k.capture.off {
+        let every = potion.keys.all()
+        if every.find_index({ l => l.id == potion.cmd.CAPTURE }) is .Some(i) { key_line(s, p, mut g, every[i], "Shortcut") }
+    }
+    g.pick("Goes to", "The end of a page, or a new row in a database. You can change it each time.", potion.capture.to_name(s), .CaptureTo)
     g.head("Spotlight")
     g.toggle("Index pages in Spotlight", "Page text is kept in this Mac’s Spotlight index. Turning this off clears it.", k.spotlight, .Spotlight)
     if s.net.spaces.is_empty() { return }
@@ -269,6 +289,31 @@ priv fn choice(mut g: Page, name: str, icon: str, on: bool, act: Act) {
 pub fn look_name(look: str) -> str { if look == "light" { "Light" } else if look == "dark" { "Dark" } else { "Use system setting" } }
 pub fn start_name(k: Kept) -> str { if k.start == "top" { "Top page in sidebar" } else if k.start == "page" { if k.page.name == "" { "New page" } else { k.page.name.clone() } } else { "Last visited page" } }
 
+/// A command with its key, which can be changed.
+priv fn key_line(s: potion.app.State, p: Panel, mut g: Page, l: potion.keys.Line, text: str) {
+    let mine = s.around.kept.keys
+    let shown = potion.keys.shown(potion.keys.now(mine, l))
+    let waits = p.record == l.id
+    let b = Bit { kind: .Key, h: 40.0, text: text.clone(), value: shown.clone(), on: waits }
+    if potion.keys.is_fixed(l.id) { g.add(move b); return }
+    let at = g.button(132.0, .Record(l.id))
+    at.y = 5.0
+    at.name = "Change shortcut"
+    if potion.keys.changed(mine, l.id) { b.hots.push(Hot { x: at.x - 36.0, y: 5.0, w: BUTTON, h: BUTTON, act: .Reset(l.id), name: "Back to ${if l.first == "" { "none" } else { potion.keys.shown(l.first) }}" }) }
+    b.hots.push(move at)
+    if waits && p.clash is .Some(x) {
+        b.h = 84.0
+        b.note = "${potion.keys.shown(x.key)} is used for “${x.other}”."
+        let take = g.button(132.0, .Take)
+        take.y = 45.0
+        let never = Hot { x: take.x - 80.0, y: 45.0, w: 72.0, h: BUTTON, act: .Never }
+        b.hots.push(move take)
+        b.hots.push(move never)
+    } else if waits && p.wrong != "" { b.h = 68.0; b.note = p.wrong.clone() }
+    else if !waits && l.id == potion.cmd.CAPTURE && potion.capture.trouble(s) != "" { b.h = 68.0; b.note = potion.capture.trouble(s) }
+    g.add(move b)
+}
+
 priv fn keys(s: potion.app.State, p: Panel, mut g: Page) {
     let mine = s.around.kept.keys
     let words = potion.quick.split(p.field.value)
@@ -279,24 +324,7 @@ priv fn keys(s: potion.app.State, p: Panel, mut g: Page) {
         let shown = potion.keys.shown(key)
         if !words.all({ w => low.contains(w) || std.text.lower(shown).contains(w) }) { continue }
         if l.menu != menu { menu = l.menu.clone(); g.head(menu) }
-        let waits = p.record == l.id
-        let b = Bit { kind: .Key, h: 40.0, text: l.name.replace("…", ""), value: shown.clone(), on: waits }
-        if potion.keys.is_fixed(l.id) { g.add(move b); continue }
-        let at = g.button(132.0, .Record(l.id))
-        at.y = 5.0
-        at.name = "Change shortcut"
-        if potion.keys.changed(mine, l.id) { b.hots.push(Hot { x: at.x - 36.0, y: 5.0, w: BUTTON, h: BUTTON, act: .Reset(l.id), name: "Back to ${if l.first == "" { "none" } else { potion.keys.shown(l.first) }}" }) }
-        b.hots.push(move at)
-        if waits && p.clash is .Some(x) {
-            b.h = 84.0
-            b.note = "${potion.keys.shown(x.key)} is used for “${x.other}”."
-            let take = g.button(132.0, .Take)
-            take.y = 45.0
-            let never = Hot { x: take.x - 80.0, y: 45.0, w: 72.0, h: BUTTON, act: .Never }
-            b.hots.push(move take)
-            b.hots.push(move never)
-        } else if waits && p.wrong != "" { b.h = 68.0; b.note = p.wrong.clone() }
-        g.add(move b)
+        key_line(s, p, mut g, l, l.name.replace("…", ""))
     }
     if g.bits.is_empty() { g.say("No results"); return }
     if !mine.is_empty() {
@@ -448,6 +476,18 @@ pub fn press(mut s: potion.app.State, a: Act, ev: ui.InputEvent, mut c: ui.Cmds<
             if pick(names, now, x, y) is .Some(i) && i < s.net.spaces.len() { let to = s.net.spaces[i].clone(); potion.people.ask_for(mut s, to) }
         }
         .Again => potion.people.ask(mut s)
+        .Capture => { stop(mut s); potion.capture.set_off(mut s, !s.around.kept.capture.off); keep(mut s) }
+        .CaptureTo => {
+            stop(mut s)
+            let names: Vec<str> = ["Last one used"]
+            let one = s.around.kept.capture.to.id != ""
+            if one { names.push(potion.capture.to_name(s)) }
+            names.push("Choose a page or database…")
+            if pick(names, if one { 1 } else { 0 }, x, y) is .Some(i) {
+                if i == names.len() - 1 { potion.around.open_quick(mut s, .Capture, mut c) }
+                else if i == 0 { set_capture(mut s, potion.strip.Spot {}) }
+            }
+        }
     }
 }
 
@@ -471,7 +511,7 @@ pub fn heard(mut s: potion.app.State, key: str) needs { potion.mac.Mac, std.sys.
     if p.record == 0 { return }
     if key == ":\u{1b}" { stop(mut s); return }
     p.clash = .None
-    p.wrong = potion.keys.why_not(key)
+    p.wrong = if p.record == potion.cmd.CAPTURE { potion.capture.why_not(key) } else { potion.keys.why_not(key) }
     let bad = p.wrong != ""
     let id = p.record
     s.around.prefs = .Some(move p)
@@ -484,8 +524,10 @@ pub fn stage(mut s: potion.app.State, what: str, mut c: ui.Cmds<potion.app.Msg>)
     if s.net.user == "" { s.net.user = "me" }
     if s.net.spaces.is_empty() { s.net.spaces = ["s1", "s2"]; s.net.names = ["Home", "Studio"]; s.net.icons = ["", "🎨"]; s.net.space = "s1" }
     let me = s.net.user.clone()
-    open(mut s, if what == "people" { .People } else if what == "account" { .Account } else if what == "look" { .Look } else { .Keys }, mut c)
+    open(mut s, if what == "people" { .People } else if what == "account" { .Account } else if what == "look" || what.starts_with("capture") { .Look } else { .Keys }, mut c)
     s.around.folk = potion.people.Folk { space: potion.sync.home(s), all: [potion.people.Person { id: me, name: "Ada", email: "ada@example.com", role: "owner" }, potion.people.Person { id: "p2", name: "Grace", email: "grace@example.com", role: "member" }, potion.people.Person { id: "p3", name: "Katherine", email: "katherine@example.com", role: "guest" }] }
+    if what == "capture" && !s.rows.is_empty() { s.around.kept.capture.to = potion.strip.spot(s, s.lib.notes[s.rows[s.rows.len() - 1].note].id); if s.around.prefs.clone() is .Some(p) { p.over = .Some((sheet_w(s) - PAD - 60.0, 230.0)); s.around.prefs = .Some(move p) } }
+    if what == "capturetaken" { s.around.grab.taken = 1 }
     if what == "record" || what == "clash" || what == "wrong" {
         set_key(mut s, potion.cmd.NEW_TABLE, "cs:d")
         let ev = ui.InputEvent { kind: .Move, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 0.0, 0.0), mods: ui.Mods {}, time_ns: 0 }

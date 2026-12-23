@@ -1,0 +1,54 @@
+/// Text typed where the editor's shortcuts don't run, such as the quick capture panel, read as if they had.
+namespace potion.md
+
+/// The blocks of some typed or pasted text. Empty lines part paragraphs and are no blocks of their own.
+pub fn typed(text: str) -> Parsed {
+    let out: Vec<str> = []
+    let fence: str = ""
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+        let bare = line.trim()
+        if fence != "" { if bare == fence { fence = "" }; out.push(line.clone()); continue }
+        if ticks_at(bare, 0) >= 3 && !bare[ticks_at(bare, 0)..].contains("`") { fence = bare[..ticks_at(bare, 0)].clone(); out.push(line.clone()); continue }
+        out.push(linked(begun(line)))
+    }
+    let all: str = ""
+    for k in 0..out.len() { if k > 0 { all.push("\n") }; all.push(out[k]) }
+    let p = read(all, .Clip)
+    p.blocks.retain({ b => !(b.kind is .Body) || b.text.trim() != "" })
+    // A link to a note that is only on this Mac leads nowhere in Notion.
+    for b in mut p.blocks { if b.kind is .Page && potion.notion.uuid_of(b.target) == "" { b = potion.doc.Block.plain(.Body, "$PAGE_LINK${b.target}") } }
+    p
+}
+
+/// A line whose beginning is one of the editor's shortcuts, written the way Markdown has it.
+priv fn begun(line: str) -> str {
+    let pad = line.len() - line.trim_start().len()
+    let rest = line[pad..].clone()
+    let lead = line[..pad].clone()
+    let had = if rest.starts_with("- [") || rest.starts_with("* [") { rest[2..].clone() } else { rest.clone() }
+    for (from, to) in [("[] ", "- [ ] "), ("[ ] ", "- [ ] "), ("[x] ", "- [x] "), ("[X] ", "- [x] ")] { if had.starts_with(from) { return "$lead$to${had[from.len()..]}" } }
+    if rest.starts_with("| ") && !rest[2..].contains("|") { return "$lead> ${rest[2..]}" }
+    line.clone()
+}
+
+/// A line with the addresses in it made links, so that nothing inside them is read as a style.
+priv fn linked(line: str) -> str {
+    if !line.contains("://") { return line.clone() }
+    let out: str = ""
+    let ticks: u64 = 0
+    let first = true
+    for word in line.split(" ") {
+        if !first { out.push(" ") }
+        first = false
+        if ticks % 2 == 0 && (word.starts_with("https://") || word.starts_with("http://")) && !["](", "`", "<", ">", "\\", "\t"].any({ x => word.contains(x) }) {
+            let end = word.len()
+            while end > 0 && [".", ",", ";", ":", "!", "?", "'", "\""].any({ x => word[..end].ends_with(x) }) { end -= 1 }
+            let url = word[..end].clone()
+            out.push("[")
+            push_escaped(mut out, url)
+            out.push("](${url.replace("(", "%28").replace(")", "%29")})${word[end..]}")
+        } else { out.push(word) }
+        for i in 0..word.len() { if word.byte(i) == '`' { ticks += 1 } }
+    }
+    out
+}

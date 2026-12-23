@@ -42,7 +42,16 @@ BOOL rn_copy_has(NSString *url);
 
 static void set_result(NSString *s) { g_result = [s dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data]; }
 
-static NSWindow *front(void) { return NSApp.keyWindow ?: NSApp.mainWindow ?: NSApp.windows.firstObject; }
+BOOL rn_capture_is(NSWindow *w);
+void rn_capture_rest(BOOL on);
+
+// The window menus and dialogs belong to, which is never the quick capture panel.
+static NSWindow *front(void) {
+    if (NSApp.keyWindow && !rn_capture_is(NSApp.keyWindow)) return NSApp.keyWindow;
+    if (NSApp.mainWindow) return NSApp.mainWindow;
+    for (NSWindow *w in NSApp.windows) if (!rn_capture_is(w)) return w;
+    return nil;
+}
 
 @interface RNTarget : NSObject
 @end
@@ -235,6 +244,7 @@ void rn_keys(const uint8_t *spec, uint64_t len) {
 void rn_listen(int32_t on) {
     @autoreleasepool {
         if (g_listener) { [NSEvent removeMonitor:g_listener]; g_listener = nil; }
+        rn_capture_rest(on != 0);
         if (!on) return;
         (void)rn_notion_ready();
         g_listener = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {

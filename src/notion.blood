@@ -55,6 +55,8 @@ pub struct Rec {
     by: str = ""
     /// A discussion that was resolved.
     done: bool = false
+    /// What Notion lets this person do with it, when it says.
+    role: str = ""
 }
 
 /// Records as Notion's servers last gave them.
@@ -260,6 +262,9 @@ priv fn answered_in(answer: str, mut out: Map<str, bool>) fails { std.json.Bad }
 }
 priv fn records_in(answer: str) -> bool fails { std.json.Bad } { !(std.json.Cursor.new(answer).opt_field("recordMap")? is .None) }
 
+/// What someone may do with a record. Written some other way it is left unknown, and the record is still read.
+priv fn role_in(c: std.json.Cursor) -> str { let r: Option<str> = try c.str_or("role", ""); r ?? "" }
+
 priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.json.Bad } {
     let .Some(all) = std.json.Cursor.new(answer).opt_field("recordMap")? else { return }
     for (table, t) in [("block", "b"), ("collection", "c"), ("collection_view", "v"), ("notion_user", "u"), ("discussion", "d"), ("comment", "m")] {
@@ -268,13 +273,16 @@ priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.
         while each.next_field()? is .Some(f) {
             let .Some(v) = f.value.opt_field("value")? else { continue }
             if !(v.kind()? is .Object) { continue }
-            if v.opt_field("value")? is .Some(inner) { v = inner }
+            let role = role_in(f.value)
+            if v.opt_field("value")? is .Some(inner) { if role == "" { role = role_in(v) }; v = inner }
             if !(v.kind()? is .Object) { continue }
             let r = rec_in(t, v)?
             if r.id == "" { continue }
+            r.role = move role
             let key = "$t ${r.id}"
             match o.at.lookup(key) {
-                .Some(i) => if o.recs[i].ver < r.ver { got.push(r.id.clone()); if !o.before.contains(key) && !o.born.contains(key) { let _ = o.before.put(key.clone(), o.recs[i].clone()) }; o.recs[i] = move r }
+                // Being let in or shut out is no new version of a page.
+                .Some(i) => if o.recs[i].ver == r.ver { if r.role != "" { o.recs[i].role = move r.role } } else if o.recs[i].ver < r.ver { got.push(r.id.clone()); if !o.before.contains(key) && !o.born.contains(key) { let _ = o.before.put(key.clone(), o.recs[i].clone()) }; o.recs[i] = move r }
                 .None => { let _ = o.born.put(key.clone(), true); let _ = o.at.put(move key, o.recs.len()); got.push(r.id.clone()); o.recs.push(move r) }
             }
         }
@@ -284,6 +292,12 @@ priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.
 /// The records of ids that are known, as `(table, id)`, to ask the servers about.
 pub fn Over.table_of(o: Over, id: str) -> str {
     if !(o.at.lookup("c $id") is .None) { "collection" } else if !(o.at.lookup("v $id") is .None) { "collection_view" } else { "block" }
+}
+
+/// Whether this person may change something, as far as Notion said.
+pub fn Over.may_edit(o: Over, id: str) -> bool {
+    for t in ["b", "c"] { if o.at.lookup("$t $id") is .Some(i) { if ["reader", "comment_only", "none"].any({ r => r == o.recs[i].role }) { return false } } }
+    true
 }
 
 /// What one record says about itself, for a list of search results.

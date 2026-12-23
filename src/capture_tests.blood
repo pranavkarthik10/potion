@@ -1,0 +1,256 @@
+/// Quick capture: what is typed in the panel, where it goes, and that none of it is ever lost or written over anything.
+namespace potion.capture_tests
+
+priv const A: str = "33333333-3333-4333-8333-33333333330a"
+priv const B: str = "33333333-3333-4333-8333-33333333330b"
+priv const PAGE: str = "33333333-3333-4333-8333-333333333301"
+priv const READ: str = "33333333-3333-4333-8333-333333333302"
+priv const VIEW: str = "33333333-3333-4333-8333-333333333303"
+priv const BASE: str = "33333333-3333-4333-8333-333333333304"
+priv const LOOK: str = "33333333-3333-4333-8333-333333333305"
+
+/// A page with two lines, one that can only be read, and a database.
+priv fn records() -> str {
+    let shut = potion.notion.a_page(READ, "Inbox of others", "sp", [], 50).replace("}}}", "},\"role\":\"reader\"}}")
+    let view = "\"$VIEW\":{\"value\":{\"value\":{\"id\":\"$VIEW\",\"version\":2,\"type\":\"collection_view_page\",\"alive\":true,\"parent_id\":\"sp\",\"parent_table\":\"space\",\"space_id\":\"sp\",\"collection_id\":\"$BASE\",\"view_ids\":[\"$LOOK\"]},\"role\":\"editor\"}}"
+    let base = "\"$BASE\":{\"value\":{\"value\":{\"id\":\"$BASE\",\"version\":2,\"alive\":true,\"parent_id\":\"$VIEW\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"name\":[[\"Tasks\"]],\"schema\":{\"title\":{\"name\":\"Name\",\"type\":\"title\"}}}}}"
+    "{\"recordMap\":{\"block\":{${potion.notion.a_page(PAGE, "Inbox", "sp", [A.clone(), B.clone()], 100)},${potion.notion.a_line(A, "one", PAGE, [])},${potion.notion.a_line(B, "two", PAGE, [])},$shut,$view},\"collection\":{$base},\"collection_view\":{\"$LOOK\":{\"value\":{\"value\":{\"id\":\"$LOOK\",\"version\":2,\"alive\":true,\"type\":\"table\",\"parent_id\":\"$VIEW\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"format\":{}}}}}}}"
+}
+priv fn world() -> potion.notion.World { let w = potion.notion.World {}; w.start(records()); w }
+priv fn note(raw: str) -> str { potion.notion.note_id(raw) }
+/// What the panel says, as it comes from the Mac.
+priv fn says(mut s: potion.app.State, what: str, body: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } { potion.sync.heard(mut s, "around capture $what 200\n$body") }
+priv fn told(what: str) -> str needs { std.sys.Fs } { let t: Option<str> = try std.sys.Fs.read_text("/panel-$what"); t ?? "" }
+priv fn go_to(mut s: potion.app.State, name: str, raw: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } { says(mut s, "find", name); says(mut s, "pick", note(raw)) }
+priv fn lines(text: str) -> str {
+    let out: str = ""
+    for b in potion.md.typed(text).blocks { if out != "" { out.push("|") }; let kind = "${b.kind}"; out.push("${kind[5..]}${if b.done { "+" } else { "" }}${b.indent}:${b.text}") }
+    out
+}
+/// The database's rows, by name, with what is on their pages.
+priv fn rows_in(w: potion.notion.World) -> str {
+    let out: str = ""
+    for id in w.rows(BASE) { if out != "" { out.push("|") }; out.push("${w.text(id)}(${w.lines(id)})") }
+    out
+}
+
+test "shorthand is read as the editor reads it, and addresses are left whole" {
+    assert lines("[] milk\n[x] eggs\n- [ ] bread\n[ ] tea") == "Todo0:milk|Todo+0:eggs|Todo0:bread|Todo0:tea"
+    assert lines("# Big\n## Less\n### Least\n- a\n    - b\n1. c\n2) d\n> e") == "H10:Big|H20:Less|H30:Least|Bullet0:a|Bullet1:b|Number0:c|Number0:d|Quote0:e"
+    assert lines("one\n\n\ntwo\n  \n") == "Body0:one|Body0:two"
+    assert lines("```sh\n[] not a box\n\nhttps://a.b/_c_\n```\nafter") == "Code0:[] not a box\n\nhttps://a.b/_c_|Body0:after"
+    let p = potion.md.typed("see https://a.b/x_y_z?q=*1*, and **this**")
+    assert p.blocks[0].text == "see https://a.b/x_y_z?q=*1*, and this" && p.links.len() == 1 && p.links[0] == "https://a.b/x_y_z?q=*1*"
+    let q = potion.md.typed("[here](https://a.b) https://en.example/Cat_(pet)")
+    assert q.blocks[0].text == "here https://en.example/Cat_(pet)" && q.links.len() == 2 && q.links[1] == "https://en.example/Cat_%28pet%29"
+    assert potion.md.typed("  \n\n").blocks.is_empty()
+}
+
+test "what is typed goes to the end of the page, after what others put there meanwhile" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = world()
+        // The page isn't the one that is open.
+        let s = potion.offline_tests.boot("/n", records(), "none")
+        potion.copy_tests.talk(mut s, mut w, 6)
+        go_to(mut s, "inbox", PAGE)
+        assert told("face").contains("\"name\":\"Inbox\"") && told("face").contains("\"ready\":true")
+        // Someone adds a line that isn't known here.
+        w.edit("{\"pointer\":{\"table\":\"block\",\"id\":\"${potion.notion.an_id(1)}\"},\"path\":[],\"command\":\"set\",\"args\":{\"id\":\"${potion.notion.an_id(1)}\",\"version\":1,\"type\":\"text\",\"alive\":true,\"properties\":{\"title\":[[\"theirs\"]]},\"parent_id\":\"$PAGE\",\"parent_table\":\"block\",\"space_id\":\"sp\"}}")
+        w.edit("{\"pointer\":{\"table\":\"block\",\"id\":\"$PAGE\"},\"path\":[\"content\"],\"command\":\"insertChildrenAfter\",\"args\":{\"ids\":[\"${potion.notion.an_id(1)}\"]}}")
+        says(mut s, "send", "[] milk\n- a\n    - b\nend")
+        assert s.net.out.len() == 1 && s.around.grab.had.draft == ""
+        potion.copy_tests.talk(mut s, mut w, 12)
+        assert w.refused.is_empty() && s.net.out.is_empty()
+        assert w.lines(PAGE) == "one|two|theirs|milk|a|(b)|end" || w.lines(PAGE) == "one|two|theirs|milk|a(b)|end"
+        // The same place again, without being asked.
+        says(mut s, "send", "again")
+        potion.copy_tests.talk(mut s, mut w, 12)
+        assert w.lines(PAGE).ends_with("|end|again")
+    }
+}
+
+test "an open page that is being typed in keeps both, and shows what was captured" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = world()
+        let s = potion.offline_tests.boot("/n", records(), PAGE)
+        potion.copy_tests.talk(mut s, mut w, 6)
+        assert s.open == note(PAGE)
+        go_to(mut s, "inbox", PAGE)
+        s.ed.go(potion.doc.Pos { b: 2, o: 3 }, false)
+        potion.around_tests.text(mut s, " more")
+        assert s.dirty
+        says(mut s, "send", "captured")
+        potion.copy_tests.talk(mut s, mut w, 14)
+        assert w.refused.is_empty() && w.lines(PAGE) == "one|two more|captured"
+        assert s.ed.blocks.len() == 4 && s.ed.blocks[2].text == "two more" && s.ed.blocks[3].text == "captured"
+        // Going on typing leaves it alone.
+        s.ed.go(potion.doc.Pos { b: 1, o: 3 }, false)
+        potion.around_tests.text(mut s, "!")
+        let _ = s.save()
+        potion.copy_tests.talk(mut s, mut w, 14)
+        assert w.lines(PAGE) == "one!|two more|captured"
+    }
+}
+
+test "without a connection it waits on disk, shows in the page, and arrives once after a restart" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = world()
+        let s = potion.offline_tests.boot("/n", records(), PAGE)
+        potion.copy_tests.talk(mut s, mut w, 6)
+        go_to(mut s, "inbox", PAGE)
+        potion.sync.heard(mut s, "net 200\noff")
+        potion.offline_tests.add(mut s, A, " here")
+        says(mut s, "send", "first")
+        says(mut s, "send", "second")
+        for _ in 0..4 { potion.around_tests.send(mut s, .Tick) }
+        assert s.ed.blocks.len() == 5 && s.ed.blocks[1].text == "one here" && s.ed.blocks[3].text == "first" && s.ed.blocks[4].text == "second"
+        potion.offline_tests.add(mut s, B, " too")
+        assert s.net.out.len() >= 4
+        // The app is gone right after Return, and comes back.
+        says(mut s, "send", "third")
+        let again = potion.offline_tests.boot("/n", records(), PAGE)
+        assert again.net.out.len() == s.net.out.len()
+        potion.copy_tests.talk(mut again, mut w, 40)
+        assert w.refused.is_empty() && w.lines(PAGE) == "one here|two too|first|second|third"
+    }
+}
+
+test "an answer that got lost doesn't make it arrive twice" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = world()
+        let s = potion.offline_tests.boot("/n", records(), "none")
+        potion.copy_tests.talk(mut s, mut w, 6)
+        go_to(mut s, "inbox", PAGE)
+        says(mut s, "send", "once")
+        let lost = false
+        for _ in 0..60 {
+            for (name, tag, body) in potion.copy_tests.posts() {
+                let (code, said) = w.answer(name, body)
+                if name == "saveTransactionsFanout" && !lost { lost = true; potion.sync.heard(mut s, "$tag 0\n"); continue }
+                potion.sync.heard(mut s, "$tag $code\n$said")
+            }
+            potion.around_tests.send(mut s, .Tick)
+        }
+        assert lost && s.net.out.is_empty() && w.lines(PAGE) == "one|two|once"
+    }
+}
+
+test "a database gets a new row, named by the first line, with the rest on its page" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = world()
+        let s = potion.offline_tests.boot("/n", records(), BASE)
+        potion.copy_tests.talk(mut s, mut w, 6)
+        go_to(mut s, "tas", BASE)
+        assert told("face").contains("\"table\":true")
+        says(mut s, "send", "\n- Call **Bo**\n    - about the roof\n[] ask the price")
+        says(mut s, "send", "Just a name")
+        says(mut s, "send", "```\nx = 1\n```")
+        potion.copy_tests.talk(mut s, mut w, 30)
+        assert w.refused.is_empty() && rows_in(w) == "Call Bo(about the roof|ask the price)|Just a name()|(x = 1)"
+        let t = s.lib.live.lookup(note(BASE))
+        assert t is .Some(x) && x.table is .Some(k) && k.rows.len() == 3
+    }
+}
+
+test "what Notion refuses becomes a note here, and leaves the page's own edits alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = world()
+        let s = potion.offline_tests.boot("/n", records(), PAGE)
+        potion.copy_tests.talk(mut s, mut w, 6)
+        go_to(mut s, "inbox", PAGE)
+        says(mut s, "send", "keep me\n[] and me")
+        potion.offline_tests.add(mut s, A, " mine")
+        for _ in 0..20 {
+            for (name, tag, body) in potion.copy_tests.posts() {
+                if name == "saveTransactionsFanout" && body.contains("keep me") { potion.sync.heard(mut s, "$tag 403\n{}"); continue }
+                let (code, said) = w.answer(name, body)
+                potion.sync.heard(mut s, "$tag $code\n$said")
+            }
+            potion.around_tests.send(mut s, .Tick)
+        }
+        assert s.net.out.is_empty() && w.lines(PAGE) == "one mine|two" && s.notice.contains("separate note")
+        let .Some(i) = s.lib.notes.find_index({ m => !m.notion && m.title.starts_with("Quick capture") }) else { assert false; return }
+        assert s.lib.read_note(i) is .Some(n) && n.blocks.len() == 3 && n.blocks[1].text == "keep me" && n.blocks[2].kind is .Todo
+    }
+}
+
+test "only places that can be added to are offered, and one that no longer can says why" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = world()
+        let s = potion.offline_tests.boot("/n", records(), "none")
+        potion.copy_tests.talk(mut s, mut w, 6)
+        says(mut s, "open", "")
+        assert told("face").contains("\"ready\":false") && told("face").contains("Choose where it goes.")
+        says(mut s, "find", "")
+        let ids: Vec<str> = []
+        for h in s.around.grab.hits { ids.push(h.at.id.clone()) }
+        assert ids.contains(note(PAGE)) && ids.contains(note(BASE)) && !ids.contains(note(READ))
+        says(mut s, "pick", note(PAGE))
+        // Without anything picked before, it can't be sent, and the words stay.
+        assert s.around.grab.had.now.id == note(PAGE)
+        // Being shut out is no new version of a page.
+        potion.sync.heard(mut s, "find 200\n${records().replace("\"id\":\"$PAGE\",", "\"id\":\"$PAGE\",").replace("\"block\":{\"$PAGE\":{\"value\":{\"value\"", "\"block\":{\"$PAGE\":{\"value\":{\"role\":\"reader\",\"value\"")}")
+        says(mut s, "send", "not lost")
+        assert s.net.out.is_empty() && s.around.grab.had.draft == "not lost" && told("sorry").contains("You can’t edit “Inbox”")
+        // Notion's search finds one that was never on this Mac.
+        says(mut s, "find", "far")
+        let asked = potion.copy_tests.posts()
+        assert asked.any({ p => p.1 == "around capture found" && p.2.contains("\"requireEditPermissions\":true") })
+        let far = potion.notion.an_id(7)
+        potion.sync.heard(mut s, "around capture found 200\n{\"results\":[{\"id\":\"$far\"}],\"recordMap\":{\"block\":{${potion.notion.a_page(far, "Far away", "sp", [], 10)}}}}")
+        assert s.around.grab.hits.len() == 1 && told("list").contains("Far away")
+        says(mut s, "pick", note(far))
+        w.start("{\"recordMap\":{\"block\":{${potion.notion.a_page(far, "Far away", "sp", [], 10)}}}}")
+        says(mut s, "send", "hello")
+        potion.copy_tests.talk(mut s, mut w, 12)
+        assert w.lines(far) == "hello" && s.around.grab.had.last.id == note(far)
+    }
+}
+
+test "a role written some other way doesn't keep a record from being read" {
+    let o = potion.notion.Over {}
+    let _ = o.absorb(records().replace("\"role\":\"reader\"", "\"role\":{\"type\":\"reader\"}"))
+    assert o.glance(READ) is .Some(g) && g.name == "Inbox of others" && o.may_edit(READ)
+}
+
+test "the draft, the last place and the settings are there after a restart" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let s = potion.offline_tests.boot("/n", records(), "none")
+        assert told("keys") == "co^:n" && potion.capture.trouble(s) == ""
+        go_to(mut s, "tasks", BASE)
+        says(mut s, "send", "a row")
+        says(mut s, "shut", "half a thou")
+        potion.settings.set_capture(mut s, potion.strip.spot(s, note(PAGE)))
+        assert potion.capture.to(s).id == note(PAGE)
+        // One picked in the panel is for this time only.
+        go_to(mut s, "tasks", BASE)
+        assert potion.capture.to(s).id == note(BASE)
+        says(mut s, "send", "another")
+        assert potion.capture.to(s).id == note(PAGE)
+        says(mut s, "draft", "half a thought")
+        let _ = try std.sys.Fs.write_atomic("/taken", "")
+        potion.settings.set_key(mut s, potion.cmd.CAPTURE, "cs:9")
+        assert told("keys") == "cs:9" && potion.capture.trouble(s).starts_with("Another app has taken ⇧⌘9")
+        let again = potion.app.State {}
+        if (try potion.store.Library.open("/n")) is .Ok(l) { again.lib = l.clone() }
+        potion.settings.wake(mut again)
+        potion.capture.begin(mut again)
+        assert told("draft") == "half a thought" && told("keys") == "cs:9" && again.around.grab.taken == 1
+        assert again.around.kept.capture.to.id == note(PAGE) && again.around.grab.had.last.id == note(BASE)
+        // Turned off, the keys go back to whoever wants them.
+        potion.capture.set_off(mut again, true)
+        assert told("keys") == "" && potion.capture.trouble(again) == ""
+        assert potion.capture.why_not("c:9") != "" && potion.capture.why_not("c:f") != "" && potion.capture.why_not("co^:n") == "" && potion.capture.why_not("cs:9") == "" && potion.capture.why_not(":\u{f708}") == ""
+        // Signed out, nothing can be sent, and the words stay.
+        again.net.user = ""
+        assert potion.capture.why_closed(again, potion.capture.to(again)).starts_with("Sign in")
+    }
+}

@@ -35,6 +35,8 @@ Shorter is better. Measured on one Mac, an M5 Pro, on December 23, 2026, against
 - **Around them:** tabs, quick find (⌘K) that looks inside pages, macOS Spotlight indexing (with a switch in
   Settings) and `potion://page/<id>` links, find in page, comments, page history, backlinks, the Trash, and
   export to HTML, Markdown and PDF.
+- **Quick capture:** ⌃⌥⌘N opens a small panel over any app while Potion runs. What you write goes to the end of
+  a page, or into a database as a new row. **Settings > Preferences** changes the keys and where it goes.
 - **Offline:** pages you can open are saved slowly in the background, and can be read and edited without a
   connection. Edits wait on disk and are sent in order later. Databases with more than 10,000 rows are only
   partly saved, and saving stops at 700 MB or when the disk is nearly full.

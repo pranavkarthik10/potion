@@ -16,7 +16,7 @@ pub struct Hit {
 }
 
 @derive(Copy, Eq)
-pub enum For { Open, Move, Start }
+pub enum For { Open, Move, Start, Capture }
 
 pub struct Panel {
     pub what: For = .Open
@@ -81,7 +81,7 @@ priv fn marks_plain(low: str, words: [str]) -> Vec<(u64, u64)> {
 }
 
 /// How well a name answers a search: the whole of it, its start, the start of a word, or anywhere.
-priv fn rank(title: str, whole: str, words: [str]) -> u64 {
+pub fn rank(title: str, whole: str, words: [str]) -> u64 {
     let low = std.text.lower(title)
     if low == whole { return 0 }
     if low.starts_with(whole) { return 1 }
@@ -171,9 +171,9 @@ priv fn lately(s: potion.app.State, what: For) -> Vec<Hit> {
     let out: Vec<Hit> = []
     let last: str = ""
     for (t, id) in order {
-        if id == s.open || out.len() >= MOST { continue }
+        if (id == s.open && what != .Capture) || out.len() >= MOST { continue }
         let .Some(i) = s.lib.index(id) else { continue }
-        if s.lib.notes[i].trashed || (what == .Move && !takes(s, id)) { continue }
+        if s.lib.notes[i].trashed || (what == .Move && !takes(s, id)) || (what == .Capture && !potion.capture.takes(s, id)) { continue }
         let h = Hit { at: potion.strip.spot(s, id), path: path_of(s, id), when: t }
         let g = potion.when.group(s.now, t)
         if g != last { h.head = g.clone(); last = move g }
@@ -194,7 +194,7 @@ pub fn look(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
         let m = s.lib.notes[i]
         if m.trashed || !words.all({ w => m.words.contains(w) }) { continue }
         if m.table && s.lib.live.get_view(m.id) is .Some(x) && x.simple { continue }
-        if p.what == .Move && !takes(s, m.id) { continue }
+        if (p.what == .Move && !takes(s, m.id)) || (p.what == .Capture && !potion.capture.takes(s, m.id)) { continue }
         order.push((rank(m.title, whole, words), m.updated, i))
     }
     order.sort_by({ a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if a.1 != b.1 { if a.1 > b.1 { .Less } else { .Greater } } else { std.text.cmp(s.lib.notes[a.2].id, s.lib.notes[b.2].id) } })
@@ -220,7 +220,7 @@ pub fn look(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
     if p.asked == q {
         for f in p.found {
             if hits.len() >= MOST { break }
-            if have.contains(f.at.id) || (p.what == .Move && (f.at.table || !takes(s, f.at.id))) { continue }
+            if have.contains(f.at.id) || (p.what == .Move && (f.at.table || !takes(s, f.at.id))) || (p.what == .Capture && potion.capture.why_closed(s, f.at) != "") { continue }
             let h = f.clone()
             for from in [inner[..], deep[..]] {
                 let .Some(k) = from.find_index({ d => d.at.id == h.at.id }) else { continue }
@@ -248,7 +248,8 @@ pub fn ask(mut s: potion.app.State) needs { potion.mac.Mac } {
     let .Some(p) = s.around.quick.clone() else { return }
     let q = p.field.value.trim()
     if q == "" || q == p.asked || p.waiting || !potion.sync.on(s) { return }
-    p.waiting = potion.mac.Mac.notion_post("search", body(q, potion.around.space_of(s), 30, false), "around quick")
+    let space = potion.around.space_of(s)
+    p.waiting = potion.mac.Mac.notion_post("search", if p.what == .Capture { potion.capture.body(q, space) } else { body(q, space, 30, false) }, "around quick")
     p.asked = move q
     s.around.quick = .Some(move p)
 }

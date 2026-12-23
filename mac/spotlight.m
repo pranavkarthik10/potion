@@ -11,6 +11,7 @@
 
 void rn_wake(void);
 void rn_give(NSData *d);
+BOOL rn_capture_is(NSWindow *w);
 
 static NSMutableArray<NSString *> *g_opens;
 static NSMutableArray<NSString *> *g_replies;
@@ -52,7 +53,7 @@ static void enqueue_open(NSString *raw) {
 
 static void bring_front(NSApplication *app) {
     [app activateIgnoringOtherApps:YES];
-    NSWindow *w = app.keyWindow ?: app.mainWindow;
+    NSWindow *w = app.keyWindow && !rn_capture_is(app.keyWindow) ? app.keyWindow : app.mainWindow;
     // While the window is minimized nothing is key or main. Helper windows that never show are passed over.
     for (NSWindow *one in app.windows) {
         if (w) break;

@@ -59,6 +59,9 @@ pub fn World.format(w: World, id: str) -> str { let .Some(i) = w.over.at.lookup(
 /// The words of a page's lines, in order.
 pub fn World.lines(w: World, id: str) -> str { let out: str = ""; for k in w.kids(id) { if out != "" { out.push("|") }; out.push(w.text(k)); let more = w.lines(k); if more != "" { out.push("($more)") } }; out }
 
+/// The rows of a database, in the order they were made.
+pub fn World.rows(w: World, db: str) -> Vec<str> { let out: Vec<str> = []; for r in w.over.recs { if r.t == "b" && r.within == "collection" && r.up == db && !r.dead { out.push(r.id.clone()) } }; out }
+
 /// Does the operations, all or none. Returns what is wrong, or nothing.
 priv fn World.act(mut w: World, ops: [str]) -> str {
     let recs = w.over.recs.clone()

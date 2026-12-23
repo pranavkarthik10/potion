@@ -19,6 +19,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/bin_view.blood` | How the Trash looks. |
 | `src/blocks.blood` | What the pointer, keys and menus do to blocks. |
 | `src/buttons.blood` | Buttons in pages and in databases. |
+| `src/capture.blood` | Quick capture: what its panel offers, and what is sent where. |
 | `src/chart.blood` | What a chart view asks for, and the numbers that answer it. |
 | `src/chart_view.blood` | Draws a chart. |
 | `src/charted.blood` | A made-up database with charts of every kind, to look at and to test with. |
@@ -53,6 +54,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/mac.blood` | The Mac beyond the toolkit. |
 | `src/main.blood` | Starting up, and the loop. |
 | `src/md.blood` | Notes on disk and on the clipboard are Markdown. |
+| `src/md_typed.blood` | Reads what is typed in the quick capture panel, with the editor's shortcuts. |
 | `src/menus.blood` | The commands and menus for blocks. |
 | `src/merge.blood` | Puts together two people's changes to one piece of text, so that neither's words are lost. |
 | `src/moment.blood` | A date the way Notion keeps one. |
@@ -74,6 +76,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/popview.blood` | Draws the lists and the calendar of `pop.blood`. |
 | `src/props.blood` | What the values of a database's columns look like, and how Notion writes them. |
 | `src/push.blood` | Works out what to tell Notion after an edit. |
+| `src/push_capture.blood` | The operations that add something to a page or database without knowing what is in it. |
 | `src/push_page.blood` | The operations behind the page menu. |
 | `src/push_side.blood` | The operations behind dragging pages in the sidebar, as Notion's own app sends them. |
 | `src/push_talk.blood` | The operations behind comments. |
@@ -119,6 +122,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `mac/shell.m` | Menus, dialogs, the clipboard, signing in, requests, pictures, reading SQLite. |
 | `mac/live.m` | The socket that says what changed. |
 | `mac/math.m` | Reads, sets and draws equations. |
+| `mac/capture.m` | The quick capture panel, and the keys that open it from any app. |
 | `mac/copy.m` | The offline copy's SQLite file and pictures. |
 | `mac/pdf.m` | Printing a page to PDF. |
 | `mac/spotlight.m` | Core Spotlight indexing and AppKit hooks for Spotlight results and `potion://` links. |

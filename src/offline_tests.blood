@@ -7,6 +7,11 @@ pub layer Wire: potion.mac.Mac needs { std.sys.Fs } {
     fn look(_how: i32) {}
     fn keys(_menus: str) {}
     fn listen(_on: bool) {}
+    /// What the panel is told is left in a file by its name. `/taken` says that another app has the keys.
+    fn capture(what: str, text: str) -> i32 {
+        let _ = try std.sys.Fs.write_atomic("/panel-$what", text)
+        if what == "keys" && text != "" && (try std.sys.Fs.exists("/taken")) is .Ok(true) { 1 } else { 0 }
+    }
     fn zone() -> str { "UTC" }
     fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
     fn spotlight(_what: str, _data: str) -> Option<str> { .None }

@@ -39,6 +39,7 @@ pub extern service Sys {
     fn keys(spec: [u8]) = "rn_keys"
     fn listen(on: i32) = "rn_listen"
     fn zone() -> i32 = "rn_zone"
+    fn capture(what: [u8], text: [u8]) -> i32 = "rn_capture"
     fn store(what: [u8], sql: [u8], a: [u8], b: [u8], c: [u8]) -> i32 = "rn_store"
     fn spotlight(what: [u8], data: [u8]) -> i32 = "rn_spotlight"
 }
@@ -100,6 +101,8 @@ pub service Mac {
     fn keys(menus: str)
     /// Takes the next key pressed, whatever it would do. `notion_reply` gives it as `around key`.
     fn listen(on: bool)
+    /// Tells the quick capture panel something, as `mac/capture.m` lists. It answers through `notion_reply`, as `around capture`.
+    fn capture(what: str, text: str) -> i32
     /// The name of the time zone, such as `Europe/Paris`.
     fn zone() -> str
     /// Reaches the offline copy, as `mac/copy.m` describes. Only `copy.blood` calls it.
@@ -167,6 +170,7 @@ pub layer Mac.Live: Mac needs { Sys } {
     fn look(how: i32) { Sys.look(how) }
     fn keys(menus: str) { Sys.keys(menus) }
     fn zone() -> str { if Sys.zone() == 1 { result() } else { "UTC" } }
+    fn capture(what: str, text: str) -> i32 { Sys.capture(what, text) }
     fn listen(on: bool) { Sys.listen(if on { 1 } else { 0 }) }
     fn store(what: str, sql: str, a: str, b: str, c: str) -> Option<str> { if Sys.store(what, sql, a, b, c) == 1 { .Some(result()) } else { .None } }
     fn spotlight(what: str, data: str) -> Option<str> { if Sys.spotlight(what, data) == 1 { .Some(result()) } else { .None } }
@@ -222,6 +226,7 @@ pub layer Mac.Absent: Mac {
     fn look(_how: i32) {}
     fn keys(_menus: str) {}
     fn listen(_on: bool) {}
+    fn capture(_what: str, _text: str) -> i32 { 0 }
     fn zone() -> str { "UTC" }
     fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
     fn spotlight(_what: str, _data: str) -> Option<str> { .None }

@@ -95,6 +95,7 @@ pub const INFO: i32 = 376
 pub const EXPORT_HTML: i32 = 377
 pub const EXPORT_PDF: i32 = 378
 pub const HISTORY: i32 = 379
+pub const CAPTURE: i32 = 380
 pub const COMMENT: i32 = 370
 pub const COMMENTS: i32 = 371
 
@@ -168,6 +169,7 @@ pub fn bar() -> str {
     line(mut m, NEW, "", "c:n", "New Page", "")
     line(mut m, NEW_TABLE, "", "cs:n", "New Database", "")
     line(mut m, SUBPAGE, "", "co:n", "New Page Inside This One", "")
+    line(mut m, CAPTURE, "", "co^:n", "Quick Capture…", "")
     m.push("-\n")
     line(mut m, TAB_NEW, "", "c:t", "New Tab", "")
     line(mut m, TAB_CLOSE, "", "c:w", "Close Tab", "")

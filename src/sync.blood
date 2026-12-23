@@ -4,9 +4,9 @@ namespace potion.sync
 
 /// One save, waiting its turn. Notion takes all of its operations or none. `ups` are the blocks it changes and
 /// those around them, which must still be there. `tried` says it may have arrived already, and
-/// `whole` that it goes as it is or not at all.
+/// `whole` that it goes as it is or not at all. `note` has the words of a quick capture, should Notion refuse it.
 @derive(std.Json)
-pub struct Tx { page: str = "", space: str = "", request: str = "", id: str = "", ops: Vec<str> = [], bases: Vec<potion.live.Base> = [], ups: Vec<str> = [], tried: bool = false, seen: Vec<Seen> = [], whole: bool = false }
+pub struct Tx { page: str = "", space: str = "", request: str = "", id: str = "", ops: Vec<str> = [], bases: Vec<potion.live.Base> = [], ups: Vec<str> = [], tried: bool = false, seen: Vec<Seen> = [], whole: bool = false, note: str = "" }
 
 /// The version a record had here when a save of it arrived. A newer one has that save in it.
 @derive(std.Json)
@@ -457,6 +457,7 @@ priv fn refused(mut s: potion.app.State) needs { std.sys.Fs } {
     s.net.stale = true
     let _ = s.net.hoped.remove(page)
     keep(mut s)
+    if not[0].note != "" { let words = not[0].note.clone(); potion.capture.turned_down(mut s, words); return }
     let .Some(x) = s.lib.live.lookup(page) else { s.notice = "Notion didn’t accept a change, so it was undone."; return }
     let id = s.lib.create(!(x.table is .None), "", s.now.ns)
     let .Some(i) = s.lib.index(id) else { return }

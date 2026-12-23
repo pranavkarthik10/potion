@@ -1,0 +1,300 @@
+/// Quick capture: a small panel over whatever is on screen, for writing something down in Notion. `mac/capture.m`
+/// draws it and takes the typing. What it offers, and what is sent where, is worked out here.
+namespace potion.capture
+
+/// What was chosen in the settings. Without a page in `to`, the last one used is where things go.
+@derive(std.Json)
+pub struct Choice { pub off: bool = false, pub to: potion.strip.Spot = potion.strip.Spot {} }
+
+/// What has to outlive the app. `now` is a place picked for this draft alone.
+@derive(std.Json)
+pub struct Saved { pub draft: str = "", pub last: potion.strip.Spot = potion.strip.Spot {}, pub now: potion.strip.Spot = potion.strip.Spot {} }
+
+pub struct Capture {
+    pub had: Saved = Saved {}
+    /// The panel shows.
+    pub open: bool = false
+    /// Why the keys don't work: 1 for another app, 2 for macOS, 3 for a key that isn't on this keyboard.
+    pub taken: i32 = 0
+    /// What is looked for, the places found, and what Notion was asked and answered.
+    q: str = ""
+    pub hits: Vec<potion.quick.Hit> = []
+    asked: str = ""
+    waiting: bool = false
+    found: Vec<potion.quick.Hit> = []
+    /// What the panel was last told of itself.
+    face: str = ""
+}
+
+priv const MOST: u64 = 40
+
+priv fn file(s: potion.app.State) -> str { "${s.lib.root}/.capture.json" }
+
+/// Reads the draft and the last place used.
+pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(file(s))
+    if text is .Some(t) { if (try std.json.decode<Saved>(t)) is .Ok(k) { s.around.grab.had = k.clone() } }
+}
+
+priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
+    if s.lib.root == "" || s.net.mute { return }
+    if (try potion.sync.write_private(file(s), std.json.encode(s.around.grab.had))) is .Err(e) { s.notice = "Couldn’t keep what you typed in Quick Capture: ${e.kind}." }
+}
+
+/// Gets the panel ready, once the app is up.
+pub fn begin(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.net.mute { return }
+    arm(mut s)
+    let _ = potion.mac.Mac.capture("draft", s.around.grab.had.draft)
+    show(mut s, true)
+}
+
+// ---- its keys
+
+pub fn key(s: potion.app.State) -> str { potion.keys.of(s.around.kept.keys, potion.cmd.CAPTURE) }
+
+/// Asks the Mac for the keys, or gives them back.
+pub fn arm(mut s: potion.app.State) needs { potion.mac.Mac } {
+    s.around.grab.taken = potion.mac.Mac.capture("keys", if s.around.kept.capture.off { "" } else { key(s) })
+}
+
+/// Why a key can't open the panel, or empty when it can. It is taken from every app, so it has to be a rare one.
+pub fn why_not(k: str) -> str {
+    let bad = potion.keys.why_not(k)
+    if bad != "" { return bad }
+    let mods = (try k.find(":")).ok() ?? 0
+    // F1 and the like work alone.
+    if mods == 1 { return "These keys work in every app, so use two of ⌘ ⌃ ⌥ ⇧." }
+    ""
+}
+
+/// What is wrong with the keys now, or empty.
+pub fn trouble(s: potion.app.State) -> str {
+    let name = potion.keys.shown(key(s))
+    match s.around.grab.taken {
+        0 => ""
+        1 => "Another app has taken $name. Choose other keys."
+        2 => "macOS uses $name itself. Choose other keys."
+        _ => "This keyboard doesn’t have $name. Choose other keys."
+    }
+}
+
+pub fn set_off(mut s: potion.app.State, off: bool) needs { potion.mac.Mac } { s.around.kept.capture.off = off; arm(mut s) }
+
+// ---- where it goes
+
+/// Where the draft goes: the place picked for it, the one chosen in the settings, or the last one used.
+pub fn to(s: potion.app.State) -> potion.strip.Spot {
+    let h = s.around.grab.had
+    let x = if h.now.id != "" { h.now.clone() } else if s.around.kept.capture.to.id != "" { s.around.kept.capture.to.clone() } else { h.last.clone() }
+    // It may be called something else by now.
+    if x.id != "" && s.lib.index(x.id) is .Some(i) { let t = s.title_of(i); if t != "" && !(s.lib.live.get_view(x.id) is .Some(it) && it.away) { x.name = t; x.icon = s.icon_of(i) } }
+    x
+}
+
+/// Why nothing can be added to a place, or empty when it can.
+pub fn why_closed(s: potion.app.State, x: potion.strip.Spot) -> str {
+    if !potion.sync.on(s) { return "Sign in to Notion in Potion first. What you type is kept." }
+    if x.id == "" { return "Choose where it goes." }
+    let name = if x.name == "" { "This page" } else { "“${x.name}”" }
+    if !s.net.spaces.contains(x.space) || x.block == "" || potion.notion.uuid_of(x.id) == "" { return "$name isn’t in this account. Choose another." }
+    if s.lib.index(x.id) is .Some(i) { if s.lib.notes[i].trashed { return "$name is in the Trash. Choose another." } }
+    if s.lib.live.get_view(x.id) is .Some(it) {
+        if it.dead { return "$name is in the Trash. Choose another." }
+        if it.locked { return "$name is locked. Choose another." }
+        if it.simple || it.stencil { return "Nothing can be added to $name. Choose another." }
+        // Notion doesn't have it yet, and what goes there is queued after it.
+        if it.fresh { return "$name is still empty and isn’t in Notion yet. Choose another." }
+    }
+    if s.net.over.is_dead(x.block) { return "$name is in the Trash. Choose another." }
+    if !s.net.over.may_edit(x.block) || !s.net.over.may_edit(potion.notion.uuid_of(x.id)) { return "You can’t edit $name. Choose another." }
+    ""
+}
+
+/// Whether a page or database here can be offered.
+pub fn takes(s: potion.app.State, id: str) -> bool {
+    let .Some(i) = s.lib.index(id) else { return false }
+    s.lib.notes[i].notion && !s.lib.notes[i].trashed && why_closed(s, potion.strip.spot(s, id)) == ""
+}
+
+/// The places whose names answer to what is typed, or the ones opened last.
+pub fn look(mut s: potion.app.State) {
+    let q = s.around.grab.q.trim()
+    let words = potion.quick.split(q)
+    let whole = std.text.lower(q)
+    let when = Map.new<str, i64>()
+    for v in s.tabs.seen { let _ = when.put(v.id.clone(), v.at) }
+    for v in s.around.visits { if v.at > (when.lookup(v.id) ?? 0) { let _ = when.put(v.id.clone(), v.at) } }
+    // The best names first, then what was opened last, then what changed last.
+    let order: Vec<(u64, i64, i64, u64)> = []
+    for i in 0..s.lib.notes.len() {
+        let m = s.lib.notes[i]
+        if !m.notion || m.trashed { continue }
+        let name = std.text.lower(m.title)
+        if !words.all({ w => name.contains(w) }) || !takes(s, m.id) { continue }
+        order.push((if q == "" { 0 } else { potion.quick.rank(m.title, whole, words) }, when.lookup(m.id) ?? 0, m.updated, i))
+    }
+    order.sort_by({ a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if a.1 != b.1 { if a.1 > b.1 { .Less } else { .Greater } } else if a.2 != b.2 { if a.2 > b.2 { .Less } else { .Greater } } else if a.3 < b.3 { .Less } else { .Greater } })
+    let out: Vec<potion.quick.Hit> = []
+    for (_r, _w, _u, i) in order {
+        if out.len() >= MOST { break }
+        let id = s.lib.notes[i].id.clone()
+        out.push(potion.quick.Hit { at: potion.strip.spot(s, id), path: potion.quick.path_of(s, id) })
+    }
+    if q != "" && s.around.grab.asked == q {
+        for f in s.around.grab.found {
+            if out.len() >= MOST { break }
+            if out.any({ h => h.at.id == f.at.id }) || why_closed(s, f.at) != "" { continue }
+            out.push(f.clone())
+        }
+    }
+    s.around.grab.hits = move out
+}
+
+/// What to send Notion's search to hear only of what this person may change.
+pub fn body(q: str, space: str) -> str { potion.quick.body(q, space, 30, false).replace("\"requireEditPermissions\":false", "\"requireEditPermissions\":true") }
+
+/// Asks Notion for places by name that aren't on this Mac, one question at a time.
+priv fn ask(mut s: potion.app.State) needs { potion.mac.Mac } {
+    let q = s.around.grab.q.trim()
+    if q == "" || q == s.around.grab.asked || s.around.grab.waiting || !potion.sync.on(s) { return }
+    s.around.grab.waiting = potion.mac.Mac.notion_post("search", body(q, potion.sync.home(s)), "around capture found")
+    s.around.grab.asked = move q
+    s.around.grab.found = []
+}
+
+priv fn found(mut s: potion.app.State, good: bool, body: str) needs { potion.mac.Mac } {
+    s.around.grab.waiting = false
+    s.around.grab.found = []
+    if good {
+        for h in potion.quick.read(s, body) {
+            // A database that doesn't say which one it shows can't be given a row.
+            if h.at.table && potion.notion.uuid_of(h.at.id) == h.at.block { continue }
+            s.around.grab.found.push(h.clone())
+        }
+    }
+    look(mut s)
+    list(s)
+    ask(mut s)
+}
+
+// ---- what the panel shows
+
+/// How the panel looks. `say` is why nothing can be sent, and `inks` are the colours in the order it wants them.
+@derive(std.Json)
+struct Face { name: str = "", icon: str = "", table: bool = false, ready: bool = false, can_pick: bool = false, say: str = "", key: str = "", dark: bool = false, inks: Vec<str> = [] }
+
+@derive(std.Json)
+struct Row { id: str = "", name: str = "", path: str = "", icon: str = "", table: bool = false }
+
+priv fn emoji(icon: str) -> str { if potion.emoji.any(icon) { icon.clone() } else { "" } }
+priv fn named(x: potion.strip.Spot) -> str { if x.name.trim() == "" && x.id != "" { "Untitled" } else { x.name.clone() } }
+priv fn hex(c: ui.Color) -> str {
+    let out: str = ""
+    for v in [c.r, c.g, c.b] { let n = ui.linear_to_srgb_u8(v).to_u64(); for d in [n / 16, n % 16] { out.push("0123456789abcdef"[d..d + 1]) } }
+    out
+}
+
+/// What the panel has to know, as JSON.
+pub fn face(s: potion.app.State) -> str {
+    let x = to(s)
+    let say = why_closed(s, x)
+    let k = potion.theme.ink(s.dark)
+    let inks: Vec<str> = []
+    // On a dark card the usual shade under the pointer doesn’t show.
+    for c in [if s.dark { k.card } else { k.paper }, k.text, k.soft, k.faint, k.rule, if s.dark { k.well } else { k.hover }, if s.dark { k.well } else { k.picked }, k.accent, k.on_accent, k.mono] { inks.push(hex(c)) }
+    std.json.encode(Face { name: named(x), icon: emoji(x.icon), table: x.table, ready: say == "", can_pick: potion.sync.on(s), say, key: if s.around.kept.capture.off { "" } else { potion.keys.shown(key(s)) }, dark: s.dark, inks })
+}
+
+/// Tells the panel how it looks now, if it is anything new.
+pub fn show(mut s: potion.app.State, always: bool) needs { potion.mac.Mac } {
+    let f = face(s)
+    if !always && f == s.around.grab.face { return }
+    let _ = potion.mac.Mac.capture("face", f)
+    s.around.grab.face = move f
+}
+
+/// The places found, as JSON.
+pub fn rows(s: potion.app.State) -> str {
+    let out: Vec<Row> = []
+    for h in s.around.grab.hits { out.push(Row { id: h.at.id.clone(), name: named(h.at), path: h.path.clone(), icon: emoji(h.at.icon), table: h.at.table }) }
+    std.json.encode(out)
+}
+priv fn list(s: potion.app.State) needs { potion.mac.Mac } { let _ = potion.mac.Mac.capture("list", rows(s)) }
+
+/// After every message: what is on screen follows what is known.
+pub fn follow(mut s: potion.app.State) needs { potion.mac.Mac } { if s.around.grab.open { show(mut s, false) } }
+
+// ---- what the panel says
+
+pub fn heard(mut s: potion.app.State, what: str, good: bool, body: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    match what {
+        "open" => { s.around.grab.open = true; show(mut s, true) }
+        "shut" => { s.around.grab.open = false; draft(mut s, body) }
+        "draft" => draft(mut s, body)
+        "find" => { s.around.grab.q = body.clone(); look(mut s); list(s); ask(mut s) }
+        "found" => found(mut s, good, body)
+        "pick" => pick(mut s, body)
+        "send" => {
+            let why = send(mut s, body)
+            if why == "" { s.around.grab.open = false }
+            let _ = potion.mac.Mac.capture(if why == "" { "done" } else { "sorry" }, why)
+            show(mut s, true)
+        }
+        _ => {}
+    }
+}
+
+priv fn draft(mut s: potion.app.State, text: str) needs { std.sys.Fs } {
+    if s.around.grab.had.draft == text { return }
+    s.around.grab.had.draft = text.clone()
+    keep(mut s)
+}
+
+priv fn pick(mut s: potion.app.State, id: str) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(h) = s.around.grab.hits.find_index({ h => h.at.id == id }) else { return }
+    s.around.grab.had.now = s.around.grab.hits[h].at.clone()
+    keep(mut s)
+    show(mut s, true)
+}
+
+/// What is typed as the app quits.
+pub fn last_words(mut s: potion.app.State) needs { potion.mac.Mac } { if !s.net.mute { let _ = potion.mac.Mac.capture("flush", "") } }
+
+/// Queues what was typed for the place it goes to, on disk before anything else. Returns why it can't be, or nothing.
+pub fn send(mut s: potion.app.State, text: str) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let x = to(s)
+    let why = why_closed(s, x)
+    if why != "" { draft(mut s, text); return why }
+    let p = potion.md.typed(text)
+    if p.blocks.is_empty() { return "There is nothing to send yet." }
+    // What is being typed in the same place goes first.
+    if s.dirty || s.hub.dirty { let _ = s.save() }
+    let now = s.now.ns / 1_000_000
+    let user = s.net.user.clone()
+    let raw = potion.notion.uuid_of(x.id)
+    let ops = if x.table { potion.push.add_row(mut s.net.maker, raw, x.space, p.blocks, p.links, user, now).0 }
+        else { potion.push.add_to(mut s.net.maker, raw, x.space, p.blocks, p.links, user, now) }
+    potion.sync.send_note(mut s, x.space, move ops, [x.block.clone()], text)
+    // A page here is drawn again with it, also while edits to it wait.
+    if s.net.out.any({ t => t.page == x.id }) && !s.net.redo.contains(x.id) { s.net.redo.push(x.id.clone()) }
+    potion.sync.expect_other(mut s, x.id)
+    s.net.stale = true
+    s.around.grab.had = Saved { last: x.clone() }
+    keep(mut s)
+    ""
+}
+
+/// Notion won't take something that was captured, so it becomes a note on this Mac.
+pub fn turned_down(mut s: potion.app.State, text: str) needs { std.sys.Fs } {
+    let id = s.lib.create(false, "", s.now.ns)
+    let .Some(i) = s.lib.index(id) else { return }
+    let p = potion.md.typed(text)
+    let blocks: Vec<potion.doc.Block> = [potion.doc.Block.plain(.Title, "Quick capture (not saved to Notion)")]
+    for b in p.blocks { blocks.push(b.clone()) }
+    let wrote = try s.lib.write_note(i, blocks, p.links, .Some(s.now.ns))
+    s.notice = if wrote is .Err(_) { "Notion didn’t accept what you captured, and a copy couldn’t be saved." } else { "Notion didn’t accept what you captured. It is kept as a separate note." }
+}
+
+/// The name of the place chosen in the settings.
+pub fn to_name(s: potion.app.State) -> str { let x = s.around.kept.capture.to; if x.id == "" { "Last one used" } else { named(x) } }

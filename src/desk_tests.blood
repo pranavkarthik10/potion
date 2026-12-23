@@ -281,6 +281,7 @@ priv layer Names: potion.mac.Mac {
     fn look(_how: i32) {}
     fn keys(_menus: str) {}
     fn listen(_on: bool) {}
+    fn capture(_what: str, _text: str) -> i32 { 0 }
     fn zone() -> str { "UTC" }
     fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
     fn spotlight(_what: str, _data: str) -> Option<str> { .None }

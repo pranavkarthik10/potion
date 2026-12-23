@@ -1,0 +1,52 @@
+/// What to tell Notion to add something to a page or database without knowing what is in it.
+namespace potion.push
+
+/// Lines that were in others, or not, as they can stand on their own: none is deeper than one inside the last.
+priv fn upright(blocks: [potion.doc.Block]) -> Vec<potion.doc.Block> {
+    let out: Vec<potion.doc.Block> = []
+    let most: u64 = 0
+    for b in blocks {
+        let x = b.clone()
+        x.src = ""
+        x.indent = std.num.min(x.indent, most)
+        most = if x.kind.is_list() { x.indent + 1 } else { x.indent }
+        out.push(move x)
+    }
+    out
+}
+
+/// Adds blocks after everything that is in a page by the time they arrive.
+pub fn add_to(mut mk: Maker, to: str, space: str, blocks: [potion.doc.Block], links: [str], who: str, now: i64) -> Vec<str> {
+    let there = blank(mut mk, space, "", "block", "")
+    there.raw = to.clone()
+    there.blocks[0].src = to.clone()
+    let lines: Vec<potion.doc.Block> = [there.blocks[0].clone()]
+    for b in upright(blocks) { lines.push(b.clone()) }
+    if lines.len() < 2 { return [] }
+    let made = page(mut mk, there, lines, links, who, now)
+    let first = made.item.blocks[1].src.clone()
+    let ops: Vec<str> = []
+    // The first goes after the last one there, which isn't known here. The others follow it.
+    for o in made.ops { ops.push(if o == insert(to, first, space, "") { append(to, first, space) } else { o.clone() }) }
+    ops
+}
+
+/// Adds a row to a database, named by the first line, with the others on its page. Returns its id too.
+pub fn add_row(mut mk: Maker, db: str, space: str, blocks: [potion.doc.Block], links: [str], who: str, now: i64) -> (Vec<str>, str) {
+    let x = blank(mut mk, space, db, "collection", "")
+    let ops = begin(x, who, now)
+    let title = x.blocks[0].clone()
+    let rest = blocks.to_vec()
+    // A line without words of its own, such as a rule, or a piece of code is no name.
+    if !rest.is_empty() && !(rest[0].kind is .Code | .Divider | .Page) && rest[0].text.trim() != "" {
+        let first = rest[0].clone()
+        let _ = rest.try_remove(0)
+        title.text = first.text.clone()
+        title.spans = first.spans.clone()
+    }
+    let lines: Vec<potion.doc.Block> = [move title]
+    for b in upright(rest) { lines.push(b.clone()) }
+    let made = page(mut mk, x, lines, links, who, now)
+    for o in made.ops { ops.push(o.clone()) }
+    (move ops, x.raw.clone())
+}

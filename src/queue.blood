@@ -110,7 +110,7 @@ pub fn part(mut s: potion.app.State) -> bool needs { potion.layout.Metrics, poti
     let n = Net { maker: s.net.maker.clone(), local: s.net.local.clone(), sealed: s.net.sealed, mute: s.net.mute, stale: true, doubt: true, sent: s.net.sent }
     s.net = move n
     let off = s.around.live.off
-    let next = potion.around.Around { kept: s.around.kept.clone(), tabs_due: true }
+    let next = potion.around.Around { kept: s.around.kept.clone(), grab: potion.capture.Capture { had: s.around.grab.had.clone(), taken: s.around.grab.taken, open: s.around.grab.open }, tabs_due: true }
     next.live.off = off
     s.around = move next
     s.tabs = potion.strip.Tabs {}
@@ -262,6 +262,16 @@ pub fn send_whole(mut s: potion.app.State, page: str, space: str, move ops: Vec<
     let request = s.net.maker.uuid()
     let id = s.net.maker.uuid()
     s.net.out.push(Tx { page: page.clone(), space: space.clone(), request: move request, id: move id, ops: move ops, bases: bases.to_vec(), ups: ups.to_vec(), whole: true })
+    keep(mut s)
+}
+
+/// Queues something captured outside any page. It has a line of its own in the queue, so that nothing that happens
+/// to other edits of the same page happens to it.
+pub fn send_note(mut s: potion.app.State, space: str, move ops: Vec<str>, ups: [str], note: str) needs { std.sys.Fs } {
+    if ops.is_empty() { return }
+    let request = s.net.maker.uuid()
+    let id = s.net.maker.uuid()
+    s.net.out.push(Tx { page: "capture $id", space: space.clone(), request: move request, id: move id, ops: move ops, ups: ups.to_vec(), whole: true, note: note.clone() })
     keep(mut s)
 }
 
