@@ -1,0 +1,129 @@
+/// A date the way Notion keeps one: a day, perhaps with a time, an end, a zone and a reminder.
+namespace potion.props
+
+@derive(Eq)
+pub struct Moment {
+    pub day: str = ""
+    pub time: str = ""
+    pub end: str = ""
+    pub end_time: str = ""
+    pub zone: str = ""
+    /// What else Notion says about it, as JSON.
+    rest: Vec<(str, str)> = []
+}
+
+/// Reads a cell: `2026-12-22T09:30/2026-12-24T18:00`.
+pub fn Moment.of(cell: str) -> Moment {
+    let m = Moment {}
+    let cut = (try cell.find("/")).ok() ?? cell.len()
+    let (d, t) = halves(cell[..cut])
+    m.day = move d
+    m.time = move t
+    if cut < cell.len() { let (e, u) = halves(cell[cut + 1..].clone()); m.end = move e; m.end_time = move u }
+    m
+}
+
+priv fn halves(x: str) -> (str, str) {
+    let cut = (try x.find("T")).ok() ?? x.len()
+    let day: str = x[..cut].clone()
+    let time: str = ""
+    if cut < x.len() { time.push(x[cut + 1..]) }
+    (move day, move time)
+}
+
+pub fn Moment.of_json(d: str) -> Moment { let got: Option<Moment> = try read_moment(d); got ?? Moment {} }
+
+priv fn read_moment(d: str) -> Moment fails { std.json.Bad } {
+    let m = Moment {}
+    let c = std.json.Cursor.new(d)
+    while c.next_field()? is .Some(f) {
+        let k = f.key_str()?
+        match k {
+            "type" => {}
+            "start_date" => m.day = f.value.as_str()?
+            "start_time" => m.time = f.value.as_str()?
+            "end_date" => m.end = f.value.as_str()?
+            "end_time" => m.end_time = f.value.as_str()?
+            "time_zone" => m.zone = f.value.as_str()?
+            _ => m.rest.push((move k, std.text.from_utf8_lossy(f.value.raw()?)))
+        }
+    }
+    m
+}
+
+pub fn Moment.cell(m: Moment) -> str {
+    if m.day == "" { return "" }
+    let out = m.day.clone()
+    if m.time != "" { out.push("T${m.time}") }
+    if m.end != "" { out.push("/${m.end}"); if m.end_time != "" { out.push("T${m.end_time}") } }
+    out
+}
+
+/// Takes on what another date says beyond its days and times.
+pub fn Moment.keep(mut m: Moment, old: Moment) {
+    if m.zone == "" && m.time != "" { m.zone = old.zone.clone() }
+    if m.rest.is_empty() { for (k, v) in old.rest { m.rest.push((k.clone(), v.clone())) } }
+}
+
+/// The piece of Notion text that holds it. Fields go shortest name first, which is the order Notion gives them back in.
+pub fn Moment.part(m: Moment) -> str {
+    let kind = if m.time != "" { if m.end != "" { "datetimerange" } else { "datetime" } } else if m.end != "" { "daterange" } else { "date" }
+    let fields: Vec<(str, str)> = [("type", q(kind)), ("start_date", q(m.day))]
+    if m.time != "" { fields.push(("start_time", q(m.time))) }
+    if m.end != "" { fields.push(("end_date", q(m.end))) }
+    if m.end != "" && m.end_time != "" { fields.push(("end_time", q(m.end_time))) }
+    if m.zone != "" && m.time != "" { fields.push(("time_zone", q(m.zone))) }
+    for (k, v) in m.rest { fields.push((k.clone(), v.clone())) }
+    fields.sort_by({ a, b => if a.0.len() != b.0.len() { if a.0.len() < b.0.len() { .Less } else { .Greater } } else { std.text.cmp(a.0, b.0) } })
+    let out: str = ""
+    for i in 0..fields.len() { if i > 0 { out.push(",") }; out.push("${q(fields[i].0)}:${fields[i].1}") }
+    "[\"‣\",[[\"d\",{$out}]]]"
+}
+
+// ---- how they read
+
+priv fn hour_text(time: str, format: str) -> str {
+    let h: Option<u64> = try std.text.parse_u64(time[..std.num.min(2u64, time.len())])
+    let .Some(x) = h else { return time.clone() }
+    if time.len() < 5 || format == "H:mm" || format == "HH:mm" { return time.clone() }
+    let h12 = if x % 12 == 0 { 12u64 } else { x % 12 }
+    "$h12:${time[3..5]} ${if x < 12 { "AM" } else { "PM" }}"
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// One day in a date format of Notion's.
+pub fn day_text(iso: str, format: str, now: potion.when.Now) -> str {
+    let .Ok(d) = (try std.time.parse_date(iso)) else { return iso.clone() }
+    let day = d.day.to_u64()
+    let month = d.month.to_u64()
+    match format {
+        "MMM d" | "short" => "${std.time.month_short(d.month)} $day"
+        "MM/DD/YYYY" => "${two(month)}/${two(day)}/${d.year}"
+        "DD/MM/YYYY" => "${two(day)}/${two(month)}/${d.year}"
+        "YYYY/MM/DD" => "${d.year}/${two(month)}/${two(day)}"
+        "YYYY-MM-DD" => iso.clone()
+        "MMM DD, YYYY" => "${std.time.month_short(d.month)} ${two(day)}, ${d.year}"
+        "relative" => {
+            let off = std.time.days_from_civil(d) - std.time.days_from_civil(potion.when.today(now))
+            if off == 0 { "Today" } else if off == 1 { "Tomorrow" } else if off == -1 { "Yesterday" }
+            else if off > 1 && off < 7 { "Next ${std.time.weekday_long(std.time.weekday(d))}" } else if off < -1 && off > -7 { "Last ${std.time.weekday_long(std.time.weekday(d))}" }
+            else { "${std.time.month_long(d.month)} $day, ${d.year}" }
+        }
+        _ => "${std.time.month_long(d.month)} $day, ${d.year}"
+    }
+}
+
+/// A date cell in words, as its column says to write it. A time format of one space hides the time.
+pub fn date_text(cell: str, date: str, time: str, now: potion.when.Now) -> str {
+    if cell == "" { return "" }
+    let m = Moment.of(cell)
+    let clock = time != " "
+    let out = day_text(m.day, date, now)
+    if m.time != "" && clock { out.push(" ${hour_text(m.time, time)}") }
+    if m.end == "" || (m.end == m.day && (m.end_time == "" || !clock)) { return out }
+    out.push(" → ")
+    if m.end != m.day { out.push(day_text(m.end, date, now)) }
+    if m.end_time != "" && clock { if m.end != m.day { out.push(" ") }; out.push(hour_text(m.end_time, time)) }
+    out
+}

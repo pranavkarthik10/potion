@@ -1,0 +1,212 @@
+/// Numbers the way Notion writes them, and what the line under a table works out.
+namespace potion.props
+
+/// A number format: its name in Notion and in words, what goes before the digits, and its decimals.
+pub struct Coin { pub id: str, pub name: str, pub sign: str = "", pub places: u64 = 2 }
+
+pub fn formats() -> Vec<Coin> {
+    let out: Vec<Coin> = [Coin { id: "number", name: "Number" }, Coin { id: "number_with_commas", name: "Number with commas" }, Coin { id: "percent", name: "Percent" }]
+    for (id, name, sign) in [("dollar", "US dollar", "$"), ("australian_dollar", "Australian dollar", "A$"), ("canadian_dollar", "Canadian dollar", "CA$"), ("singapore_dollar", "Singapore dollar", "SGD "), ("euro", "Euro", "€"), ("pound", "Pound", "£")
+        ("yen", "Yen", "¥"), ("ruble", "Ruble", "RUB "), ("rupee", "Rupee", "₹"), ("won", "Won", "₩"), ("yuan", "Yuan", "CN¥"), ("real", "Real", "R$"), ("lira", "Lira", "TRY "), ("rupiah", "Rupiah", "IDR "), ("franc", "Franc", "CHF ")
+        ("hong_kong_dollar", "Hong Kong dollar", "HK$"), ("new_zealand_dollar", "New Zealand dollar", "NZ$"), ("krona", "Krona", "SEK "), ("norwegian_krone", "Norwegian krone", "NOK "), ("mexican_peso", "Mexican peso", "MX$"), ("rand", "Rand", "ZAR ")
+        ("new_taiwan_dollar", "New Taiwan dollar", "NT$"), ("danish_krone", "Danish krone", "DKK "), ("zloty", "Zloty", "PLN "), ("baht", "Baht", "THB "), ("forint", "Forint", "HUF "), ("koruna", "Koruna", "CZK "), ("shekel", "Shekel", "₪")
+        ("chilean_peso", "Chilean peso", "CLP "), ("philippine_peso", "Philippine peso", "₱"), ("dirham", "Dirham", "AED "), ("colombian_peso", "Colombian peso", "COP "), ("riyal", "Riyal", "SAR "), ("ringgit", "Ringgit", "MYR ")
+        ("leu", "Leu", "RON "), ("argentine_peso", "Argentine peso", "ARS "), ("uruguayan_peso", "Uruguayan peso", "UYU "), ("peruvian_sol", "Peruvian sol", "PEN "), ("vietnamese_dong", "Vietnamese dong", "₫"), ("pakistani_rupee", "Pakistani rupee", "PKR "), ("nigerian_naira", "Nigerian naira", "NGN "), ("bitcoin", "Bitcoin", "₿")] {
+        let whole = id == "yen" || id == "won" || id == "vietnamese_dong" || id == "rupiah" || id == "forint" || id == "chilean_peso" || id == "colombian_peso" || id == "pakistani_rupee"
+        out.push(Coin { id: id.clone(), name: name.clone(), sign: sign.clone(), places: if whole { 0 } else { 2 } })
+    }
+    out
+}
+
+/// What goes before the digits, and how many decimals, for one format. `None` when it isn't money.
+priv fn coin(id: str) -> Option<(str, u64)> {
+    let sign: str = match id {
+        "dollar" => "$", "euro" => "€", "pound" => "£", "yen" => "¥", "rupee" => "₹", "won" => "₩", "yuan" => "CN¥"
+        "" | "number" | "number_with_commas" | "percent" => return .None
+        _ => {
+            for c in formats() { if c.id == id { return .Some((c.sign.clone(), c.places)) } }
+            return .None
+        }
+    }
+    .Some((move sign, if id == "yen" || id == "won" { 0 } else { 2 }))
+}
+
+/// `x` rounded to `places` decimals. `trim` drops noughts at the end, `commas` parts the thousands.
+pub fn fixed(x: f64, places: u64, trim: bool, commas: bool) -> str {
+    let neg = x < 0.0
+    let size = if neg { -x } else { x }
+    let scale: u64 = 1
+    let p: u64 = 0
+    // An f64 has no more than about 16 digits to give.
+    while p < places && size * scale.to_f64() < 9.0e14 { p += 1; scale *= 10 }
+    let grown = size * scale.to_f64() + 0.5
+    if !(grown < 1.0e18) { return "$x" }
+    let n = grown.to_u64()
+    let whole = "${n / scale}"
+    let out: str = if neg && n > 0 { "-" } else { "" }
+    for i in 0..whole.len() {
+        if commas && i > 0 && (whole.len() - i) % 3 == 0 { out.push(",") }
+        out.push(whole[i..i + 1])
+    }
+    let tail = "${n % scale + scale}"[1..].clone()
+    if p == 0 { return out }
+    while p < places && !trim { tail.push("0"); p += 1 }
+    if trim { while tail.ends_with("0") { tail = tail[..tail.len() - 1].clone() } }
+    if tail != "" { out.push("."); out.push(tail) }
+    out
+}
+
+/// A number with no more digits than it needs.
+pub fn bare(x: f64) -> str { fixed(x, 12, true, false) }
+
+/// A number in one of Notion's formats. `places` is Notion's `precision_2` and so on.
+pub fn number_text(x: f64, format: str, places: str) -> str {
+    let set: Option<u64> = if places.starts_with("precision_") { try std.text.parse_u64(places[10..]) } else { .None }
+    if format == "percent" { return "${fixed(x * 100.0, set ?? 12, set is .None, false)}%" }
+    if coin(format) is .Some((sign, usual)) {
+        let digits = fixed(x, set ?? usual, false, true)
+        if format == "bitcoin" && set is .None { digits = fixed(x, 12, true, true) }
+        return if digits.starts_with("-") { "-$sign${digits[1..]}" } else { "$sign$digits" }
+    }
+    fixed(x, set ?? 12, set is .None, format == "number_with_commas")
+}
+
+/// What a cell shows, in words.
+pub fn shown(c: potion.table.Column, cell: str, now: potion.when.Now) -> str {
+    match c.kind {
+        .Date => date_text(cell, c.face.date, c.face.time, now)
+        .Number => {
+            let .Some(x) = potion.table.number(cell) else { return cell.clone() }
+            if wire(c) == "auto_increment_id" { return if c.face.prefix != "" { "${c.face.prefix}-${bare(x)}" } else { bare(x) } }
+            number_text(x, c.face.format, c.face.places)
+        }
+        .Check => if cell == "1" { "Yes" } else { "" }
+        _ => if wire(c) == "url" { short_url(cell) } else { cell.clone() }
+    }
+}
+
+/// An address without what every address has.
+pub fn short_url(u: str) -> str {
+    let t = u.clone()
+    for p in ["https://", "http://", "www."] { if t.starts_with(p) { t = t[p.len()..].clone() } }
+    if t.ends_with("/") { t = t[..t.len() - 1].clone() }
+    t
+}
+
+// ---- calculations
+
+/// What can be worked out for a column, as Notion's name, ours, and the menu it is under.
+pub fn calcs(c: potion.table.Column) -> Vec<(str, str, str)> {
+    let w = wire(c)
+    if w == "button" { return [] }
+    if c.kind is .Check {
+        return [("", "None", ""), ("count", "Count all", "Count"), ("checked", "Checked", "Count"), ("unchecked", "Unchecked", "Count"), ("percent_checked", "Percent checked", "Percent"), ("percent_unchecked", "Percent unchecked", "Percent")]
+    }
+    let out: Vec<(str, str, str)> = [("", "None", ""), ("count", "Count all", "Count"), ("count_values", "Count values", "Count"), ("unique", "Count unique values", "Count")]
+    if w == "location" { return out }
+    out.push(("empty", "Count empty", "Count"))
+    out.push(("not_empty", "Count not empty", "Count"))
+    out.push(("percent_empty", "Percent empty", "Percent"))
+    out.push(("percent_not_empty", "Percent not empty", "Percent"))
+    if c.kind is .Number && w != "auto_increment_id" { for (id, name) in [("sum", "Sum"), ("average", "Average"), ("median", "Median"), ("min", "Min"), ("max", "Max"), ("range", "Range")] { out.push((id.clone(), name.clone(), "More options")) } }
+    if c.kind is .Date { for (id, name) in [("earliest_date", "Earliest date"), ("latest_date", "Latest date"), ("date_range", "Date range")] { out.push((id.clone(), name.clone(), "Date")) } }
+    out
+}
+
+/// The word in front of a result.
+pub fn calc_name(id: str) -> str {
+    match id {
+        "count" => "Count", "count_values" => "Values", "unique" => "Unique", "empty" | "percent_empty" => "Empty", "not_empty" | "percent_not_empty" => "Not empty", "checked" | "percent_checked" => "Checked"
+        "unchecked" | "percent_unchecked" => "Unchecked", "sum" => "Sum", "average" => "Average", "median" => "Median", "min" => "Min", "max" => "Max", "range" => "Range"
+        "earliest_date" => "Earliest", "latest_date" => "Latest", "date_range" => "Range"
+        _ => ""
+    }
+}
+
+/// How many things a cell holds: each tag, person and page of a list is one.
+priv fn items(c: potion.table.Column, cell: str) -> Vec<str> {
+    let w = wire(c)
+    if w == "multi_select" || w == "person" || w == "relation" || w == "file" { return list(cell) }
+    if cell == "" { [] } else { [cell.clone()] }
+}
+
+priv fn share(k: u64, n: u64) -> str { if n == 0 { "0%" } else { "${fixed(k.to_f64() * 100.0 / n.to_f64(), 1, true, false)}%" } }
+
+/// Works out one calculation over some cells of a column, or nothing when it doesn't apply.
+pub fn calc(c: potion.table.Column, cells: [str], id: str, now: potion.when.Now) -> str {
+    let n = cells.len()
+    let filled: u64 = 0
+    let values: u64 = 0
+    let seen = Map.new<str, bool>()
+    for x in cells {
+        let each = items(c, x)
+        if !each.is_empty() { filled += 1 }
+        values += each.len()
+        for one in each { let _ = seen.put(one.clone(), true) }
+    }
+    match id {
+        "count" => return "$n"
+        "count_values" => return "$values"
+        "unique" => return "${seen.len()}"
+        "empty" | "unchecked" => return "${n - filled}"
+        "not_empty" | "checked" => return "$filled"
+        "percent_empty" | "percent_unchecked" => return share(n - filled, n)
+        "percent_not_empty" | "percent_checked" => return share(filled, n)
+        "earliest_date" | "latest_date" | "date_range" => return dates(c, cells, id, now)
+        "show_unique" => { let out: str = ""; for k in seen.keys() { if out != "" { out.push(", ") }; out.push(k) }; return out }
+        _ => {}
+    }
+    let xs: Vec<f64> = []
+    for x in cells { if potion.table.number(x) is .Some(v) { xs.push(v) } }
+    if figure(xs, id) is .Some(v) { number_text(v, c.face.format, c.face.places) } else { "" }
+}
+
+/// A calculation over plain numbers.
+pub fn figure(xs: [f64], id: str) -> Option<f64> {
+    if xs.is_empty() { return if id == "sum" { .Some(0.0) } else { .None } }
+    let sum: f64 = 0.0
+    let lo = xs[0]
+    let hi = xs[0]
+    for x in xs { sum += x; if x < lo { lo = x }; if x > hi { hi = x } }
+    let n = xs.len()
+    match id {
+        "sum" => .Some(sum)
+        "average" => .Some(sum / n.to_f64())
+        "min" => .Some(lo)
+        "max" => .Some(hi)
+        "range" => .Some(hi - lo)
+        "median" => {
+            let s = xs.to_vec()
+            s.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+            .Some(if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 })
+        }
+        _ => .None
+    }
+}
+
+priv fn dates(c: potion.table.Column, cells: [str], id: str, now: potion.when.Now) -> str {
+    let lo: str = ""
+    let hi: str = ""
+    for x in cells {
+        if x == "" { continue }
+        let m = Moment.of(x)
+        let last = if m.end != "" { m.end.clone() } else { m.day.clone() }
+        if lo == "" || std.text.cmp(m.day, lo) is .Less { lo = m.day.clone() }
+        if hi == "" || std.text.cmp(last, hi) is .Greater { hi = move last }
+    }
+    if lo == "" { return "" }
+    if id == "earliest_date" { return day_text(lo, c.face.date, now) }
+    if id == "latest_date" { return day_text(hi, c.face.date, now) }
+    let a = try std.time.parse_date(lo)
+    let b = try std.time.parse_date(hi)
+    if a is .Ok(x) { if b is .Ok(y) { return span(std.time.days_from_civil(y) - std.time.days_from_civil(x)) } }
+    ""
+}
+
+/// A number of days in the largest unit that fits.
+pub fn span(days: i64) -> str {
+    let d = days.to_f64()
+    let (n, unit) = if d >= 365.0 { (d / 365.0, "year") } else if d >= 30.0 { (d / 30.4, "month") } else { (d, "day") }
+    let t = fixed(n, 1, true, false)
+    "$t $unit${if t == "1" { "" } else { "s" }}"
+}

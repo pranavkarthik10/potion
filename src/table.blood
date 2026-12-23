@@ -18,6 +18,30 @@ pub struct Choice {
     pub tint: str = ""
 }
 
+/// A group of a status column's choices, by their ids.
+@derive(Eq, std.Json)
+pub struct Group { pub id: str = "", pub name: str = "", pub tint: str = "", pub has: Vec<str> = [] }
+
+/// How a column shows its cells, beyond their kind. Each is as Notion names it, and empty when Notion says nothing.
+@derive(Eq, std.Json)
+pub struct Face {
+    /// A number's format, how many decimals, and whether it is drawn as a bar or a ring.
+    pub format: str = ""
+    pub places: str = ""
+    pub meter: str = ""
+    pub tint: str = ""
+    pub most: f64 = 100.0
+    pub date: str = ""
+    pub time: str = ""
+    pub prefix: str = ""
+    pub groups: Vec<Group> = []
+    /// A relation's database, and the column that answers it there.
+    pub to: str = ""
+    pub back: str = ""
+    /// Room for only one page, file or person.
+    pub one: bool = false
+}
+
 @derive(Eq, std.Json)
 pub struct Column {
     pub name: str
@@ -29,7 +53,23 @@ pub struct Column {
     pub wire: str = ""
     /// Notion works this column out, or it holds something this app can't write.
     pub locked: bool = false
+    pub face: Face = Face {}
+    /// Left out of the view that is open.
+    pub hidden: bool = false
+    /// On a row's own page: `show`, `hide` or `hide_if_empty`.
+    pub shows: str = ""
+    /// What the line under the table works out, by Notion's name for it.
+    pub calc: str = ""
 }
+
+/// One piece of a value: what is shown for it, and what Notion holds. `icon` is a person's or page's picture.
+@derive(Eq, std.Json)
+pub struct Part { pub shown: str = "", pub json: str = "", pub icon: str = "" }
+
+/// What Notion holds for a cell, when its text alone doesn't say it: styles, people, files, pages, times.
+/// `text` is the cell as it was read, so a cell that says something else has been changed since.
+@derive(Eq, std.Json)
+pub struct Rich { pub col: str = "", pub text: str = "", pub parts: Vec<Part> = [] }
 
 @derive(Eq, std.Json)
 pub struct Row {
@@ -38,6 +78,9 @@ pub struct Row {
     pub page: str = ""
     /// Its id in Notion.
     pub id: str = ""
+    pub icon: str = ""
+    /// Only for cells that need it.
+    pub rich: Vec<Rich> = []
 }
 
 @derive(Eq, std.Json)
@@ -71,7 +114,8 @@ pub fn Table.settle(mut t: Table) {
     if t.columns.is_empty() { t.columns.push(Column { name: "Name", kind: .Text }) }
     let n = t.columns.len()
     for c in mut t.columns {
-        if c.width < 60 || c.width > 900 { c.width = 150 }
+        // Notion's narrowest is 32.
+        if c.width < 32 || c.width > 2000 { c.width = 150 }
         for o in mut c.options { o.color %= PALETTE }
     }
     for r in mut t.rows {

@@ -1,0 +1,38 @@
+namespace potion.figures_tests
+
+priv const NOW: potion.when.Now = potion.when.Now { ns: 1798000000000000000, offset: 0 }
+
+test "numbers are written in each format" {
+    assert potion.props.number_text(1234.5, "number", "") == "1234.5"
+    assert potion.props.number_text(1234567.0, "number_with_commas", "") == "1,234,567"
+    assert potion.props.number_text(0.425, "percent", "") == "42.5%"
+    assert potion.props.number_text(-1234.5, "dollar", "") == "-$1,234.50"
+    assert potion.props.number_text(1234.5, "yen", "") == "¥1,235"
+    assert potion.props.number_text(12.0, "franc", "") == "CHF 12.00"
+    assert potion.props.number_text(12.345, "euro", "precision_1") == "€12.3"
+    assert potion.props.number_text(3.0, "number", "precision_2") == "3.00"
+    assert potion.props.number_text(0.0, "number", "") == "0"
+    assert potion.props.bare(0.1 + 0.2) == "0.3"
+    assert potion.props.bare(-0.05) == "-0.05"
+}
+
+test "calculations count, add up and measure" {
+    let c = potion.table.Column { id: "a", name: "N", kind: .Number, wire: "number" }
+    let xs: Vec<str> = ["1", "", "4", "4"]
+    assert potion.props.calc(c, xs, "count", NOW) == "4"
+    assert potion.props.calc(c, xs, "count_values", NOW) == "3"
+    assert potion.props.calc(c, xs, "unique", NOW) == "2"
+    assert potion.props.calc(c, xs, "percent_empty", NOW) == "25%"
+    assert potion.props.calc(c, xs, "sum", NOW) == "9"
+    assert potion.props.calc(c, xs, "average", NOW) == "3"
+    assert potion.props.calc(c, xs, "median", NOW) == "4"
+    assert potion.props.calc(c, xs, "range", NOW) == "3"
+    let d = potion.table.Column { id: "d", name: "D", kind: .Date, wire: "date" }
+    let days: Vec<str> = ["2026-12-01", "2026-12-04/2026-12-11", ""]
+    assert potion.props.calc(d, days, "date_range", NOW) == "10 days"
+    let k = potion.table.Column { id: "k", name: "K", kind: .Check, wire: "checkbox" }
+    let ticks: Vec<str> = ["1", "", "1", ""]
+    assert potion.props.calc(k, ticks, "percent_checked", NOW) == "50%"
+    let empty: Vec<str> = []
+    assert potion.props.calc(k, empty, "percent_checked", NOW) == "0%"
+}
