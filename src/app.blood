@@ -605,7 +605,7 @@ pub fn State.show(mut s: State, id: str) needs { potion.layout.Metrics, std.sys.
         }
     }
     s.panes.births += 1
-    s.seen = Seen { born: s.panes.births }
+    s.seen = Seen { born: s.panes.births, lists: s.seen.lists, notes: s.seen.notes }
     s.join()
     potion.strip.arrived(mut s)
     if s.lib.notes.len() != had || s.seen.notes != s.lib.notes.len() { s.list() } else { s.pics_due = true }
