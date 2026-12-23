@@ -56,7 +56,7 @@ pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> 
 
 pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     // `quick=words+page:Title` opens something from `around.blood` over a scene.
-    let plus = if told.starts_with("quick") || told.starts_with("tabs") || told.starts_with("seek") || told.starts_with("talk") || told.starts_with("bin") || told.starts_with("info") || told.starts_with("move") { (try told.find("+")).ok() ?? told.len() } else { 0 }
+    let plus = if told.starts_with("quick") || told.starts_with("tabs") || told.starts_with("seek") || told.starts_with("talk") || told.starts_with("bin") || told.starts_with("info") || told.starts_with("clash") || told.starts_with("copy") || told.starts_with("move") { (try told.find("+")).ok() ?? told.len() } else { 0 }
     let scene = if plus == 0 { told.clone() } else { told[std.num.min(plus + 1, told.len())..].clone() }
     stage_page(mut s, scene, mut c)
     if plus > 0 { potion.around.stage(mut s, told[..plus], mut c) }

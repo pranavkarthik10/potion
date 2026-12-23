@@ -82,6 +82,8 @@ priv fn tab_marks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i
 priv fn panels(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     if s.around.quick is .Some(q) { quick(s, p, mut v, q) }
     if s.around.bin is .Some(q) { bin(s, p, mut v, q) }
+    if potion.review.at(s) is .Some(i) { review(s, p, mut v, i) }
+    if s.around.copy_card { copy_card(s, p, mut v) }
     if s.around.page.card && s.open != "" { page_card(s, p, mut v) }
 }
 
@@ -118,6 +120,7 @@ priv fn quick(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: po
                     if q.what == .Open { label(mut v, "c", "⌘↵  Open in new tab", .Hug, p.ink.soft, 12.0, ui.FACE_REGULAR) }
                     v.spacer("sp", .Fill, .Fixed(1.0))
                     if q.waiting { label(mut v, "d", "Searching Notion…", .Hug, p.ink.faint, 12.0, ui.FACE_REGULAR) }
+                    else if q.what == .Open && potion.copy.busy(s) { label(mut v, "d", potion.copy.state(s), .Hug, p.ink.faint, 12.0, ui.FACE_REGULAR) }
                 }
             }
         }

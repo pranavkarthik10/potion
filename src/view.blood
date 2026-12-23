@@ -122,7 +122,7 @@ pub fn draw(s: potion.app.State, mut v: ui.View<potion.app.Msg>) {
                 // Beside the text and not inside it, or the text would take its clicks.
                 if s.slash is .Some(open) { slash(s, p, mut v, open) }
                 if s.pop is .Some(o) { popover(s, p, mut v, o) }
-                if s.shows_tools() { tools(s, p, mut v) }
+                if s.shows_tools() && s.around.review is .None { tools(s, p, mut v) }
                 page_links(s, p, mut v)
                 seek(s, p, mut v)
                 if s.outlined && s.drag is .None { outline_list(s, p, mut v) }
@@ -297,6 +297,8 @@ priv fn toolbar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
         crumbs(s, p, mut v)
         v.stack("title", ui.Box { w: .Fill, h: .Fill }) { mut v => v.spacer("sp", .Fill, .Fill) }
         v.on_input { move ev => .Send(.Bar { ev: move ev }) }
+        let clashes = s.net.clash.len()
+        if clashes > 0 { word_button(mut v, p, "review", if clashes == 1 { "Review 1 change" } else { "Review $clashes changes" }, potion.cmd.REVIEW); gap(mut v, "g5", 10.0) }
         if s.index() is .Some(i) {
             let m = s.lib.notes[i]
             if m.trashed {

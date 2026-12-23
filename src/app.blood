@@ -1013,6 +1013,7 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         // As in Notion, ⌘K with nothing selected is quick find.
         potion.cmd.LINK if s.open == "" || s.is_table() || s.frozen() || (s.ed.sel.empty() && s.ed.link_at(s.ed.sel.lo()) == "") => potion.around.run(mut s, potion.cmd.QUICK, mut c)
         _ if id >= 350 && id < 400 => potion.around.run(mut s, id, mut c)
+        _ if id >= 470 && id < 500 => potion.review.run(mut s, id, mut c)
         _ => {
             // A property can be put back also while the rest of its page is on its way.
             if (id == potion.cmd.UNDO || id == potion.cmd.REDO) && !s.is_table() && potion.base.undo(mut s, id == potion.cmd.UNDO) { s.arrange(); return }
