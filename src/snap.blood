@@ -2,11 +2,14 @@
 namespace potion.snap
 
 /// A scene can end in clicks and drags to make first: `table@120,205` or `board@400,130>700,130`.
+/// `table@~120,205` only moves the pointer there.
 pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> u8 needs { ui.WindowHost, potion.mac.Mac, std.sys.Stdio, std.sys.Clock } {
     let mark = (try told.find("@")).ok() ?? told.len()
     let scene = told[..mark].clone()
     let taps: Vec<(f32, f32)> = []
     let at = mark + 1
+    let only = told[std.num.min(at, told.len())..].starts_with("~")
+    if only { at += 1 }
     while at < told.len() {
         let to = (try told.find_from(">", at)).ok() ?? told.len()
         let one = told[at..to].clone()
@@ -35,7 +38,7 @@ pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> 
             let n = if turns >= 3 { turns - 3 } else { 0u64 }
             if turns >= 3 && !taps.is_empty() && n <= taps.len() {
                 let (x, y) = taps[std.num.min(n, taps.len() - 1)]
-                let kind: u32 = if n == 0 { 4 } else if n == taps.len() { 5 } else { 3 }
+                let kind: u32 = if only { 3 } else if n == 0 { 4 } else if n == taps.len() { 5 } else { 3 }
                 r.with_window(ui.app.MAIN) { mut w =>
                     if n == 0 { let _ = w.post_event(3, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32()) }
                     let _ = w.post_event(kind, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32())

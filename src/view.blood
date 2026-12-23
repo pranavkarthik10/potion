@@ -125,14 +125,16 @@ pub fn draw(s: potion.app.State, mut v: ui.View<potion.app.Msg>) {
 }
 
 // ---- small parts
+// `on_click` and `describe` go first inside a block: they belong to whatever was drawn last, which
+// after the block would be only its last child.
 
 priv fn tool(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, symbol: str, name: str, on: bool, id: i32) {
     let st = v.style(ui.Style { radius: 7.0, bg: if on { .Some(p.ink.picked) } else { .Some(ui.Color.clear()) }, hover_bg: .Some(if on { p.ink.picked } else { p.ink.hover }), pressed_bg: .Some(p.ink.well) })
     v.row(key, ui.Box { w: .Fixed(34.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(.Cmd { id })
+        v.describe(0, name)
         v.system_symbol("i", symbol, 20.0, 15.0, 1, ui.IconTint.Color { color: if on { p.ink.text } else { p.ink.soft } })
     }
-    v.on_click(.Cmd { id })
-    v.describe(0, name)
 }
 
 priv fn gap(mut v: ui.View<potion.app.Msg>, key: str, w: f32) { v.spacer(key, .Fixed(w), .Fixed(1.0)) }
@@ -167,7 +169,7 @@ priv fn sidebar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
             tool(mut v, p, "new", "square.and.pencil", "New page", false, potion.cmd.NEW)
         }
         v.row("lane", ui.Box { h: .Fixed(42.0), pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 12.0 } }) { mut v =>
-            let well = v.style(ui.Style { bg: .Some(if s.finding || s.find.value != "" { p.ink.well } else { ui.Color.clear() }), hover_bg: .Some(p.ink.hover), radius: 6.0 })
+            let well = v.style(ui.Style { bg: .Some(if s.finding || s.find.value != "" { p.ink.well } else if v.hover_within(v.scope_id().child("well")) { p.ink.hover } else { ui.Color.clear() }), radius: 6.0 })
             v.row("well", ui.Box { w: .Fill, h: .Fixed(30.0), align: .Center, style: well, pad: ui.Insets { left: 7.0, top: 0.0, right: 5.0, bottom: 0.0 } }) { mut v =>
                 v.system_symbol("glass", "magnifyingglass", 20.0, 13.5, 1, ui.IconTint.Color { color: p.ink.soft })
                 let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()), color: .Some(if s.find.value == "" { p.ink.soft } else { p.ink.text }), caret_ink: .Some(p.ink.text), font: ui.Font.sized(14.0, ui.FACE_MEDIUM), pad: ui.Insets.xy(5.0, 0.0) })
@@ -175,10 +177,10 @@ priv fn sidebar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
                 if s.find.value != "" {
                     let round = v.style(ui.Style { radius: 9.0, hover_bg: .Some(p.ink.hover) })
                     v.row("clear", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: round }) { mut v =>
+                        v.on_click(.ClearFind)
+                        v.describe(0, "Clear Search")
                         v.system_symbol("x", "xmark.circle.fill", 16.0, 12.0, 1, ui.IconTint.Color { color: p.ink.soft })
                     }
-                    v.on_click(.ClearFind)
-                    v.describe(0, "Clear Search")
                 }
             }
         }
@@ -203,6 +205,8 @@ priv fn sidebar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
                 let icon: str = ""
                 if k is .Some(n) { name = if n < s.net.names.len() { s.net.names[n].clone() } else { "Notion" }; if n < s.net.icons.len() { icon = s.net.icons[n].clone() } }
                 v.row("space", ui.Box { w: .Fill, h: .Fixed(30.0), align: .Center, style: st, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                    v.on_click(.Cmd { id: potion.cmd.SPACES })
+                    v.describe(0, "Switch workspace")
                     v.stack("i", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
                         if icon != "" && potion.emoji.any(icon) { glyph(s, p, mut v, icon, false, 1.0, 1.0, 18.0) }
                         else if k is .Some(_) {
@@ -217,8 +221,6 @@ priv fn sidebar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
                     v.system_symbol("down", "chevron.down", 14.0, 9.5, 2, ui.IconTint.Color { color: p.ink.soft })
                     v.spacer("sp", .Fill, .Fixed(1.0))
                 }
-                v.on_click(.Cmd { id: potion.cmd.SPACES })
-                v.describe(0, "Switch workspace")
             } else { v.spacer("sp", .Fill, .Fixed(1.0)) }
             tool(mut v, p, "trash", if s.trash { "arrow.uturn.backward" } else { "trash" }, if s.trash { "Back to pages" } else { "Trash" }, s.trash, potion.cmd.SHOW_TRASH)
         }
@@ -325,23 +327,23 @@ priv fn crumbs(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
         let w = std.num.min(v.measure_text(name, font) + 2.0, if k + 1 == path.len() { 260.0 } else { 150.0 })
         let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover), pressed_bg: .Some(p.ink.picked) })
         v.stack_at("crumb", k, ui.Box { w: .Fixed(w + 36.0), h: .Fixed(28.0), style: st }) { mut v =>
+            v.on_click(.Open { id: s.lib.notes[i].id.clone() })
+            v.describe(0, name)
             write(mut v, name, 29.0, 0.0, w, 28.0, p.ink.text, 14.0, ui.FACE_REGULAR)
             glyph(s, p, mut v, icon, table, 7.0, 5.5, 17.0)
             v.spacer("sp", .Fill, .Fill)
         }
-        v.on_click(.Open { id: s.lib.notes[i].id.clone() })
-        v.describe(0, name)
-        if k + 1 < path.len() { label(mut v, "slash$k", "/", .Hug, p.ink.faint, 14.0, ui.FACE_REGULAR); gap(mut v, "gs$k", 2.0) }
+        if k + 1 < path.len() { gap(mut v, "gb$k", 3.0); label(mut v, "slash$k", "/", .Hug, p.ink.faint, 14.0, ui.FACE_REGULAR); gap(mut v, "gs$k", 3.0) }
     }
 }
 
 priv fn word_button(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, name: str, id: i32) {
     let st = v.style(ui.Style { radius: 7.0, bg: .Some(p.ink.well), hover_bg: .Some(p.ink.picked) })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: st, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+        v.on_click(.Cmd { id })
+        v.describe(0, name)
         label(mut v, "t", name, .Hug, p.ink.text, 13.0, ui.FACE_MEDIUM)
     }
-    v.on_click(.Cmd { id })
-    v.describe(0, name)
 }
 
 /// A database's name, and the buttons under it.
@@ -366,9 +368,11 @@ priv fn database_head(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg
             v.spacer("sp", .Fill, .Fixed(1.0))
             if !s.frozen() {
                 let blue = v.style(ui.Style { radius: 6.0, bg: .Some(p.ink.accent), hover_bg: .Some(p.ink.accent.with_alpha(0.88)) })
-                v.row("add", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: blue, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => label(mut v, "t", "New", .Hug, p.ink.on_accent, 14.0, ui.FACE_MEDIUM) }
-                v.on_click(.Cmd { id: potion.cmd.ADD_ROW })
-                v.describe(0, if board { "New Card" } else { "New Row" })
+                v.row("add", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: blue, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.on_click(.Cmd { id: potion.cmd.ADD_ROW })
+                    v.describe(0, if board { "New Card" } else { "New Row" })
+                    label(mut v, "t", "New", .Hug, p.ink.on_accent, 14.0, ui.FACE_MEDIUM)
+                }
             }
         }
     }
@@ -383,11 +387,11 @@ priv fn tools(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
         v.row("panel", ui.Box { w: .Fixed(potion.app.TOOLS_W), h: .Fixed(38.0), align: .Center, style: st, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             let one = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover), pressed_bg: .Some(p.ink.well) })
             v.row("style", ui.Box { w: .Fixed(118.0), h: .Fixed(30.0), align: .Center, style: one, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.on_click(.Cmd { id: potion.cmd.MENU_STYLE })
+                v.describe(0, "Turn into")
                 label(mut v, "t", potion.cmd.kind_name(k), .Fill, p.ink.text, 13.5, ui.FACE_MEDIUM)
                 v.system_symbol("i", "chevron.down", 14.0, 9.0, 2, ui.IconTint.Color { color: p.ink.soft })
             }
-            v.on_click(.Cmd { id: potion.cmd.MENU_STYLE })
-            v.describe(0, "Turn into")
             tool(mut v, p, "b", "bold", "Bold", s.ed.has_style(potion.doc.BOLD), potion.cmd.BOLD)
             tool(mut v, p, "i", "italic", "Italic", s.ed.has_style(potion.doc.ITALIC), potion.cmd.ITALIC)
             tool(mut v, p, "u", "underline", "Underline", s.ed.has_style(potion.doc.UNDERLINE), potion.cmd.UNDERLINE)
@@ -402,12 +406,12 @@ priv fn tools(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
 priv fn half(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, name: str, symbol: str, on: bool, id: i32) {
     let st = v.style(ui.Style { radius: 14.0, bg: .Some(if on { p.ink.picked } else { ui.Color.clear() }), hover_bg: .Some(if on { p.ink.picked } else { p.ink.hover }) })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: st, pad: ui.Insets { left: 8.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+        v.on_click(.Cmd { id })
+        v.describe(0, name)
         v.system_symbol("i", symbol, 20.0, 12.5, 1, ui.IconTint.Color { color: if on { p.ink.text } else { p.ink.soft } })
         gap(mut v, "g", 4.0)
         label(mut v, "t", name, .Hug, if on { p.ink.text } else { p.ink.soft }, 14.0, ui.FACE_MEDIUM)
     }
-    v.on_click(.Cmd { id })
-    v.describe(0, name)
 }
 
 priv fn banner(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
@@ -417,10 +421,10 @@ priv fn banner(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
         if s.notice != "" {
             let round = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover) })
             v.row("x", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: round }) { mut v =>
+                v.on_click(.Dismiss)
+                v.describe(0, "Dismiss")
                 v.system_symbol("i", "xmark", 14.0, 11.0, 2, ui.IconTint.Color { color: p.ink.soft })
             }
-            v.on_click(.Dismiss)
-            v.describe(0, "Dismiss")
         }
     }
 }
@@ -747,13 +751,13 @@ priv fn slash(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, open:
                 let on = i == open.pick
                 let row = v.style(ui.Style { radius: 7.0, bg: .Some(if on { p.ink.picked } else { ui.Color.clear() }), hover_bg: .Some(if on { p.ink.picked } else { p.ink.hover }) })
                 v.row_at("item", i, ui.Box { w: .Fill, h: .Fixed(40.0), align: .Center, style: row, pad: ui.Insets.xy(8.0, 0.0), gap: 8.0 }) { mut v =>
+                    v.describe(0, open.found[i].name)
                     v.system_symbol("i", open.found[i].symbol, 24.0, 15.0, 1, ui.IconTint.Color { color: if on { p.ink.text } else { p.ink.soft } })
                     v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                         label(mut v, "a", open.found[i].name, .Fill, p.ink.text, 13.0, ui.FACE_MEDIUM)
                         label(mut v, "b", open.found[i].hint, .Fill, p.ink.soft, 11.0, ui.FACE_REGULAR)
                     }
                 }
-                v.describe(0, open.found[i].name)
             }
         }
         v.on_input { move ev => .Send(.Menu { ev: move ev }) }

@@ -1405,8 +1405,8 @@ priv fn State.pick_space(mut s: State) needs { potion.layout.Metrics, potion.mac
 priv fn State.sidebar(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     match ev.kind {
         .Wheel { dy, .. } => { s.side_scroll = clamp(s.side_scroll + dy, s.rows_h - s.side_view_h()); s.side_hover = s.any_at(ev.y) }
-        .Move => { s.side_hover = s.any_at(ev.y); s.side_x = ev.x; s.cursor = .Default }
-        .Leave => s.side_hover = .None
+        .Move => { s.side_hover = s.any_at(ev.y); s.side_x = ev.x; s.cursor = if s.side_hover is .Some(h) && (s.rows[h].head == "" || s.rows[h].key != "") { .Pointer } else { .Default } }
+        .Leave => { s.side_hover = .None; s.cursor = .Default }
         .Focus => { s.typing = false; s.finding = false }
         .Down { button, .. } => {
             if s.head_at(ev.y) is .Some(h) {
