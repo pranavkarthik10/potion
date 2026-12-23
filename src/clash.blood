@@ -1,0 +1,428 @@
+/// Changes made to the same thing both here and in Notion. Those in different places are put together. The
+/// others are kept, both of them, until someone chooses.
+namespace potion.clash
+
+/// One of them. `key` says what of the record it is, as `Rec.value` reads it.
+@derive(std.Json)
+pub struct Clash {
+    pub id: str = ""
+    pub table: str = "block"
+    pub key: str = ""
+    /// The page it is on, as a note, and its workspace.
+    pub page: str = ""
+    pub space: str = ""
+    pub was: str = ""
+    pub mine: str = ""
+    pub theirs: str = ""
+    pub at: i64 = 0
+}
+
+/// Which to keep.
+@derive(Eq, Copy)
+pub enum Pick { Mine, Theirs, Both }
+
+priv fn made_in(ops: [str]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for o in ops {
+        if !o.contains("\"set\"") { continue }
+        let t = potion.tree.parse(o)
+        if t.word("command") == "set" && t.at("path").items().is_empty() { out.push((t.at("pointer").word("table"), t.at("pointer").word("id"))) }
+    }
+    out
+}
+
+/// Two values that say the same.
+priv fn same(a: str, b: str) -> bool { a == b || (nothing(a) && nothing(b)) }
+priv fn nothing(v: str) -> bool { v == "" || v == "null" || v == "[]" || v == "[[\"\"]]" || v == "[[\"No\"]]" }
+
+priv fn space_record(t: str) -> bool { t == "page" || t == "collection_view_page" || t == "collection_view" || t == "alias" }
+
+/// A record as the pages on show were made from it.
+priv fn shown(mut s: potion.app.State, table: str, id: str, ops: [str]) -> Option<potion.notion.Rec> {
+    potion.sync.find_spots(mut s)
+    s.net.over.shown(s.net.local, s.net.spots, table, id, ops)
+}
+
+// ---- when an edit is saved
+
+/// What some operations change, as it was in the page they were made to, and the blocks that have to be
+/// there for them to make sense.
+pub fn made_from(mut s: potion.app.State, x: potion.notion.Item, ops: [str]) -> (Vec<potion.live.Base>, Vec<str>) {
+    let out: Vec<potion.live.Base> = []
+    let ups: Vec<str> = []
+    let made = made_in(ops)
+    let ahead = potion.sync.under_way(s)
+    for o in ops {
+        let t = potion.tree.parse(o)
+        let table = t.at("pointer").word("table")
+        let id = t.at("pointer").word("id")
+        if (table != "block" && table != "collection") || made.any({ m => m.1 == id }) { continue }
+        let cmd = t.word("command")
+        let args = t.at("args")
+        let path = t.at("path").items()
+        let first = if path.is_empty() { "" } else { path[0].text() }
+        if table == "collection" {
+            if cmd == "set" && first == "name" && path.len() == 1 { add(mut s, mut out, table, id, "name", potion.merge.plain(potion.notion.json_of(args)), ahead) }
+            continue
+        }
+        around(x, id, mut ups)
+        if cmd == "replaceTextInBlock" {
+            let next = potion.merge.plain(potion.notion.json_of(args.at("textValue")))
+            let .Some(i) = x.blocks.find_index({ b => b.src == id }) else { add(mut s, mut out, table, id, "", next, ahead); continue }
+            let ver = match shown(mut s, table, id, []) { .Some(r) => r.version_of(), .None => 0i64 }
+            let b = potion.live.Base { id: id.clone(), was: potion.merge.plain(potion.push.segments(x.blocks[i], x.links)), next: move next, ver }
+            potion.live.note(mut s, b)
+            out.push(move b)
+        } else if cmd == "updateBlockPropertyValue" {
+            let to = args.at("primitiveOp").at("args")
+            for k in to.keys() { add(mut s, mut out, table, id, "properties\x01$k", valued(to.at(k)), ahead) }
+        } else if cmd == "update" && first == "format" {
+            for k in args.keys() { add(mut s, mut out, table, id, "format\x01$k", valued(args.at(k)), ahead) }
+        } else if cmd == "update" && path.is_empty() {
+            if !args.at("type").none() { add(mut s, mut out, table, id, "type", args.at("type").write(), ahead) }
+            if args.at("alive") == potion.tree.Tree.Yes(false) { going(mut s, mut out, id, id, ahead, 0) }
+        }
+    }
+    (move out, move ups)
+}
+
+priv fn valued(t: potion.tree.Tree) -> str { if t.none() { "" } else { t.write() } }
+
+priv fn add(mut s: potion.app.State, mut out: Vec<potion.live.Base>, table: str, id: str, key: str, next: str, ahead: [str]) {
+    // Without knowing what it was there is nothing to compare.
+    let .Some(r) = shown(mut s, table, id, ahead) else { return }
+    let was = r.value(key)
+    if same(was, next) && key != "" { return }
+    let ver = match shown(mut s, table, id, []) { .Some(z) => z.version_of(), .None => 0i64 }
+    let b = potion.live.Base { id: id.clone(), was: move was, next: next.clone(), table: table.clone(), key: key.clone(), ver }
+    potion.live.note(mut s, b)
+    out.push(move b)
+}
+
+/// A block that is deleted, and all in it. Pages go to the Trash, where nothing is lost.
+priv fn going(mut s: potion.app.State, mut out: Vec<potion.live.Base>, top: str, id: str, ahead: [str], deep: u64) {
+    if deep > 30 || out.len() > 600 { return }
+    let .Some(r) = shown(mut s, "block", id, ahead) else { return }
+    if space_record(r.kind_of()) { return }
+    let ver = match shown(mut s, "block", id, []) { .Some(z) => z.version_of(), .None => 0i64 }
+    out.push(potion.live.Base { id: id.clone(), was: r.value("alive"), key: "alive\x01$top", ver })
+    for k in r.kid_ids() { going(mut s, mut out, top, k, ahead, deep + 1) }
+}
+
+/// A block and those around it, up to its page.
+priv fn around(x: potion.notion.Item, id: str, mut ups: Vec<str>) {
+    let at = id.clone()
+    for _ in 0..40 {
+        if at == "" || ups.contains(at) { return }
+        ups.push(at.clone())
+        if at == x.raw { return }
+        let .Some(n) = x.nodes.get_view(at) else { return }
+        at = n.up.clone()
+    }
+}
+
+// ---- before a save goes
+
+/// The records to look at before a save goes, by table and id.
+pub fn asks(t: potion.sync.Tx) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for b in t.bases { if !out.any({ x => x.1 == b.id }) { out.push((b.table.clone(), b.id.clone())) } }
+    for u in t.ups { if !out.any({ x => x.1 == u }) { out.push(("block", u.clone())) } }
+    // What it made is there only if it arrived.
+    if t.tried { let made = made_in(t.ops); if !made.is_empty() { out.push(made[0].clone()) } }
+    out
+}
+
+/// Looks through the first save in line, given what Notion has now.
+pub fn settle(mut s: potion.app.State, fresh: potion.notion.Over) needs { std.sys.Fs } {
+    let t = s.net.out[0].clone()
+    if t.tried {
+        // All of it arrived or none, so one thing it made is proof enough.
+        let made = made_in(t.ops)
+        if !made.is_empty() { if fresh.version(made[0].0, made[0].1) >= 0 { potion.sync.passed(mut s); return } }
+    }
+    let was = t.ops.clone()
+    let clashes = s.net.clash.len()
+    for b in t.bases.clone() { one(mut s, fresh, mut t, b) }
+    let first = risen(mut s, fresh, t)
+    if first.is_empty() && t.ops == was && s.net.clash.len() == clashes { return }
+    // The page won't read back as it was left here.
+    potion.sync.expect_other(mut s, t.page)
+    for o in t.ops { first.push(o.clone()) }
+    t.ops = move first
+    s.net.out[0] = t.clone()
+    // With nothing left but the time, there is nothing to send.
+    if t.ops.all({ o => o.contains("\"args\":{\"last_edited_time\"") }) { potion.sync.passed(mut s) } else { potion.sync.keep_out(mut s) }
+}
+
+/// Blocks deleted elsewhere while something in them was changed here come back, words and all.
+priv fn risen(mut s: potion.app.State, fresh: potion.notion.Over, t: potion.sync.Tx) -> Vec<str> {
+    let out: Vec<str> = []
+    if t.ops.all({ o => o.contains("\"args\":{\"last_edited_time\"") }) { return out }
+    for u in t.ups {
+        if !fresh.is_dead(u) || t.ops.any({ o => o.contains(u) && o.contains("\"alive\"") }) { continue }
+        if space_record(fresh.kind(u)) { s.notice = "“${potion.merge.words(fresh.title_of(u))}” was deleted in Notion while you changed it. Your changes are in it, in the Trash."; continue }
+        for o in potion.push.revive(u, fresh.parent_of(u), t.space) { out.push(o.clone()) }
+    }
+    out
+}
+
+priv enum Sort { Words, Things, Choices, Whole }
+
+/// How two changes to a value can be put together.
+priv fn sort_of(mut s: potion.app.State, r: potion.notion.Rec, key: str) -> Sort {
+    if key == "" || key == "name" { return .Words }
+    if !key.starts_with("properties\x01") { return .Whole }
+    let k = key[11..]
+    let (up, within) = r.up_of()
+    if within != "collection" { return if r.kind_of() == "table_row" || k == "caption" || k == "description" || k == "title" { .Words } else { .Whole } }
+    let .Some(db) = shown(mut s, "collection", up, []) else { return .Whole }
+    match db.column(k).0 { "text" | "title" => .Words, "multi_select" => .Choices, "person" | "relation" => .Things, _ => .Whole }
+}
+
+priv fn one(mut s: potion.app.State, fresh: potion.notion.Over, mut t: potion.sync.Tx, b: potion.live.Base) {
+    let gone = b.key.starts_with("alive")
+    let key = if gone { "alive" } else { b.key.clone() }
+    let on = if gone { b.key[6..].clone() } else { b.id.clone() }
+    if s.net.clash.find_index({ c => c.id == on && c.table == b.table && c.key == key }) is .Some(i) {
+        // More of what already waits for a choice.
+        if !gone && s.net.clash[i].mine == b.was { s.net.clash[i].mine = b.next.clone(); t.ops = put(t.ops, b, .None); touch(mut s, b, t.space); return }
+    }
+    let ver = fresh.version(b.table, b.id)
+    if ver < 0 { return }
+    // The answer can lag behind what was heard already.
+    let got = if ver < s.net.over.version(b.table, b.id) { s.net.over.record(b.table, b.id) } else { fresh.record(b.table, b.id) }
+    let .Some(r) = got else { return }
+    let theirs = if ver <= b.ver { if gone { b.was.clone() } else { s.around.live.sent.lookup(b.name()) ?? b.was } } else { r.value(key) }
+    if gone {
+        if r.gone() || theirs == b.was || !t.ops.any({ o => o.contains(on) && o.contains("\"alive\":false") }) { return }
+        raise(mut s, mut t, potion.live.Base { id: on.clone(), was: b.was.clone(), key: "alive" }, potion.merge.plain(r.value("")))
+        return
+    }
+    // It can also lag behind the save before this one. Then what was sent is what Notion has.
+    if theirs != b.was && potion.live.knew(s, b, theirs) { theirs = s.around.live.sent.lookup(b.name()) ?? b.was }
+    let _ = s.around.live.sent.put(b.name(), b.next.clone())
+    if same(theirs, b.was) || same(theirs, b.next) { return }
+    let sort = sort_of(mut s, r, key)
+    // What was sent before may have arrived, and have been written on since. It isn't sent over that again.
+    if t.tried && sort is .Words && potion.merge.holds(b.was, b.next, theirs) {
+        t.ops = put(t.ops, b, .None)
+        potion.live.had(mut s, b, theirs)
+        let _ = s.around.live.sent.put(b.name(), theirs.clone())
+        return
+    }
+    let both = match sort {
+        .Words => if potion.merge.clash(b.was, theirs, b.next) { "" } else { potion.merge.text(b.was, theirs, b.next) }
+        .Things => potion.merge.lists(b.was, theirs, b.next, false)
+        .Choices => potion.merge.lists(b.was, theirs, b.next, true)
+        .Whole => ""
+    }
+    if both == "" && (sort is .Words | .Whole) { raise(mut s, mut t, b, theirs); return }
+    if both == b.next { return }
+    t.ops = put(t.ops, b, .Some(both.clone()))
+    potion.live.had(mut s, b, theirs)
+    potion.live.had(mut s, b, both)
+    let _ = s.around.live.sent.put(b.name(), move both)
+    s.around.live.merged += 1
+}
+
+priv fn touch(mut s: potion.app.State, b: potion.live.Base, space: str) { potion.sync.recheck(mut s, b.table, b.id, space) }
+
+/// Neither change goes over the other. Notion keeps its own for now, and what was written here is kept to choose from.
+priv fn raise(mut s: potion.app.State, mut t: potion.sync.Tx, b: potion.live.Base, theirs: str) {
+    let c = Clash { id: b.id.clone(), table: b.table.clone(), key: b.key.clone(), page: t.page.clone(), space: t.space.clone(), was: b.was.clone(), mine: b.next.clone(), theirs: theirs.clone(), at: s.now.ns }
+    t.ops = put(t.ops, b, .None)
+    touch(mut s, b, t.space)
+    // Later saves of the same thing are only a newer version of what was written here.
+    if b.key != "alive" {
+        for k in 1..s.net.out.len() {
+            let x = s.net.out[k].clone()
+            let .Some(i) = x.bases.find_index({ z => z.id == b.id && z.table == b.table && z.key == b.key }) else { continue }
+            c.mine = x.bases[i].next.clone()
+            x.ops = put(x.ops, b, .None)
+            let _ = x.bases.try_remove(i)
+            s.net.out[k] = move x
+        }
+    }
+    match s.net.clash.find_index({ z => z.id == c.id && z.table == c.table && z.key == c.key }) { .Some(i) => s.net.clash[i] = move c, .None => s.net.clash.push(move c) }
+    s.notice = "Something you changed was also changed in Notion. Both versions are kept: click Review to choose."
+}
+
+/// Has the operations say something else about one thing, or nothing.
+priv fn put(ops: [str], b: potion.live.Base, value: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let cut = (try b.key.find("\x01")).ok() ?? b.key.len()
+    let field = b.key[..cut].clone()
+    let k = b.key[std.num.min(cut + 1, b.key.len())..].clone()
+    let new = potion.tree.parse(value ?? "null")
+    for o in ops {
+        if !o.contains(b.id) { out.push(o.clone()); continue }
+        let t = potion.tree.parse(o)
+        let mine = t.at("pointer").word("id") == b.id && t.at("pointer").word("table") == b.table
+        let cmd = t.word("command")
+        let path = t.at("path").items()
+        let args = t.at("args")
+        if field == "alive" {
+            if mine && cmd == "update" && args.at("alive") == potion.tree.Tree.Yes(false) { continue }
+            if cmd == "removeChild" && args.word("id") == b.id { continue }
+        } else if !mine {}
+        else if field == "" { if cmd == "replaceTextInBlock" { if value is .Some(v) { out.push(potion.push.reworded(b.id, t.at("pointer").word("spaceId"), v)) }; continue } }
+        else if field == "name" { if cmd == "set" && path.len() == 1 && path[0].text() == "name" { if value is .Some(_) { t.set("args", new.clone()); out.push(potion.notion.json_of(t)) }; continue } }
+        else if field == "properties" && cmd == "updateBlockPropertyValue" {
+            let does = args.at("primitiveOp")
+            let to = does.at("args")
+            if to.keys().contains(k) {
+                if value is .Some(_) { to.set(k, new.clone()) } else { to.drop(k) }
+                if to.keys().is_empty() { continue }
+                does.set("args", move to)
+                args.set("primitiveOp", move does)
+                t.set("args", move args)
+                out.push(potion.notion.json_of(t))
+                continue
+            }
+        } else if cmd == "update" && ((field == "format" && path.len() == 1) || (field == "type" && path.is_empty())) {
+            let name = if field == "type" { "type" } else { k.clone() }
+            if args.keys().contains(name) {
+                if value is .Some(_) { args.set(name, new.clone()) } else { args.drop(name) }
+                if args.keys().is_empty() { continue }
+                t.set("args", move args)
+                out.push(potion.notion.json_of(t))
+                continue
+            }
+        }
+        out.push(o.clone())
+    }
+    out
+}
+
+// ---- choosing
+
+/// What Notion has now, for a choice that is about to be made. One that no longer matters goes.
+pub fn renew(mut s: potion.app.State) needs { std.sys.Fs } {
+    let left: Vec<Clash> = []
+    for c in s.net.clash {
+        let x = c.clone()
+        if s.net.over.record(c.table, c.id) is .Some(r) {
+            if c.key == "alive" { if r.gone() { continue }; x.theirs = potion.merge.plain(r.value("")) }
+            else if !r.gone() { x.theirs = r.value(c.key); if same(x.theirs, x.mine) { continue } }
+        }
+        left.push(move x)
+    }
+    if left.len() == s.net.clash.len() { s.net.clash = move left; return }
+    s.net.clash = move left
+    potion.sync.keep_out(mut s)
+}
+
+/// Whether both can be kept: a second line below, or one after the other.
+pub fn can_both(s: potion.app.State, c: Clash) -> bool {
+    if c.key == "name" { return true }
+    if c.key != "" && !c.key.starts_with("properties\x01") { return false }
+    let .Some(r) = s.net.over.record(c.table, c.id) else { return false }
+    if c.key == "" { return !r.gone() }
+    let (up, within) = r.up_of()
+    if within != "collection" { return r.kind_of() == "table_row" }
+    let .Some(db) = s.net.over.record("collection", up) else { return false }
+    db.column(c.key[11..]).0 == "text"
+}
+
+/// Both texts, with a stroke between them.
+priv fn joined(a: str, b: str) -> str {
+    let (x, y) = (potion.merge.plain(a), potion.merge.plain(b))
+    if x == "[]" { return y }
+    if y == "[]" { return x }
+    potion.merge.plain("${x[..x.len() - 1]},[\" / \"],${y[1..]}")
+}
+
+/// Does what was chosen. Everything typed must have been saved.
+pub fn choose(mut s: potion.app.State, i: u64, how: Pick) needs { std.sys.Fs } {
+    if i >= s.net.clash.len() || !potion.sync.on(s) { return }
+    let c = s.net.clash[i].clone()
+    if how == .Both && !can_both(s, c) { return }
+    let got = s.net.over.record(c.table, c.id)
+    let now = s.now.ns / 1_000_000
+    let ops: Vec<str> = []
+    let bases: Vec<potion.live.Base> = []
+    if how != .Theirs {
+        if c.key == "alive" {
+            let .Some(r) = got else { s.notice = "This line isn’t loaded yet. Open its page first."; return }
+            let (up, within) = r.up_of()
+            ops = potion.push.taken_out(c.id, c.space, up, within)
+        } else {
+            let value = c.mine.clone()
+            let line = false
+            if how == .Both {
+                if c.key == "" { if got is .Some(r) { line = !space_record(r.kind_of()) } }
+                if !line { value = joined(c.theirs, c.mine) }
+            }
+            if line {
+                if got is .Some(r) { ops = potion.push.beside(s.net.maker.uuid(), c.space, r.kind_of(), r.up_of().0, c.id, c.mine, s.net.user, now) }
+            } else {
+                if got is .Some(r) { if r.gone() { if r.up_of().1 == "block" { ops = potion.push.revive(c.id, r.up_of().0, c.space) } } }
+                let k = if c.key.contains("\x01") { c.key[((try c.key.find("\x01")).ok() ?? 0) + 1..].clone() } else { "" }
+                ops.push(match c.key {
+                    "" => potion.push.reworded(c.id, c.space, value)
+                    "name" => potion.push.renamed(c.id, c.space, value)
+                    "type" => potion.push.one_kind(c.id, c.space, value)
+                    _ => if c.key.starts_with("format") { potion.push.one_setting(c.id, c.space, k, value) } else { potion.push.one_prop(c.id, c.space, k, value) }
+                })
+                let ver = match got { .Some(r) => r.version_of(), .None => 0i64 }
+                bases.push(potion.live.Base { id: c.id.clone(), was: c.theirs.clone(), next: move value, table: c.table.clone(), key: c.key.clone(), ver })
+            }
+        }
+    }
+    let _ = s.net.clash.try_remove(i)
+    // The page is made anew, although this waits to be sent.
+    if !s.net.redo.contains(c.page) { s.net.redo.push(c.page.clone()) }
+    potion.sync.expect_other(mut s, c.page)
+    s.net.stale = true
+    if s.notice.contains("click Review") { s.notice = "" }
+    if ops.is_empty() { potion.sync.keep_out(mut s) } else { potion.sync.send_with(mut s, c.page, c.space, move ops, bases, []) }
+}
+
+// ---- in words
+
+/// What a value says, for someone to read.
+pub fn say(s: potion.app.State, c: Clash, value: str) -> str {
+    if c.key == "alive" && value == "" { return "Deleted" }
+    if c.key == "type" { return kind_name(potion.tree.parse(value).text()) }
+    if c.key.starts_with("format\x01") { let t = potion.tree.parse(value); return if t.none() { "None" } else if t is .Yes(y) { if y { "On" } else { "Off" } } else if t is .Text(w) { w.replace("_background", " background").replace("_", " ") } else { t.write() } }
+    let out: str = ""
+    for run in potion.tree.parse(value).items() {
+        let parts = run.items()
+        if parts.is_empty() { continue }
+        let w = parts[0].text()
+        if w != "‣" || parts.len() < 2 { out.push(w); continue }
+        let how = parts[1].items()
+        if how.is_empty() { continue }
+        let h = how[0].items()
+        if h.len() < 2 { continue }
+        let id = h[1].text()
+        out.push(match h[0].text() {
+            "u" => if s.net.people.find_index({ p => p.0 == id }) is .Some(k) { s.net.people[k].1.shown.clone() } else { "Someone" }
+            "p" => if s.net.over.glance(id) is .Some(g) { g.name.clone() } else { "A page" }
+            "d" => "${h[1].word("start_date")} ${h[1].word("start_time")}".trim().clone()
+            _ => w
+        })
+    }
+    if out == "Yes" && c.key == "properties\x01checked" { return "Ticked" }
+    if (out == "" || out == "No") && c.key == "properties\x01checked" { return "Not ticked" }
+    if out.trim() == "" { "Empty" } else { out }
+}
+
+priv fn kind_name(t: str) -> str {
+    match t { "text" => "Text", "header" => "Heading 1", "sub_header" => "Heading 2", "sub_sub_header" => "Heading 3", "bulleted_list" => "Bulleted list", "numbered_list" => "Numbered list", "to_do" => "To-do", "toggle" => "Toggle", "quote" => "Quote", "callout" => "Callout", "code" => "Code", _ => t.replace("_", " ") }
+}
+
+/// What it is that was changed: a column, a colour, or nothing more to say than which page it is on.
+pub fn about(s: potion.app.State, c: Clash) -> str {
+    if c.key == "alive" { return "Deleted here, changed in Notion" }
+    if c.key == "type" { return "Kind of block" }
+    if c.key == "name" { return "Title" }
+    if c.key.starts_with("format\x01") { let k = c.key[7..].clone(); return match k { "block_color" => "Colour", "page_icon" => "Icon", "page_cover" => "Cover", "page_font" => "Font", _ => k.replace("block_", "").replace("page_", "").replace("_", " ") } }
+    let .Some(r) = s.net.over.record(c.table, c.id) else { return "" }
+    if c.key == "" { return if space_record(r.kind_of()) { "Title" } else { "" } }
+    let k = c.key[11..].clone()
+    let (up, within) = r.up_of()
+    if within == "collection" { if s.net.over.record("collection", up) is .Some(db) { return db.column(k).1 } }
+    match k { "checked" => "Tick", "language" => "Language", "caption" => "Caption", _ => "" }
+}

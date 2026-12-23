@@ -2,13 +2,14 @@
 /// Everything goes through Notion's own private endpoints, with the session Potion signed in to.
 namespace potion.sync
 
-/// One save, waiting its turn. Notion takes all of its operations or none.
+/// One save, waiting its turn. Notion takes all of its operations or none. `ups` are the blocks it changes and
+/// those around them, which must still be there. `tried` says it may have arrived already.
 @derive(std.Json)
-pub struct Tx { page: str = "", space: str = "", request: str = "", id: str = "", ops: Vec<str> = [], bases: Vec<potion.live.Base> = [] }
+pub struct Tx { page: str = "", space: str = "", request: str = "", id: str = "", ops: Vec<str> = [], bases: Vec<potion.live.Base> = [], ups: Vec<str> = [], tried: bool = false }
 
 /// What has to outlive the app: who we are, and edits Notion hasn't had yet.
 @derive(std.Json)
-pub struct Kept { user: str = "", spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [] }
+pub struct Kept { user: str = "", spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [], done: Vec<Tx> = [], files: Vec<Upload> = [], clash: Vec<potion.clash.Clash> = [] }
 
 pub struct Net {
     pub maker: potion.push.Maker = potion.push.Maker {}
@@ -33,6 +34,21 @@ pub struct Net {
     /// Something changed that the notes don't show yet.
     pub stale: bool = false
     pub out: Vec<Tx> = []
+    /// Saves that arrived and are being read back, and changes made both here and in Notion, to choose from.
+    pub done: Vec<Tx> = []
+    pub clash: Vec<potion.clash.Clash> = []
+    /// Pages to be made anew although edits to them wait.
+    pub redo: Vec<str> = []
+    /// Edits waited when the app started.
+    woke: bool = false
+    /// The last try to put this on disk failed, and when to try again.
+    pub unkept: bool = false
+    keep_at: i64 = 0
+    /// What the last run kept can neither be read nor put aside, so it must not be written over.
+    sealed: bool = false
+    /// Where each of the Notion app's records is in `local`.
+    spots: Map<str, (u64, u64)> = Map.new()
+    spots_of: u64 = 0
     /// A save is on its way.
     busy: bool = false
     tries: u64 = 0
@@ -60,6 +76,7 @@ pub struct Net {
     pub files: Vec<Upload> = []
     pub marks: Vec<(str, str, str)> = []
     sent: u64 = 0
+    file_at: i64 = 0
 }
 
 /// Everything still to be sent, each save as a line: its workspace and its operations.
@@ -85,9 +102,7 @@ pub fn on(s: potion.app.State) -> bool { s.signed_in && s.net.user != "" }
 /// Picks up where the last run stopped.
 pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
     s.wake_tabs()
-    let text: Option<str> = try std.sys.Fs.read_text(file(s))
-    let .Some(t) = text else { return }
-    let .Ok(k) = (try std.json.decode<Kept>(t)) else { return }
+    let .Some(k) = kept_in(mut s) else { return }
     s.net.user = k.user.clone()
     s.net.spaces = k.spaces.clone()
     s.net.names = k.names.clone()
@@ -96,24 +111,25 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
     s.net.shared = k.shared.clone()
     s.net.icons = k.icons.clone()
     s.net.space = k.space.clone()
-    s.net.out = k.out.clone()
+    take_up(mut s, k)
 }
 
 priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
-    if s.lib.root == "" { return }
-    let k = Kept { user: s.net.user.clone(), spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone() }
-    if (try std.sys.Fs.write_durable(file(s), std.json.encode(k), .Ordered)) is .Err(e) { s.notice = "Couldn’t keep a copy of unsent changes: ${e.kind}." }
+    if s.lib.root == "" || s.net.sealed { return }
+    let k = Kept { user: s.net.user.clone(), spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone() }
+    s.net.unkept = false
+    if (try write_private(file(s), std.json.encode(k))) is .Err(e) {
+        s.net.unkept = true
+        s.net.keep_at = s.now.ns + 5 * SECOND
+        s.notice = "Couldn’t keep a copy of unsent changes: ${e.kind}."
+    }
 }
 
 // ---- sending
 
 /// Queues operations for Notion, on disk first.
 pub fn send(mut s: potion.app.State, page: str, space: str, move ops: Vec<str>) needs { std.sys.Fs } {
-    if ops.is_empty() { return }
-    let request = s.net.maker.uuid()
-    let id = s.net.maker.uuid()
-    s.net.out.push(Tx { page: page.clone(), space: space.clone(), request: move request, id: move id, ops: move ops })
-    keep(mut s)
+    send_with(mut s, page, space, move ops, [], [])
 }
 
 /// Turns the open page's edits into operations.
@@ -135,13 +151,11 @@ pub fn save(mut s: potion.app.State, i: u64) needs { std.sys.Fs } {
         else { for k in 0..s.ed.blocks.len() { s.ed.blocks[k].src = next.blocks[k].src.clone() } }
     }
     let space = next.space.clone()
-    let bases = potion.live.bases(mut s, x, ops)
+    let (bases, ups) = potion.clash.made_from(mut s, x, ops)
     s.lib.notes[i].seen_at = 1
     let table = !(next.table is .None)
     sent(mut s, move next)
-    let had = s.net.out.len()
-    send(mut s, id, space, move ops)
-    if s.net.out.len() > had && !bases.is_empty() { s.net.out[had].bases = move bases; keep(mut s) }
+    send_with(mut s, id, space, move ops, bases, ups)
     if !table && id == s.open { save_grids(mut s, now) }
     potion.base.follow(mut s, id, table)
 }
@@ -316,18 +330,13 @@ priv fn saved(mut s: potion.app.State, code: str, body: str) needs { std.sys.Fs 
     s.net.busy = false
     if s.net.out.is_empty() { return }
     if code == "200" {
-        let .Some(t) = s.net.out.try_remove(0) else { return }
-        s.net.tries = 0
-        if s.notice.starts_with("Couldn’t reach Notion") { s.notice = "" }
-        let _: Option<()> = try touched_by(t.ops, mut s.net.touched)
-        for x in std.mem.take(mut s.net.also) { if !s.net.touched.any({ y => y.1 == x.1 }) { s.net.touched.push(x.clone()) } }
-        s.net.checks = 0
-        s.net.sync_at = 0
-        keep(mut s)
+        passed(mut s)
         return
     }
     if code == "401" { sign_in_again(mut s); return }
     if (code == "400" || code == "403" || code == "404" || code == "413") && !body.contains("\"retryable\":true") { refused(mut s); return }
+    // It may have arrived all the same.
+    if code != "429" { s.net.out[0].tried = true }
     later(mut s)
 }
 
@@ -375,7 +384,10 @@ pub fn keep_out(mut s: potion.app.State) needs { std.sys.Fs } { keep(mut s) }
 priv fn refused(mut s: potion.app.State) needs { std.sys.Fs } {
     let page = s.net.out[0].page.clone()
     let left: Vec<Tx> = []
-    for t in s.net.out { if t.page == page { let _: Option<()> = try touched_by(t.ops, mut s.net.touched) } else { left.push(t.clone()) } }
+    let not: Vec<Tx> = []
+    for t in s.net.out { if t.page == page { let _: Option<()> = try touched_by(t.ops, mut s.net.touched); not.push(t.clone()) } else { left.push(t.clone()) } }
+    // On disk before it leaves the queue.
+    if !set_aside(mut s, not) { later(mut s); s.notice = "Notion didn’t accept a change, and it couldn’t be kept on this Mac. Potion will try again."; return }
     s.net.out = move left
     s.net.tries = 0
     s.net.sync_at = 0
@@ -451,6 +463,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
         if s.net.checks < 3 && !settled(s) { s.net.checks += 1; s.net.sync_at = s.now.ns + SECOND; return }
         s.net.touched = []
         s.net.hoped = Map.new()
+        read_back(mut s)
     } else if tag.starts_with("around ") { potion.around.heard(mut s, tag[7..].clone(), code, body) }
     else if tag.starts_with("people ") {
         if good { let _: Option<()> = try learn_members(mut s, tag[7..].clone(), body) }
@@ -495,13 +508,13 @@ priv fn settled(s: potion.app.State) -> bool {
 
 /// Whether the notes can be brought up to date without getting in the way of an edit.
 pub fn calm(s: potion.app.State) -> bool {
-    s.net.stale && !potion.page.in_past(s) && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.dirty && !s.hub.dirty && s.edit is .None && s.slash is .None && s.picker is .None && (if s.pop is .Some(p) { p.waits() } else { true }) && s.composing == 0 && s.drag == potion.app.Drag.None
+    s.net.stale && !potion.page.in_past(s) && !s.net.busy && ((s.net.out.is_empty() && s.net.touched.is_empty()) || held(s)) && !s.dirty && !s.hub.dirty && s.edit is .None && s.slash is .None && s.picker is .None && (if s.pop is .Some(p) { p.waits() } else { true }) && s.composing == 0 && s.drag == potion.app.Drag.None
 }
 
 pub fn fresh_items(mut s: potion.app.State) -> Vec<str> {
     s.net.stale = false
     s.around.live.sent = Map.new()
-    let haul = potion.notion.gather(s.net.local, s.net.over, s.net.keep)
+    let haul = gathered(mut s)
     s.net.people = haul.people.clone()
     let changed = s.lib.set_live(haul.items)
     for m in mut s.lib.notes { if m.notion { if s.lib.live.lookup(m.id) is .Some(x) { m.pinned = s.net.stars.contains(x.block.id) } } }

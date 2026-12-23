@@ -203,6 +203,7 @@ pub fn State.why_frozen(s: State) -> str {
     if !potion.sync.on(s) { return "Sign in to Notion to change this page. It’s in the File menu." }
     let .Some(x) = s.lib.live.get_view(m.id) else { return "" }
     if x.twice { return "This page shows the same synced block twice, so it can only be changed in Notion." }
+    if (x.away || x.partial) && s.around.live.off && !s.net.loaded.contains(m.id) { return "This page isn’t on this Mac yet. It will load when you’re online again." }
     if x.away { return if s.net.loaded.contains(m.id) { "This page couldn’t be loaded. It may have been deleted, or Notion can’t be reached." } else { "Loading this page from Notion…" } }
     if x.partial && !s.net.loaded.contains(m.id) { return "Loading the rest of this page from Notion…" }
     potion.page.why_frozen(s, x)
@@ -1724,6 +1725,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             potion.strip.keep(mut s)
             potion.page.tick(mut s)
             potion.copy.pump(mut s)
+            potion.sync.keep_again(mut s)
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }
         .Wake => {
@@ -1742,11 +1744,12 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             }
         }
         .Quit => {
-            if !s.net.files.is_empty() && !potion.mac.Mac.confirm("Quit while files are being uploaded?", "The ones that aren’t done will be left out of the page.", "Quit") { return }
             s.leave()
             potion.strip.leaving(mut s)
             s.around.tabs_due = true
             potion.strip.keep(mut s)
+            if s.net.unkept { s.net.keep_at = 0; potion.sync.keep_again(mut s) }
+            if s.net.unkept && !s.net.out.is_empty() && !potion.mac.Mac.confirm("Quit without saving?", s.notice, "Quit") { return }
             // Give the last edits a moment to go. They are on disk, so they go next time if not.
             if !s.dirty && potion.sync.on(s) && !s.net.out.is_empty() { s.net.quit_at = s.now.ns + 3_000_000_000 }
             else if !s.dirty || potion.mac.Mac.confirm("Quit without saving?", s.notice, "Quit") { c.quit() }

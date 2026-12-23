@@ -30,7 +30,7 @@ pub fn Kind.is_hold(k: Kind) -> bool { k is .Columns | .Column | .Box | .Group |
 pub fn Kind.is_raw(k: Kind) -> bool { k is .Code }
 
 /// A picture, bookmark, file or anything else with no text of its own.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Art {
     /// Notion's name for what it is.
     pub kind: str = ""

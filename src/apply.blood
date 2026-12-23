@@ -204,12 +204,29 @@ pub fn Over.record(o: Over, table: str, id: str) -> Option<Rec> { if o.at.lookup
 /// One thing a record says, always written the same way. `key` is empty for its text, or a field and what is
 /// wanted in it, parted by `\x01`.
 pub fn Rec.value(r: Rec, key: str) -> str {
-    if key == "" || key == "alive" { let t = potion.tree.parse(r.props).at("title"); return if t.none() { "[]" } else { potion.merge.plain(json(t)) } }
+    if key == "" { let t = potion.tree.parse(r.props).at("title"); return if t.none() { "[]" } else { potion.merge.plain(json(t)) } }
+    if key == "alive" {
+        // Everything someone could have written in it. Blocks in it are looked at one by one.
+        let props = potion.tree.parse(r.props)
+        let names = props.keys()
+        names.sort_by({ a, b => std.text.cmp(a, b) })
+        let out: str = ""
+        for k in names { let v = potion.merge.plain(json(props.at(k))); if v != "[]" && v != "[[\"No\"]]" { out.push("$k $v\n") } }
+        return out
+    }
     if key == "name" { return potion.merge.plain(r.name) }
     if key == "type" { return quoted(r.kind) }
     let .Ok(k) = (try key.find("\x01")) else { return "" }
     let v = potion.tree.parse(r.field(key[..k])).at(key[k + 1..])
     if v.none() { "" } else { v.write() }
+}
+pub fn Rec.kid_ids(r: Rec) -> Vec<str> { list_of(r.kids) }
+pub fn Rec.version_of(r: Rec) -> i64 { r.ver }
+/// Every record is on show as it is now, but for those of pages that wait.
+pub fn Over.shown_now(mut o: Over, still: Map<str, bool>) {
+    let left = Map.new<str, Rec>()
+    for k in o.before.keys() { if still.contains(k[2..]) { if o.before.lookup(k) is .Some(r) { let _ = left.put(k.clone(), r.clone()) } } }
+    o.before = move left
 }
 pub fn Rec.kind_of(r: Rec) -> str { r.kind.clone() }
 pub fn Rec.up_of(r: Rec) -> (str, str) { (r.up.clone(), r.within.clone()) }

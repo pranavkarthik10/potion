@@ -2,9 +2,11 @@
 namespace potion.sync
 
 /// A file on this Mac, as `mac/shell.m` describes it.
+@derive(std.Json)
 pub struct File { pub path: str = "", pub name: str = "", pub mime: str = "", pub size: u64 = 0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
 
 /// One file on its way. `what` is the thing it is for: a block's contents, or the page's icon or cover.
+@derive(std.Json)
 pub struct Upload { pub n: u64 = 0, pub page: str = "", pub block: str = "", pub what: str = "art", pub file: File = File {}, pub art: Option<potion.doc.Art> = .None, pub url: str = "", sent: bool = false }
 
 /// A key for the picture of a file that Notion doesn't have yet.
