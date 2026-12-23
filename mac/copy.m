@@ -280,7 +280,8 @@ int32_t rn_store(const uint8_t *w, uint64_t wn, const uint8_t *q, uint64_t qn, c
         if ([what isEqualToString:@"open"]) {
             __block int32_t ok = 0;
             __block BOOL made = NO;
-            g_gen += 1;
+            // Pictures asked for before the first opening belong in it.
+            if (dir_snap()) g_gen += 1;
             g_paused = NO;
             dispatch_sync(g_line, ^{ shut(); set_dir(with[0]); g_schema = sql; g_most = with[1].longLongValue * 1000 * 1000; g_pics = -1; ok = open_copy(&made); });
             give_text(made ? @"new" : @"old");
