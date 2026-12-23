@@ -270,7 +270,8 @@ priv fn toolbar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
             let m = s.lib.notes[i]
             if m.trashed {
                 word_button(mut v, p, "back", "Restore", potion.cmd.RESTORE)
-                if !m.notion { gap(mut v, "g2", 8.0); word_button(mut v, p, "erase", "Delete Forever…", potion.cmd.ERASE) }
+                gap(mut v, "g2", 8.0)
+                word_button(mut v, p, "erase", "Delete Forever…", potion.cmd.ERASE)
             } else {
                 label(mut v, "when", if s.dirty || !s.net.out.is_empty() { "Saving…" } else { "Edited ${potion.when.brief(s.now, m.updated)}" }, .Hug, p.ink.soft, 13.0, ui.FACE_REGULAR)
                 gap(mut v, "g3", 8.0)

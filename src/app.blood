@@ -635,7 +635,7 @@ pub fn State.say_unreadable(mut s: State) {
 
 
 /// Notices signing in and out, and takes in whatever Notion has answered.
-priv fn State.hear_notion(mut s: State) needs { potion.mac.Mac, std.sys.Fs } {
+priv fn State.hear_notion(mut s: State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let ready = potion.mac.Mac.notion_ready()
     if ready && !s.signed_in { let _ = potion.sync.ask_who() }
     s.signed_in = ready
@@ -758,7 +758,7 @@ priv fn State.trash_note(mut s: State, id: str) needs { potion.layout.Metrics, s
     let next = if id != s.open { "" } else if !s.trash && s.parent() is .Some(p) && !s.lib.notes[p].trashed { s.lib.notes[p].id.clone() } else { s.next_to(id) }
     if id == s.open { s.leave(); if s.dirty { return } }
     if s.lib.index(id) is .Some(i) {
-        if s.lib.notes[i].notion { potion.sync.trash(mut s, i, true) }
+        if s.lib.notes[i].notion { potion.sync.trash(mut s, i, true); potion.bin.binned(mut s, id) }
         else if s.lib.notes[i].seen_at != 0 {
             if (try s.lib.set_trashed(i, true)) is .Err(e) { s.complain("Couldn’t delete this page: ${e.kind}."); return }
         }
@@ -768,13 +768,14 @@ priv fn State.trash_note(mut s: State, id: str) needs { potion.layout.Metrics, s
 }
 
 /// Commands that act on a note, from the menu bar, the … button or the list.
-priv fn State.note_command(mut s: State, id: i32, on: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+pub fn State.note_command(mut s: State, id: i32, on: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     if on == s.open { let _ = s.save() }
     let .Some(i) = s.lib.index(on) else { potion.mac.Mac.beep(); return }
     if s.lib.notes[i].notion && id != potion.cmd.EXPORT && id != potion.cmd.REVEAL && !potion.sync.on(s) { potion.mac.Mac.beep(); s.complain("Sign in to Notion first. It’s in the File menu."); return }
     match id {
         potion.cmd.PIN if s.lib.notes[i].notion => { if !potion.sync.star(mut s, i) { potion.mac.Mac.beep() }; s.list() }
-        potion.cmd.ERASE if s.lib.notes[i].notion => s.complain("Notion keeps its own Trash. Empty it there to delete this for good.")
+        potion.cmd.ERASE if s.lib.notes[i].notion => if s.lib.notes[i].trashed && potion.bin.sure(s.title_of(i)) { potion.bin.wipe(mut s, potion.tabs.spot(s, on), "block") }
+        potion.cmd.RESTORE if s.lib.notes[i].notion => potion.bin.put_back(mut s, potion.tabs.spot(s, on), "block")
         potion.cmd.REVEAL if s.lib.notes[i].notion => {
             if s.lib.live.lookup(on) is .Some(x) { let _ = potion.mac.Mac.open_url("https://www.notion.so/${x.block.id.replace("-", "")}") }
         }
@@ -786,8 +787,7 @@ priv fn State.note_command(mut s: State, id: i32, on: str) needs { potion.layout
         potion.cmd.TRASH => if !s.lib.notes[i].trashed { s.trash_note(on) }
         potion.cmd.RESTORE => {
             let next = if on == s.open { s.next_to(on) } else { "" }
-            if s.lib.notes[i].notion { potion.sync.trash(mut s, i, false) }
-            else if (try s.lib.set_trashed(i, false)) is .Err(e) { s.complain("Couldn’t restore this page: ${e.kind}."); return }
+            if (try s.lib.set_trashed(i, false)) is .Err(e) { s.complain("Couldn’t restore this page: ${e.kind}."); return }
             if on == s.open && next != "" { s.show(next) } else if on == s.open { s.trash = false }
             s.list()
         }
@@ -851,6 +851,7 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         potion.cmd.SIGN_OUT => { potion.mac.Mac.notion_sign_out(); s.signed_in = false; s.net.user = ""; s.notice = "Signed out of Notion." }
         potion.cmd.SIDEBAR => { s.side = !s.side }
         potion.cmd.FIND => { s.side = true; s.typing = false; c.focus(ui.key("root").child("side").child("well").child("find")) }
+        potion.cmd.SHOW_TRASH if potion.sync.on(s) => if s.around.bin is .Some(_) { potion.around.shut(mut s, mut c) } else { potion.bin.open(mut s, mut c) }
         potion.cmd.SHOW_TRASH => {
             s.leave()
             if s.dirty { return }

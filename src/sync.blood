@@ -290,7 +290,7 @@ priv fn missing_rows(s: potion.app.State, id: str, body: str) -> Vec<(str, str, 
 }
 
 /// Takes in one answer, given as `tag status`, a new line, and the body.
-pub fn heard(mut s: potion.app.State, reply: str) needs { potion.mac.Mac, std.sys.Fs } {
+pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let line = (try reply.find("\n")).ok() ?? reply.len()
     let head = reply[0..line].clone()
     let body = if line < reply.len() { reply[line + 1..].clone() } else { "" }

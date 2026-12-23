@@ -244,7 +244,7 @@ pub fn note_menu(pinned: bool, trashed: bool, table: bool, notion: bool) -> str 
     let m: str = ""
     if trashed {
         line(mut m, RESTORE, "", "", "Restore", "arrow.uturn.backward")
-        if !notion { line(mut m, ERASE, "", "", "Delete Forever…", "trash") }
+        line(mut m, ERASE, "", "", "Delete Forever…", "trash")
         return m
     }
     line(mut m, PIN, "", "", if pinned { "Remove from Favorites" } else { "Add to Favorites" }, if pinned { "star.slash" } else { "star" })

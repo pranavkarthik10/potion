@@ -354,10 +354,10 @@ priv fn Index.lost(ix: Index, i: u64) -> bool {
 priv fn Index.is_note(ix: Index, i: u64) -> bool {
     let r = ix.recs[i]
     if r.t == "c" {
-        if ix.lost(i) { return false }
+        if ix.lost(i) && !ix.keep.contains(r.id) { return false }
         return match ix.blocks.lookup(r.up) { .Some(p) => !ix.recs[p].hide, .None => true }
     }
-    if r.t != "b" || r.hide || !(r.kind == "page" || r.kind == "table") || ix.lost(i) { return false }
+    if r.t != "b" || r.hide || !(r.kind == "page" || r.kind == "table") || (ix.lost(i) && !ix.keep.contains(r.id)) { return false }
     // A row with nothing inside it is only a row.
     !(r.within == "collection" && list_of(r.kids).is_empty() && ix.colls.lookup(r.up) is .Some(_) && !ix.keep.contains(r.id))
 }
@@ -412,6 +412,8 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
         let own = if r.t == "b" { ix.blocks.lookup(r.id) } else if r.t == "c" { ix.colls.lookup(r.id) } else { Option<u64>.None }
         if own != .Some(i) || !ix.is_note(i) { continue }
         let item = Item { id: note_id(r.id), parent: ix.parent(i), made: r.made * 1_000_000, edited: r.edited * 1_000_000, raw: r.id.clone(), space: r.space.clone(), block: ix.block_of(r) }
+        // Only a page opened from the Trash gets this far when it is deleted.
+        item.dead = !ix.keep.is_empty() && ix.keep.contains(r.id) && ix.lost(i)
         item.look.icon = ix.icon(r.id)
         item.look.cover = said(r.format, "page_cover")
         item.look.cover_at = amount(r.format, "page_cover_position")

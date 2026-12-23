@@ -441,6 +441,11 @@ static BOOL notion_host(NSString *h) {
     r.allHTTPHeaderFields = [NSHTTPCookie requestHeaderFieldsWithCookies:send];
     [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     if (self.user) [r setValue:self.user forHTTPHeaderField:@"x-notion-active-user-header"];
+    // Copying is done where the workspace is kept, which has to be named outside the body.
+    if ([name isEqualToString:@"duplicateSubtree"]) {
+        id source = [[NSJSONSerialization JSONObjectWithData:body options:0 error:nil] valueForKeyPath:@"request.source.spaceId"];
+        if ([source isKindOfClass:NSString.class]) [r setValue:source forHTTPHeaderField:@"x-notion-space-id"];
+    }
     [[self.session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
         NSString *text = err ? err.localizedDescription : ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"");

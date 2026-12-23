@@ -1,0 +1,51 @@
+/// The Trash: what it lists, putting back, and deleting for good.
+namespace potion.bin_tests
+
+priv const DEAD: str = "11111111-1111-4111-8111-111111111111"
+
+priv fn answer(alive: bool, ver: u64) -> str {
+    "{\"results\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"canDeleteFromTrash\":false,\"highlight\":{\"title\":\"Old <gzkNfoUU>plan</gzkNfoUU>\"}}],\"recordMap\":{\"block\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":{\"value\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"version\":$ver,\"type\":\"page\",\"alive\":$alive,\"properties\":{\"title\":[[\"Old plan\"]]},\"parent_id\":\"s\",\"parent_table\":\"space\",\"space_id\":\"s\"}}}}}}"
+}
+
+test "the Trash lists what Notion has, opens it read-only, and puts it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = potion.talk_tests.online("/bin")
+        let first = s.open.clone()
+        potion.around_tests.cmd(mut s, potion.cmd.SHOW_TRASH)
+        assert !(s.around.bin is .None) && s.open == first && !s.trash
+        potion.sync.heard(mut s, "around bin 200\n${answer(false, 5)}")
+        let .Some(p) = s.around.bin.clone() else { assert false; return }
+        assert p.rows.len() == 1 && p.rows[0].hit.at.name == "Old plan" && p.rows[0].hit.name_on == [(4, 8)]
+        // Notion said this one isn't ours to delete for good.
+        assert !p.rows[0].can_wipe && potion.bin.button(p.rows[0], potion.bin.buttons().1 + 4.0) == 0 && potion.bin.button(p.rows[0], potion.bin.buttons().0 + 4.0) == 1
+        potion.around_tests.send(mut s, .Around { m: .Bin { m: .List { ev: ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: 60.0, y: 20.0, rect: ui.Rect.new(0.0, 0.0, 420.0, 200.0), mods: ui.Mods {}, time_ns: 0 } } } })
+        let id = potion.notion.note_id(DEAD.clone())
+        assert s.open == id && s.around.bin is .None && s.frozen()
+        let _ = potion.sync.fresh_items(mut s)
+        assert s.lib.index(id) is .Some(i) && s.lib.notes[i].trashed && s.why_frozen().contains("Trash")
+        potion.sync.heard(mut s, "around back $id 200\n${answer(true, 6)}")
+        let _ = potion.sync.fresh_items(mut s)
+        assert s.lib.index(id) is .Some(k) && !s.lib.notes[k].trashed && !s.why_frozen().contains("Trash")
+        // Notion's list may still have it for a while.
+        potion.around_tests.cmd(mut s, potion.cmd.SHOW_TRASH)
+        potion.sync.heard(mut s, "around bin 200\n${answer(false, 5)}")
+        assert s.around.bin is .Some(b) && b.rows.is_empty()
+    }
+}
+
+test "a page deleted here is in the Trash at once, and gone after deleting it for good" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = potion.talk_tests.online("/bin2")
+        let id = s.open.clone()
+        potion.around_tests.cmd(mut s, potion.cmd.TRASH)
+        potion.around_tests.cmd(mut s, potion.cmd.SHOW_TRASH)
+        assert s.around.bin is .Some(p) && p.rows.len() == 1 && p.rows[0].hit.at.id == id
+        // A failure changes nothing.
+        potion.sync.heard(mut s, "around wiped $id 500\n")
+        assert s.around.bin is .Some(q) && q.rows.len() == 1 && !(s.lib.index(id) is .None)
+        potion.sync.heard(mut s, "around wiped $id 200\n{}")
+        assert s.around.bin is .Some(r) && r.rows.is_empty() && s.lib.index(id) is .None
+        potion.around_tests.send(mut s, .Around { m: .Shut })
+        assert s.around.bin is .None
+    }
+}

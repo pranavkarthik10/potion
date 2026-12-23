@@ -81,6 +81,7 @@ priv fn tab_marks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i
 /// What opens over the whole window. It has no width of its own, so it can sit first in the row.
 priv fn panels(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     if s.around.quick is .Some(q) { quick(s, p, mut v, q) }
+    if s.around.bin is .Some(q) { bin(s, p, mut v, q) }
 }
 
 priv fn quick(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: potion.quick.Panel) {

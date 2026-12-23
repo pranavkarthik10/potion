@@ -215,6 +215,7 @@ pub fn Library.set_live(mut l: Library, items: [potion.notion.Item]) -> Vec<str>
             changed.push(x.id.clone())
             if x.table is .Some(t) { m.describe_table(t) } else { m.describe(x.blocks) }
         }
+        if x.dead { m.trashed = true }
         m.parent = x.parent.clone()
         m.created = x.made
         m.updated = x.edited
