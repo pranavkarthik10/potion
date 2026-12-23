@@ -237,3 +237,16 @@ test "image cache evicts least recently used slots, preserves aliases, and skips
         assert s.pics.is_empty() && s.pics_size == 0 && s.pics_drop.len() == 3
     }
 }
+
+test "pictures asked for before there was a session, or a connection, are asked for again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        let url = "https://a.example/1.png"
+        s.ask_pic(url, "b", "sp", 100.0, 0.0, 0.0)
+        assert s.wants(url)
+        potion.sync.heard(mut s, "net 200\noff")
+        assert s.wants(url)
+        potion.sync.heard(mut s, "net 200\non")
+        assert !s.wants(url)
+    }
+}

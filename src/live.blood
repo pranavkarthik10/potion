@@ -105,7 +105,7 @@ pub fn heard(mut s: potion.app.State, tag: str, body: str) needs { potion.mac.Ma
         let was = s.around.live.off
         s.around.live.off = body == "off"
         // Back again: send what waited, and look at the page at once.
-        if was && !s.around.live.off { potion.sync.again(mut s) }
+        if was && !s.around.live.off { potion.sync.again(mut s); s.pics_again() }
         return
     }
     if body == "open" { s.around.live.open = true; if s.open != "" { potion.sync.reload(mut s, 0) }; return }

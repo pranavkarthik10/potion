@@ -764,6 +764,8 @@ priv fn State.hear_notion(mut s: State) needs { potion.layout.Metrics, potion.ma
     let ready = potion.mac.Mac.notion_ready()
     // Until Notion says whose session it is, nothing goes out.
     if ready && !s.signed_in { s.net.doubt = true; if !potion.sync.ask_who() { s.around.live.who_at = s.now.ns + 1_000_000_000 } }
+    // The session is found a moment after the first pictures were asked for.
+    if ready && !s.signed_in { s.pics_again() }
     s.signed_in = ready
     while potion.mac.Mac.notion_reply() is .Some(r) { potion.sync.heard(mut s, r) }
     while potion.mac.Mac.store("reply", "", "", "", "") is .Some(r) { potion.copy.told(mut s, r) }
@@ -850,6 +852,11 @@ pub fn State.ask_pic(mut s: State, url: str, block: str, space: str, max: f32, c
     let _ = s.asked.put(url.clone(), true)
     potion.mac.Mac.pic(picture_url(url, block, space), url, max, crop, at)
 }
+
+/// Whether a picture was asked for already.
+pub fn State.wants(s: State, url: str) -> bool { s.asked.contains(url) }
+/// Asks once more for the pictures that didn't come.
+pub fn State.pics_again(mut s: State) { s.asked = Map.new(); s.pics_due = true }
 
 /// Drops every cached picture and queues its renderer slot for release.
 pub fn State.clear_pics(mut s: State) {
