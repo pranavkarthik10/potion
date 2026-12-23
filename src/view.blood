@@ -646,7 +646,9 @@ priv fn media(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
     let m = if bl.art is .Some(_) { s.art_of(b) } else { potion.doc.Art { kind: "file", name: bl.target[std.num.min(cut + 1, bl.target.len())..].clone() } }
     let shown = s.shown_url(b)
     let writes = s.edit is .Some(e) && e.at == (potion.app.Spot.Caption { b })
-    if shown == "" && bl.art is .Some(_) && bl.src != "" && !s.net.files.any({ u => u.block == bl.src }) { hollow(p, mut v, m.kind, x, top, cw, h, on || s.zone(s.x, s.y) == (potion.app.Zone.Empty(b))); return }
+    // What Notion has no name for goes by its kind.
+    if m.name == "" { m.name = bl.target[std.num.min(cut + 1, bl.target.len())..].clone() }
+    if shown == "" && potion.shape.waits(m) && bl.src != "" && !s.net.files.any({ u => u.block == bl.src }) { hollow(p, mut v, m.kind, x, top, cw, h, on || s.zone(s.x, s.y) == (potion.app.Zone.Empty(b))); return }
     if on { fill(mut v, x - 4.0, top, cw + 8.0, h, p.ink.select, 4.0) }
     if m.kind == "image" {
         let (w, tall) = potion.shape.picture(m, cw)
@@ -682,7 +684,7 @@ priv fn media(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
     let own = if m.note != "" || writes { h - 26.0 } else { h }
     if !on { fill(mut v, x, top + 3.0, cw, own - 6.0, p.ink.code, 6.0) }
     mark(mut v, symbol, .Symbol, x + 10.0, top + own / 2.0 - 11.0, 22.0, p.ink.soft)
-    write(mut v, if m.url == "" && shown == "" { "Uploading ${m.name}…" } else if m.name == "" { m.url } else { m.name }, x + 40.0, top, cw - 50.0, own, p.ink.text, 14.0, ui.FACE_REGULAR)
+    write(mut v, if potion.shape.waits(m) && shown == "" { "Uploading ${m.name}…" } else if m.name == "" { m.url } else { m.name }, x + 40.0, top, cw - 50.0, own, p.ink.text, 14.0, ui.FACE_REGULAR)
     if m.note != "" || writes { caption(s, p, mut v, b, m.note, x, top + own - 2.0, cw) }
 }
 

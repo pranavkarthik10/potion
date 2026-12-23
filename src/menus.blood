@@ -152,7 +152,7 @@ pub fn block_menu(a: About) -> str {
             line(mut m, OPEN, "", "", "Open", "arrow.up.forward")
             if a.art == "bookmark" || a.art == "embed" { line(mut m, EDIT, "", "", "Edit Address…", "link") }
             if a.art == "file" || a.art == "pdf" || a.art == "video" || a.art == "audio" { line(mut m, REPLACE, "", "", "Replace…", "arrow.triangle.2.circlepath") }
-            line(mut m, CAPTION, "", "", "Caption", "text.below.photo")
+            if potion.shape.fills(a.art) { line(mut m, CAPTION, "", "", "Caption", "text.below.photo") }
             m.push("-\n")
         }
         if k is .Code { line(mut m, LANGUAGE, "", "", "Language…", "chevron.left.forwardslash.chevron.right"); line(mut m, COPY_CODE, "", "", "Copy Code", "document.on.document"); m.push("-\n") }

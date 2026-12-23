@@ -144,6 +144,7 @@ priv const TEXTS: [str; 8] = [
     "[[\"⁍\",[[\"e\",\"x^2\"]]]]", "[[\"two\\nlines\"]]", "[[\"link\",[[\"a\",\"https://a.b\"]]]]"
 ]
 priv const TYPES: [str; 15] = ["text", "text", "text", "header", "bulleted_list", "bulleted_list", "numbered_list", "to_do", "toggle", "quote", "code", "divider", "sub_header", "equation", "table_of_contents"]
+priv const ARTS: [str; 3] = ["image", "file", "bookmark"]
 priv const TONES: [str; 4] = ["red", "blue_background", "gray", "default"]
 
 priv fn fill(mut w: World, mut r: Dice, up: str, deep: u64) {
@@ -185,7 +186,7 @@ priv fn poke(mut e: potion.doc.Editor, mut r: Dice) {
     let one = std.num.max(std.num.min(p.b, e.blocks.len() - 1), 1)
     let (a, z) = if e.blocks.len() > 1 { e.whole(one, one) } else { (1u64, 1u64) }
     let near = r.pick(e.blocks.len())
-    match r.pick(30) {
+    match r.pick(37) {
         0 | 1 => e.go(p, false)
         2 | 13 => e.go(p, true)
         3 => e.insert("ab")
@@ -207,6 +208,38 @@ priv fn poke(mut e: potion.doc.Editor, mut r: Dice) {
         26 => e.set_ink(if r.pick(3) == 0 { "" } else { "blue_background" })
         27 => { let c = e.copy_blocks(); let links = e.links.clone(); e.paste(move c, links) }
         28 => { let _ = e.redo_once() }
+        // A picture, file or bookmark that is new, given its file, sized, captioned or emptied.
+        29 => { let k = ARTS[r.pick(3)].clone(); e.insert_atom(potion.doc.Block { kind: .Media, target: "\x01", art: .Some(potion.doc.Art { kind: move k }) }) }
+        30 | 31 => {
+            let n = r.pick(5)
+            for i in 0..e.blocks.len() {
+                let b = (near + i) % e.blocks.len()
+                let .Some(a) = e.blocks[b].art else { continue }
+                let new = a.clone()
+                if n == 0 { new.url = "attachment:${r.pick(9)}:a.png"; new.name = "a.png" }
+                if n == 1 { new.w = 100.0 + r.pick(500).to_f32(); new.ratio = 0.75 }
+                if n == 2 { new.note = if r.pick(2) == 0 { "" } else { "Say \"hi\"" } }
+                if n == 3 { new.fill = !new.fill; new.align = "left" }
+                if n == 4 { new.url = ""; new.name = "" }
+                e.alter(b, { mut x => x.art = .Some(new.clone()); x.target = "${new.url}\x01${new.name}" })
+                break
+            }
+        }
+        32 => {
+            let icon = if r.pick(3) == 0 { "" } else { "🌿" }
+            for i in 1..e.blocks.len() { if e.blocks[i].kind is .Box | .Callout { e.alter(i, { mut x => x.icon = icon.clone() }); break } }
+        }
+        33 => for i in 1..e.blocks.len() { if e.blocks[i].kind is .Math { e.alter(i, { mut x => x.target = "y_${near}" }); break } }
+        34 => for i in 1..e.blocks.len() {
+            if !(e.blocks[i].kind is .Columns) { continue }
+            let n = e.kids(i).len()
+            let shares: Vec<f32> = []
+            for k in 0..n { shares.push(if k == 0 { 1.5 } else { 0.75 }) }
+            e.set_shares(i, shares)
+            break
+        }
+        35 => e.dress({ mut k => k.icon = "🧪"; k.small = !k.small; k.font = "serif" })
+        36 => e.dress({ mut k => k.cover = if k.cover == "" { "https://a.b/cover.png" } else { "" }; k.wide = !k.wide; k.font = "" })
         _ => for b in mut e.blocks { if b.folds() { b.open = !b.open } }
     }
 }
@@ -234,15 +267,26 @@ priv fn shape(w: World, id: str, deep: u64) -> str {
     out
 }
 
+/// A page's print without the label a picture or file is given on this side from what is known of it.
+priv fn print(x: potion.notion.Item) -> u64 {
+    let y = x.clone()
+    for b in mut y.blocks { if !(b.art is .None) { b.target = "" } }
+    y.printed()
+}
+
+priv fn art(b: potion.doc.Block) -> str { if b.art is .Some(a) { "${a.kind} ${a.url} ${a.name} ${a.note} ${a.w} ${a.ratio} ${a.fill} ${a.align}" } else { "" } }
+
 /// Where two pages part ways.
 priv fn gap(x: potion.notion.Item, y: potion.notion.Item) -> str {
     let a = x.blocks
     let b = y.blocks
     for i in 0..std.num.min(a.len(), b.len()) {
+        if !(a[i].art is .None) && a[i].art == b[i].art && a[i].indent == b[i].indent { continue }
         if potion.doc.print_of(a[i..i + 1], x.links) == potion.doc.print_of(b[i..i + 1], y.links) { continue }
-        return "at $i: ${a[i].kind} ${a[i].indent} ${a[i].src} ${a[i].tone} '${potion.push.segments(a[i], x.links)}' ${a[i].target} ${a[i].icon} ${a[i].fold} ${a[i].share} vs ${b[i].kind} ${b[i].indent} ${b[i].src} ${b[i].tone} '${potion.push.segments(b[i], y.links)}' ${b[i].target} ${b[i].icon} ${b[i].fold} ${b[i].share}"
+        if !(a[i].art is .None) && !(b[i].art is .None) { return "at $i: ${art(a[i])} vs ${art(b[i])} ${a[i].indent} ${b[i].indent} ${a[i].tone} ${b[i].tone}" }
+        return "at $i: ${a[i].kind} ${a[i].indent} ${a[i].src} ${a[i].tone} '${potion.push.segments(a[i], x.links)}' ${a[i].target} ${a[i].icon} ${a[i].fold} ${a[i].share} ${art(a[i])} vs ${b[i].kind} ${b[i].indent} ${b[i].src} ${b[i].tone} '${potion.push.segments(b[i], y.links)}' ${b[i].target} ${b[i].icon} ${b[i].fold} ${b[i].share} ${art(b[i])}"
     }
-    "${a.len()} vs ${b.len()}"
+    "${a.len()} vs ${b.len()} ${x.look.icon} ${x.look.font} ${x.look.cover} / ${y.look.icon} ${y.look.font} ${y.look.cover}"
 }
 
 /// Says what went wrong first, or nothing.
@@ -263,6 +307,7 @@ priv fn chance(from: u64, to: u64) -> str fails { std.json.Bad } {
         let idle = potion.push.page(mut mk, item, item.blocks, item.links, "", 9).ops
         if !idle.is_empty() { return "$seed idle ${shape(w, top, 0)} ${idle[0]}" }
         let e = potion.doc.Editor.new(item.blocks.clone(), item.links.clone())
+        e.look = item.look.clone()
         e.go(potion.doc.Pos { b: 3, o: 2 }, false)
         let opened = potion.push.page(mut mk, item, e.blocks, e.links, "", 9).ops
         if !opened.is_empty() { return "$seed ${shape(w, top, 0)} ${opened[0]}" }
@@ -273,13 +318,14 @@ priv fn chance(from: u64, to: u64) -> str fails { std.json.Bad } {
                 if wrong != "" { return "$seed $wrong" }
             }
             let p = potion.push.page(mut mk, item, e.blocks, e.links, "", 9)
+            potion.push.dress(mut p, e.look, 9)
             for i in 0..e.blocks.len() { e.blocks[i].src = p.item.blocks[i].src.clone() }
             let was = shape(w, top, 0)
             w.play(p.ops)?
             if w.bad != "" { return "$seed ${w.bad}" }
             let back = w.read()
             // Everything the page shows is what Notion now has: words, order, depth, colours and all.
-            if back.print != p.item.print { return "$seed ${gap(back, p.item)} $was => ${shape(w, top, 0)}" }
+            if print(back) != print(p.item) { return "$seed ${gap(back, p.item)} $was => ${shape(w, top, 0)}" }
             // Saying it again changes nothing.
             let again = potion.push.page(mut mk, p.item, e.blocks, e.links, "", 9).ops
             if !again.is_empty() { return "$seed again ${again[0]}" }
@@ -288,6 +334,27 @@ priv fn chance(from: u64, to: u64) -> str fails { std.json.Bad } {
             if c.dead || c.up != other { return "$seed deleted the original" }
             item = p.item.clone()
         }
+        // Some of it goes to another page, and comes back.
+        if item.blocks.len() < 2 { continue }
+        let one = random.pick(item.blocks.len() - 1) + 1
+        let (a, z) = e.whole(one, one)
+        if a >= z || e.up(a) is .Some(_) { continue }
+        let roots: Vec<str> = []
+        for i in e.roots(a, z) { roots.push(item.blocks[i].src.clone()) }
+        let all: Vec<str> = []
+        for i in a..z { all.push(item.blocks[i].src.clone()) }
+        let gone = potion.push.give(item, other, roots, all, 9)
+        w.play(gone.ops)?
+        if w.bad != "" { return "$seed gave: ${w.bad}" }
+        let left = w.read()
+        if print(left) != print(gone.item) { return "$seed gave ${gap(left, gone.item)}" }
+        let .Some(o) = w.cells.lookup(other) else { return "$seed lost the other page" }
+        for r in roots { if !o.kids.contains(r) { return "$seed never got there" } }
+        let home = potion.push.page(mut mk, gone.item, item.blocks, item.links, "", 9)
+        w.play(home.ops)?
+        if w.bad != "" { return "$seed fetched: ${w.bad}" }
+        let whole = w.read()
+        if print(whole) != print(item) { return "$seed fetched ${gap(whole, item)}" }
     }
     ""
 }
@@ -332,4 +399,19 @@ test "typing sends one block, and moving a block sends only the move" {
     e.shift_blocks(true)
     let ops = potion.push.page(mut mk, item, e.blocks, e.links, "", 9).ops
     assert ops.len() == 3 && ops[0].contains("removeChild") && ops[1].contains("insertChildrenAfter")
+}
+
+test "a block of an unknown kind is never copied, and stays as it is" {
+    let w = World {}
+    let top = w.add("", "page", "[[\"Top\"]]")
+    let _ = w.add(top, "text", "[[\"a\"]]")
+    let button = w.add(top, "button", "[[\"Press\"]]")
+    let _ = w.add(button, "text", "[[\"in it\"]]")
+    let _ = w.add(top, "text", "[[\"z\"]]")
+    let item = w.read()
+    let e = potion.doc.Editor.new(item.blocks.clone(), item.links.clone())
+    assert e.has_page(2, 4) && !e.has_page(1, 2)
+    e.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 1, o: 0 }, caret: potion.doc.Pos { b: 4, o: 1 } })
+    let c = e.copy_blocks()
+    assert c.len() == 3 && c[1].text == "in it" && c[1].indent == 0
 }

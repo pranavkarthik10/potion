@@ -18,11 +18,16 @@ pub fn Inset.first(n: Inset) -> f32 { (if n.simple { 6.0 } else { 46.0 }) + (if 
 
 pub fn Inset.tall(n: Inset) -> f32 { n.first() + n.shown.to_f32() * potion.grid.LINE + (if n.simple { 8.0 } else { potion.grid.LINE + 10.0 }) }
 
+/// Whether it is still to be given its file or address. Kinds this app can't fill, such as buttons, never are.
+pub fn waits(m: potion.doc.Art) -> bool { m.url == "" && fills(m.kind) }
+
+pub fn fills(kind: str) -> bool { match kind { "image" | "video" | "audio" | "pdf" | "file" | "bookmark" | "embed" => true, _ => false } }
+
 /// Height of a picture, bookmark or file, in the width it has.
 pub fn tall(m: potion.doc.Art, wide: f32) -> f32 {
     match m.kind {
         "image" => { let (_w, h) = picture(m, wide); (if m.url == "" && m.w < 32.0 { 56.0 } else { h }) + (if m.note != "" { 28.0 } else { 0.0 }) + 12.0 }
-        "bookmark" => 118.0 + (if m.note != "" { 26.0 } else { 0.0 })
+        "bookmark" => (if m.url == "" { 56.0 } else { 118.0 }) + (if m.note != "" { 26.0 } else { 0.0 })
         _ => 46.0 + (if m.note != "" { 26.0 } else { 0.0 })
     }
 }

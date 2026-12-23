@@ -242,7 +242,7 @@ pub fn State.zone(s: State, x: f32, y: f32) -> Zone {
                 if y < r.y + r.h && x > r.x - 4.0 && x < r.x + 16.0 { return .Side { b, right: false } }
                 return .None
             }
-            if m.url == "" { return .Empty(b) }
+            if potion.shape.waits(m) { return .Empty(b) }
             if m.note != "" && y > top + s.lay.blocks[b].h - 26.0 { return .Caption(b) }
             .None
         }
@@ -575,7 +575,7 @@ pub fn State.do_blocks(mut s: State, id: i32, b: u64, a: u64, z: u64, mut c: ui.
     if potion.cmd.ink_of(id) is .Some(tone) { s.ed.set_tone(a, z, tone); return }
     match id {
         potion.cmd.DELETE_BLOCK => s.ed.remove_blocks(a, z)
-        potion.cmd.DUPLICATE => if s.ed.has_page(a, z) { s.complain("A page can’t be duplicated from here yet.") } else { s.ed.duplicate(a, z) }
+        potion.cmd.DUPLICATE => if s.ed.has_page(a, z) { s.complain(if s.ed.blocks[b].strange() { "This block can’t be duplicated from here." } else { "A page can’t be duplicated from here yet." }) } else { s.ed.duplicate(a, z) }
         potion.cmd.COPY_LINK => {
             s.settle()
             let _ = s.save()

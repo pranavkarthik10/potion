@@ -602,13 +602,17 @@ pub fn Editor.remove_blocks(mut e: Editor, a: u64, z: u64) {
     e.settle()
 }
 
+/// Whether a block is of a kind this app can't make: a button, or something Notion added since.
+pub fn Block.strange(b: Block) -> bool { if b.art is .Some(a) { a.url == "" && !potion.shape.fills(a.kind) } else { false } }
+
 /// Copies of synced blocks are only their contents. A page that shows one twice couldn't be edited.
+/// A copy of what this app can't make would be broken, so there is none.
 pub fn loosen(move blocks: Vec<Block>) -> Vec<Block> {
     let out: Vec<Block> = []
     let ups: Vec<u64> = []
     for b in move blocks {
         while !ups.is_empty() && ups[ups.len() - 1] >= b.indent { let _ = try ups.pop() }
-        if b.kind is .Group | .Ref { ups.push(b.indent); continue }
+        if b.kind is .Group | .Ref || b.strange() { ups.push(b.indent); continue }
         b.indent -= ups.len()
         out.push(move b)
     }
@@ -944,8 +948,8 @@ pub fn Editor.set_grid(mut e: Editor, id: str, was: potion.table.Table, now: pot
     e.edits += 1
 }
 
-/// The pages and tables that are in `a..z` itself, which can't be copied.
+/// Whether `a..z` has pages, tables or something else that can't be copied.
 pub fn Editor.has_page(e: Editor, a: u64, z: u64) -> bool {
-    for i in a..z { if e.blocks[i].kind is .Page && e.blocks[i].at == "" { return true } }
+    for i in a..z { if (e.blocks[i].kind is .Page && e.blocks[i].at == "") || e.blocks[i].strange() { return true } }
     false
 }

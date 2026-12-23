@@ -656,11 +656,10 @@ priv fn walk(ix: Index, mut p: Page, kids: [str], deep: u64, up: str) {
         let name = words(ix, r.props, "title").replace("\n", " ")
         let ratio = amount(r.format, "block_aspect_ratio")
         if ratio == 0.0 { let w = amount(r.format, "block_width"); if w > 0.0 { ratio = amount(r.format, "block_height") / w } }
-        if name == "" { name = nice(k) }
         let open = url.starts_with("https://") || url.starts_with("http://")
         if !open { p.left += 1 }
         b.kind = .Media
-        b.target = "${if open { url } else { "https://www.notion.so/${id.replace("-", "")}" }}\x01$name"
+        b.target = "${if open { url } else { "https://www.notion.so/${id.replace("-", "")}" }}\x01${if name == "" { nice(k) } else { name.clone() }}"
         b.art = .Some(potion.doc.Art { kind: k.clone(), url: move url, name: move name, note: words(ix, r.props, "caption"), about: words(ix, r.props, "description"), icon: said(r.format, "bookmark_icon"), cover: said(r.format, "bookmark_cover"), w: amount(r.format, "block_width"), ratio, fill: yes(r.format, "block_page_width") || yes(r.format, "block_full_width"), align: said(r.format, "block_alignment") })
         p.blocks.push(move b)
         walk(ix, mut p, inner, deep + 1, id)
