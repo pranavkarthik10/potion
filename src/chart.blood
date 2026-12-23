@@ -1,9 +1,8 @@
 /// Charts of a database: what a chart view asks for, and the numbers that answer it. `plot.blood` lays
 /// them out and `chart_view.blood` draws them.
 ///
-/// The names looked for here have not been checked against a chart made in Notion, so nothing changes a
-/// chart's settings. They are read by the parts tables and boards have too, wherever those are: what
-/// groups the rows, and what is worked out. A chart that could be read in two ways isn't drawn at all.
+/// Settings have the names Notion's own app gives them. Nothing here changes any of them, and a chart
+/// that asks for something else isn't drawn at all.
 namespace potion.chart
 
 @derive(Copy, Eq)
@@ -11,6 +10,10 @@ pub enum Form { Column, Bar, Line, Donut, Number }
 
 @derive(Copy, Eq)
 pub enum Order { Own, Name, NameDown, Small, Large }
+
+/// Numbers put together: `size` of them at a time, between `from` and `to`.
+@derive(Copy)
+pub struct Bins { pub from: f64, pub to: f64, pub size: f64 }
 
 /// What a chart view asks for.
 pub struct Spec {
@@ -23,7 +26,18 @@ pub struct Spec {
     pub of: str = ""
     pub order: Order = .Own
     pub area: bool = false
-    /// Settings that are there but mean nothing to this app.
+    /// The property that names the bars where each page has one of its own.
+    pub each: str = ""
+    pub bins: Option<Bins> = .None
+    pub by_bins: Option<Bins> = .None
+    /// Parts stand side by side, or fill the whole height as shares of it.
+    pub side: bool = false
+    pub full: bool = false
+    /// Every bar has those before it added.
+    pub sofar: bool = false
+    /// The colour of what has none of its own.
+    pub tint: str = "blue"
+    /// What Notion draws and this app doesn't.
     pub odd: Vec<str> = []
     /// Why it can't be drawn, or empty.
     pub why: str = ""
@@ -32,50 +46,14 @@ pub struct Spec {
 pub fn form_name(f: Form) -> str { match f { .Column => "Vertical bar chart", .Bar => "Horizontal bar chart", .Line => "Line chart", .Donut => "Donut chart", .Number => "Number" } }
 
 priv fn form_of(word: str) -> Option<Form> {
-    match word { "column" | "vertical_bar" => .Some(.Column), "bar" | "horizontal_bar" => .Some(.Bar), "line" => .Some(.Line), "donut" => .Some(.Donut), "number" => .Some(.Number), _ => .None }
+    match word { "column" => .Some(.Column), "bar" => .Some(.Bar), "line" => .Some(.Line), "donut" => .Some(.Donut), "number" => .Some(.Number), _ => .None }
 }
 
 priv fn order_of(word: str) -> Option<Order> {
-    match word { "manual" => .Some(.Own), "x-ascending" => .Some(.Name), "x-descending" => .Some(.NameDown), "y-ascending" => .Some(.Small), "y-descending" => .Some(.Large), _ => .None }
+    match word { "manual" | "results-advanced" => .Some(.Own), "x-ascending" => .Some(.Name), "x-descending" => .Some(.NameDown), "y-ascending" => .Some(.Small), "y-descending" => .Some(.Large), _ => .None }
 }
 
 // ---- reading settings
-
-/// Something found in the settings, and the keys that lead to it.
-struct Found { path: Vec<str>, tree: potion.tree.Tree }
-struct Finds { groups: Vec<Found> = [], sums: Vec<Found> = [], slots: Vec<potion.tree.Tree> = [] }
-
-priv fn find(t: potion.tree.Tree, path: [str], mut out: Finds, mut s: Spec) {
-    match t {
-        .List(xs) => {
-            for x in xs {
-                // Groups in their order, and whether they are hidden, as boards list them.
-                if x.word("property") != "" && !x.at("value").none() { out.slots.push(x.clone()) } else { find(x, path, mut out, mut s) }
-            }
-        }
-        .Map(ps) => {
-            if !t.at("aggregator").none() { out.sums.push(Found { path: path.to_vec(), tree: t.clone() }); return }
-            if t.word("property") != "" { out.groups.push(Found { path: path.to_vec(), tree: t.clone() }); return }
-            for p in ps {
-                let to = path.to_vec()
-                to.push(p.key.clone())
-                if p.value is .Map(_) | .List(_) { find(p.value, to, mut out, mut s); continue }
-                let key = std.text.lower(p.key)
-                if p.key == "type" || p.key == "displayType" { continue }
-                if key.contains("sort") { if order_of(p.value.text()) is .Some(o) { s.order = o; continue } }
-                if p.value is .Yes(on) && (key.contains("area") || key.contains("fill") || key.contains("gradient")) { s.area = on; continue }
-                // One that is off or empty changes nothing.
-                if !(p.value is .Yes(false) | .Null) && !s.odd.contains(p.key) { s.odd.push(p.key.clone()) }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Whether a key says that what is under it parts the bars, rather than names them.
-priv fn parts(path: [str]) -> bool {
-    path.any({ k => let w = std.text.lower(k); w.contains("stack") || w.contains("series") || w.contains("sub") || w.contains("second") || w.contains("color") })
-}
 
 /// A view's chart settings, understood.
 pub fn read(format: str) -> Spec {
@@ -83,42 +61,61 @@ pub fn read(format: str) -> Spec {
     let s = Spec {}
     let root = f.at("chart_config")
     if root.none() { s.why = "Potion can’t find this chart’s settings"; return s }
+    if root.word("type") == "placeholder" { s.why = "This chart hasn’t been set up in Notion yet"; return s }
     let .Some(form) = form_of(root.word("type")) else { s.why = "Potion doesn’t know this kind of chart"; return s }
     s.form = form
-    let all = Finds {}
-    find(root, [], mut all, mut s)
-    if all.sums.len() > 1 { s.why = "Potion can’t draw a chart of several calculations"; return s }
-    if all.sums.len() == 1 {
-        let a = all.sums[0].tree
-        if !(a.at("aggregator") is .Text(_)) { s.why = "Potion can’t work out what this chart shows"; return s }
-        s.how = a.word("aggregator")
-        s.of = a.word("property")
+    let d = root.at("dataConfig")
+    match d.word("type") {
+        "groups_reducer" | "number_reducer" => {
+            let a = d.at("aggregationConfig").at("aggregation")
+            if !(a.at("aggregator") is .Text(_)) { s.why = "Potion can’t work out what this chart shows"; return s }
+            s.how = a.word("aggregator")
+            s.of = a.word("property")
+            if d.word("type") == "groups_reducer" && !(form is .Number) {
+                let (x, bins) = grouped(d.at("groupBy"), f.at("collection_groups"))
+                s.x = move x
+                s.bins = bins
+                let (by, by_bins) = grouped(d.at("aggregationConfig").at("stackOptions").at("groupBy"), f.at("chart_subgroups"))
+                if !(form is .Donut) { s.by = move by; s.by_bins = by_bins }
+            }
+            if s.x is .None && !(form is .Number) { s.why = "This chart has nothing on its X axis"; return s }
+        }
+        "results_reducer" => {
+            s.how = "sum"
+            s.of = d.word("valueProperty")
+            s.each = d.word("nameProperty")
+            if s.each == "" || form is .Number { s.why = "This chart has nothing on its X axis"; return s }
+        }
+        _ => { s.why = "Potion can’t work out what this chart shows"; return s }
     }
-    let xs = all.groups
-    if xs.len() > 2 { s.why = "Potion can’t tell how this chart is grouped"; return s }
-    if xs.is_empty() { if !(form is .Number) { s.why = "This chart has nothing on its X axis" }; return s }
-    let first: u64 = 0
-    if xs.len() == 2 {
-        let a = parts(xs[0].path)
-        let b = parts(xs[1].path)
-        if a == b {
-            // The one nearer the top names the bars.
-            if xs[0].path.len() == xs[1].path.len() { s.why = "Potion can’t tell how this chart is grouped"; return s }
-            first = if xs[0].path.len() < xs[1].path.len() { 0 } else { 1 }
-        } else { first = if a { 1 } else { 0 } }
-        s.by = grouped(xs[1 - first].tree, all.slots)
-    }
-    s.x = grouped(xs[first].tree, all.slots)
-    // Groups can be listed beside the chart's settings, the way they are for a table.
-    if s.x is .Some(g) && g.slots.is_empty() && !f.at("collection_groups").none() { s.x = grouped(xs[first].tree, f.at("collection_groups").items()) }
+    let k = root.at("chartFormat")
+    s.order = order_of(if k.word("mainSort") != "" { k.word("mainSort") } else { k.word("axisSort") }) ?? .Own
+    s.area = form is .Line && !k.yes("hideLineFillArea", false)
+    s.side = k.word("axisGroupStyle") == "side_by_side"
+    s.full = k.word("axisGroupStyle") == "percent" && s.by is .Some(_) && form is .Column | .Bar && s.adds()
+    s.sofar = k.yes("axisCumulative", false) && s.order is .Name && potion.views.one_of(s.how, ["count", "sum"]) && !(form is .Donut | .Number)
+    if own(k.word("colorTheme")) != "" { s.tint = own(k.word("colorTheme")) }
+    if k.yes("axisHideEmptyGroups", false) { if s.x is .Some(g) { let to = g.clone(); to.hide_empty = true; s.x = .Some(move to) } }
+    if k.at("axisTrendLine").word("type") == "linear" { s.odd.push("the trend line") }
+    if !k.at("yAxisMin").none() || !k.at("yAxisMax").none() { s.odd.push("the ends of the scale") }
+    if form is .Line && s.by is .Some(_) && potion.views.one_of(k.word("axisGroupStyle"), ["normal", "percent"]) { s.odd.push("lines put on top of each other") }
     s
 }
 
-priv fn grouped(t: potion.tree.Tree, slots: [potion.tree.Tree]) -> Option<potion.views.Group> {
+/// What groups rows, with its groups in their order. A formula's says how in a part of its own.
+priv fn grouped(t: potion.tree.Tree, slots: potion.tree.Tree) -> (Option<potion.views.Group>, Option<Bins>) {
+    let own = t.at("groupBy")
+    let how = if own is .Map(_) && !own.at("groupBy").none() { own.clone() } else { t.clone() }
     let o = potion.tree.object()
-    o.set("by", t.clone())
-    o.set("slots", .List(slots.to_vec()))
-    potion.views.group(o, "by", "slots", "")
+    let by = potion.tree.object()
+    by.set("property", .Text(t.word("property")))
+    if how.at("groupBy") is .Text(w) { by.set("groupBy", .Text(w.clone())) }
+    by.set("sort", if how.at("sort").none() { t.at("sort").clone() } else { how.at("sort").clone() })
+    by.set("hideEmptyGroups", .Yes(t.yes("hideEmptyGroups", false)))
+    o.set("by", move by)
+    o.set("slots", slots.clone())
+    let size = how.num("size")
+    (potion.views.group(o, "by", "slots", ""), if size > 0.0 { .Some(Bins { from: how.num("start"), to: how.num("end"), size }) } else { .None })
 }
 
 /// Whether a view has a chart in it, whatever it is laid out as now.
@@ -128,6 +125,7 @@ pub fn kept(v: potion.views.View) -> bool { v.format.contains("\"chart_config\""
 pub fn Spec.fit(mut s: Spec, t: potion.table.Table) {
     if s.why != "" { return }
     for g in [s.x.clone(), s.by.clone()] { if g is .Some(k) { if !t.columns.any({ c => c.id == k.prop }) { s.why = "This chart is grouped by a property Potion doesn’t show"; return } } }
+    if s.each != "" && !t.columns.any({ c => c.id == s.each }) { s.why = "This chart is named by a property Potion doesn’t show"; return }
     if s.how == "count" { return }
     if !potion.views.one_of(s.how, ["count_values", "unique", "empty", "not_empty", "checked", "unchecked", "sum", "average", "median", "min", "max", "range"]) { s.why = "Potion can’t work out what this chart shows"; return }
     let .Some(c) = t.columns.find_index({ c => c.id == s.of }) else { s.why = "This chart adds up a property Potion doesn’t show"; return }
@@ -141,9 +139,11 @@ pub fn Spec.counts(s: Spec) -> bool { !potion.views.one_of(s.how, ["sum", "avera
 
 /// What is worked out, in words: `Count`, or `Average of Cost`.
 pub fn Spec.measure(s: Spec, t: potion.table.Table) -> str {
-    if s.how == "count" { return "Count" }
+    let end = if s.sofar { " so far" } else { "" }
+    if s.how == "count" { return "Count$end" }
     let name = potion.props.calc_name(s.how)
-    if t.columns.find_index({ c => c.id == s.of }) is .Some(c) { "$name of ${t.columns[c].name}" } else { name }
+    let .Some(c) = t.columns.find_index({ c => c.id == s.of }) else { return name }
+    if s.each != "" { "${t.columns[c].name}$end" } else { "$name of ${t.columns[c].name}$end" }
 }
 
 priv fn called(g: Option<potion.views.Group>, t: potion.table.Table) -> str {
@@ -154,6 +154,7 @@ priv fn called(g: Option<potion.views.Group>, t: potion.table.Table) -> str {
 /// The whole of it in words: `Count by Status and Kind`.
 pub fn Spec.title(s: Spec, t: potion.table.Table) -> str {
     let out = s.measure(t)
+    if s.each != "" { out.push(" of each page") }
     let x = called(s.x, t)
     let by = called(s.by, t)
     if x != "" { out.push(" by $x") }
@@ -197,6 +198,8 @@ pub fn value(s: Spec, t: potion.table.Table, rows: [u64]) -> Option<f64> {
     }
     let xs: Vec<f64> = []
     for r in rows { if potion.table.number(t.rows[r].cells[c]) is .Some(x) { xs.push(x) } }
+    // A page without a number isn't one with nothing.
+    if s.each != "" && xs.is_empty() { return .None }
     potion.props.figure(xs, s.how)
 }
 
@@ -205,17 +208,18 @@ pub fn work(t: potion.table.Table, s: Spec, rows: [u64], today: i64) -> Data {
     let d = Data {}
     d.all = Sum { v: value(s, t, rows), rows: rows.to_vec() }
     if s.form is .Number { return d }
-    let .Some(g) = s.x else { return d }
-    let xs = dealt(t, g, rows, today)
+    let g = s.x ?? potion.views.Group {}
+    let xs = if s.each != "" { apiece(t, s.each, rows) } else if s.x is .None { return d } else { dealt(t, g, s.bins, rows, today) }
     let dates = if t.columns.find_index({ c => c.id == g.prop }) is .Some(c) { potion.views.dated(t.columns[c]) } else { false }
     if dates && s.form is .Line {
         // Rows without a date have no place along a line of time.
         for b in xs { if b.key == "" { d.undated = b.rows.len() } }
         xs = xs.filter({ b => b.key != "" })
     }
-    if dates && !g.hide_empty { xs = filled(xs, g.by, g.down) }
+    // By value there is no line of time to have gaps in.
+    if dates && !g.hide_empty && !(s.order is .Small | .Large) { xs = filled(xs, g.by, g.down) }
     let ps: Vec<potion.views.Bucket> = []
-    if s.by is .Some(b) && !(s.form is .Donut) { ps = fewer(dealt(t, b, rows, today)) }
+    if s.by is .Some(b) && !(s.form is .Donut) { ps = fewer(dealt(t, b, s.by_bins, rows, today)) }
     if s.form is .Donut { xs = largest(s, t, xs) }
     // Which parts each row is in, so that every bar is parted in one pass.
     let of = Map.new<u64, Vec<u64>>()
@@ -229,16 +233,65 @@ pub fn work(t: potion.table.Table, s: Spec, rows: [u64], today: i64) -> Data {
         for e in mut each { if !e.rows.is_empty() { e.v = value(s, t, e.rows) } }
         d.cells.push(move each)
     }
-    d.xs = names(xs, s.form is .Donut)
-    d.parts = names(ps, true)
+    d.xs = names(xs, s.form is .Donut, s.tint)
+    d.parts = names(ps, true, s.tint)
     sort(mut d, s.order, dates || (t.columns.any({ c => c.id == g.prop && c.kind is .Number })))
+    if s.sofar { add_up(mut d) }
     d
 }
 
-priv fn dealt(t: potion.table.Table, g: potion.views.Group, rows: [u64], today: i64) -> Vec<potion.views.Bucket> { potion.views.buckets(t, g, rows, today).filter({ b => !b.hidden }) }
+priv fn dealt(t: potion.table.Table, g: potion.views.Group, bins: Option<Bins>, rows: [u64], today: i64) -> Vec<potion.views.Bucket> {
+    if bins is .Some(b) { if t.columns.find_index({ c => c.id == g.prop }) is .Some(c) { if t.columns[c].kind is .Number { return binned(t, c, b, g, rows) } } }
+    potion.views.buckets(t, g, rows, today).filter({ b => !b.hidden })
+}
+
+/// Every page as a bar of its own.
+priv fn apiece(t: potion.table.Table, prop: str, rows: [u64]) -> Vec<potion.views.Bucket> {
+    let .Some(c) = t.columns.find_index({ c => c.id == prop }) else { return [] }
+    let out: Vec<potion.views.Bucket> = []
+    for r in rows {
+        let cell = t.rows[r].cells[c].clone()
+        let name = if potion.views.dated(t.columns[c]) && cell != "" { potion.when.pretty(cell) } else { move cell }
+        out.push(potion.views.Bucket { key: t.rows[r].id.clone(), name: move name, rows: [r] })
+    }
+    out
+}
+
+/// Numbers put together, with what is outside the ends at either side.
+priv fn binned(t: potion.table.Table, c: u64, b: Bins, g: potion.views.Group, rows: [u64]) -> Vec<potion.views.Bucket> {
+    let n = std.num.min(potion.arith.ceil((std.num.max(b.to - b.from, b.size)) / b.size), FILL.to_f64()).to_u64()
+    let out: Vec<potion.views.Bucket> = [potion.views.Bucket { key: "under", name: "Under ${potion.props.bare(b.from)}" }]
+    for i in 0..n { let lo = b.from + i.to_f64() * b.size; out.push(potion.views.Bucket { key: "from $i", name: "${potion.props.bare(potion.arith.round(lo, 9))}–${potion.props.bare(potion.arith.round(lo + b.size, 9))}" }) }
+    out.push(potion.views.Bucket { key: "over", name: "${potion.props.bare(potion.arith.round(b.from + n.to_f64() * b.size, 9))} and over" })
+    let none = potion.views.Bucket { name: "No ${t.columns[c].name}" }
+    for r in rows {
+        let .Some(x) = potion.table.number(t.rows[r].cells[c]) else { none.rows.push(r); continue }
+        let k = potion.arith.floor((x - b.from) / b.size + 0.000000001)
+        let i = if k < 0.0 { 0u64 } else if k >= n.to_f64() { n + 1 } else { k.to_u64() + 1 }
+        out[i].rows.push(r)
+    }
+    // The ends are there only for what is in them.
+    out = out.filter({ x => !x.rows.is_empty() || (!g.hide_empty && x.key != "under" && x.key != "over") })
+    if g.down { out.reverse() }
+    if !none.rows.is_empty() { out.push(move none) }
+    out
+}
+
+/// Adds to every bar what came before it.
+priv fn add_up(mut d: Data) {
+    let all: f64 = 0.0
+    let each: Vec<f64> = []
+    for _ in d.parts { each.push(0.0) }
+    for i in 0..d.xs.len() {
+        all += d.whole[i].v ?? 0.0
+        d.whole[i].v = .Some(all)
+        if d.cells.is_empty() { continue }
+        for k in 0..each.len() { each[k] += d.cells[i][k].v ?? 0.0; d.cells[i][k].v = .Some(each[k]) }
+    }
+}
 
 /// Colours: a choice's own, or the next free one where two next to each other have to differ.
-priv fn names(bs: [potion.views.Bucket], apart: bool) -> Vec<Name> {
+priv fn names(bs: [potion.views.Bucket], apart: bool, plain: str) -> Vec<Name> {
     let out: Vec<Name> = []
     let used: Vec<str> = []
     // Choices take their colours before what has none is given one.
@@ -251,7 +304,7 @@ priv fn names(bs: [potion.views.Bucket], apart: bool) -> Vec<Name> {
             if b.key != "" && b.key != REST { for x in TINTS { if !used.contains(x) { tint = x.clone(); used.push(x.clone()); break } } }
         }
         taken.push(tint.clone())
-        out.push(Name { key: b.key.clone(), name: if b.name == "" { "Untitled" } else { b.name.clone() }, tint: if tint != "" { move tint } else if b.choice || b.key == "" { "gray" } else { "blue" } })
+        out.push(Name { key: b.key.clone(), name: if b.name == "" { "Untitled" } else { b.name.clone() }, tint: if tint != "" { move tint } else if b.choice || b.key == "" { "gray" } else { plain.clone() } })
     }
     out
 }

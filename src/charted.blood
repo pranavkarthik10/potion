@@ -3,9 +3,9 @@ namespace potion.charted
 
 priv fn group(prop: str, kind: str, by: str) -> str { "{\"property\":\"$prop\",\"type\":\"$kind\"${if by == "" { "" } else { ",\"groupBy\":\"$by\"" }},\"sort\":{\"type\":\"${if kind == "select" { "manual" } else { "ascending" }}\"}}" }
 
-/// A chart's settings, with the names `chart.blood` looks for. `by` and `more` can be empty.
+/// A chart's settings, as Notion writes them. `by` and `more` can be empty.
 pub fn format(kind: str, x: str, by: str, sum: str, more: str) -> str {
-    "{\"chart_config\":{\"type\":\"$kind\",\"dataConfig\":{\"type\":\"groups_reducer\"${if x == "" { "" } else { ",\"groupBy\":$x" }}${if by == "" { "" } else { ",\"stackBy\":$by" }},\"aggregationConfig\":{\"aggregation\":$sum}},\"chartFormat\":{${more}}}}"
+    "{\"chart_config\":{\"type\":\"$kind\",\"dataConfig\":{\"type\":\"groups_reducer\"${if x == "" { "" } else { ",\"groupBy\":$x" }},\"aggregationConfig\":{\"aggregation\":$sum,\"seriesFormat\":{\"displayType\":\"$kind\"}${if by == "" { "" } else { ",\"stackOptions\":{\"groupBy\":$by}" }}}},\"chartFormat\":{${more}}}}"
 }
 
 pub fn count() -> str { "{\"aggregator\":\"count\"}" }
@@ -42,6 +42,9 @@ pub fn table(n: u64) -> potion.table.Table {
     t
 }
 
+/// A line without anything under it.
+priv const PLAIN: str = "\"hideLineFillArea\":true"
+
 /// One chart by name: its settings.
 pub fn told(name: str) -> str {
     match name {
@@ -50,13 +53,18 @@ pub fn told(name: str) -> str {
         "side" => format("column", status(), kind(), of("average", "nu"), "")
         "bar" => format("bar", city(), "", of("sum", "nu"), "\"mainSort\":\"y-descending\"")
         "bars" => format("bar", status(), kind(), count(), "")
-        "line" => format("line", time("month"), "", of("sum", "nu"), "")
-        "area" => format("line", time("week"), "", count(), "\"showArea\":true")
-        "lines" => format("line", time("quarter"), status(), count(), "")
+        "line" => format("line", time("month"), "", of("sum", "nu"), PLAIN)
+        "area" => format("line", time("week"), "", count(), "")
+        "lines" => format("line", time("quarter"), status(), count(), PLAIN)
         "days" => format("column", time("day"), "", count(), "")
-        "daily" => format("line", time("day"), "", count(), "\"showArea\":true")
+        "daily" => format("line", time("day"), "", count(), "")
         "donut" => format("donut", status(), "", count(), "")
         "cities" => format("donut", city(), "", of("sum", "nu"), "")
+        "share" => format("column", time("quarter"), kind(), count(), "\"axisGroupStyle\":\"percent\"")
+        "beside" => format("column", time("quarter"), kind(), count(), "\"axisGroupStyle\":\"side_by_side\"")
+        "sofar" => format("line", time("month"), kind(), of("sum", "nu"), "\"mainSort\":\"x-ascending\",\"axisCumulative\":true")
+        "bins" => format("column", "{\"property\":\"nu\",\"type\":\"number\",\"start\":0,\"end\":200,\"size\":25}", "", count(), "")
+        "each" => "{\"chart_config\":{\"type\":\"bar\",\"dataConfig\":{\"type\":\"results_reducer\",\"nameProperty\":\"title\",\"valueProperty\":\"nu\",\"valueSeriesFormat\":{\"displayType\":\"bar\"}},\"chartFormat\":{\"mainSort\":\"results-advanced\"}}}"
         "number" => format("number", "", "", of("sum", "nu"), "")
         _ => format("radar", status(), "", count(), "")
     }

@@ -45,15 +45,13 @@ test "each kind of chart is understood" {
 }
 
 test "a chart that isn't understood says so and isn't drawn" {
-    let two = "{\"a\":{\"aggregator\":\"sum\",\"property\":\"nu\"},\"b\":{\"aggregator\":\"count\"}}"
     for f in [
         "", "{}", "{\"chart_config\":{}}"
         potion.charted.told("radar")
         potion.charted.format("column", "", "", potion.charted.count(), "")
-        potion.charted.format("column", potion.charted.status(), "", two, "")
-        // Two groupings with nothing to say which of them names the bars.
-        "{\"chart_config\":{\"type\":\"column\",\"a\":${potion.charted.status()},\"b\":${potion.charted.kind()}}}"
-        "{\"chart_config\":{\"type\":\"column\",\"a\":${potion.charted.status()},\"stackBy\":${potion.charted.kind()},\"b\":${potion.charted.city()}}}"
+        potion.charted.format("column", potion.charted.status(), "", "{\"aggregator\":{\"operator\":\"percent_per_group\",\"groupName\":\"Done\"},\"property\":\"st\"}", "")
+        "{\"chart_config\":{\"type\":\"placeholder\"}}"
+        "{\"chart_config\":{\"type\":\"column\",\"dataConfig\":{\"type\":\"later_reducer\"}}}"
     ] { assert potion.chart.read(f).why != "" }
     // Settings that are fine, for a table without what they are about.
     for s in [made("column", "{\"property\":\"gone\",\"type\":\"select\"}", "", potion.charted.count(), ""), made("column", potion.charted.status(), "", potion.charted.of("sum", "gone"), ""), made("column", potion.charted.status(), "", potion.charted.of("sum", "ci"), ""), made("column", potion.charted.status(), "", potion.charted.of("sideways", "nu"), "")] {
@@ -62,9 +60,9 @@ test "a chart that isn't understood says so and isn't drawn" {
         k.fit(few())
         assert k.why != ""
     }
-    // What isn't known is listed, unless it is off.
-    let s = made("column", potion.charted.status(), "", potion.charted.count(), "\"goalLine\":40,\"smooth\":false")
-    assert s.why == "" && s.odd.len() == 1 && s.odd[0] == "goalLine"
+    // What Notion draws and this doesn't is listed.
+    let s = made("column", potion.charted.status(), "", potion.charted.count(), "\"axisTrendLine\":{\"type\":\"linear\"},\"yAxisMax\":40")
+    assert s.why == "" && s.odd.len() == 2 && s.odd[0] == "the trend line"
 }
 
 test "bars count and work out" {
@@ -109,9 +107,57 @@ test "bars go in the order asked for" {
 }
 
 test "hidden groups are left out" {
-    let slots = "\"chart_groups\":[{\"property\":\"st\",\"value\":{\"type\":\"select\",\"value\":\"Done\"}},{\"property\":\"st\",\"hidden\":true,\"value\":{\"type\":\"select\",\"value\":\"In progress\"}},{\"property\":\"st\",\"hidden\":true,\"value\":{\"type\":\"select\"}}]"
-    let d = work(few(), made("column", potion.charted.status(), "", potion.charted.count(), slots))
+    let slots = "\"collection_groups\":[{\"property\":\"st\",\"value\":{\"type\":\"select\",\"value\":\"Done\"}},{\"property\":\"st\",\"hidden\":true,\"value\":{\"type\":\"select\",\"value\":\"In progress\"}},{\"property\":\"st\",\"hidden\":true,\"value\":{\"type\":\"select\"}}]"
+    let f = potion.charted.format("column", potion.charted.status(), potion.charted.kind(), potion.charted.count(), "")
+    let d = work(few(), potion.chart.read("{$slots,\"chart_subgroups\":[{\"property\":\"ki\",\"value\":{\"type\":\"select\",\"value\":\"Tools\"}},{\"property\":\"ki\",\"hidden\":true,\"value\":{\"type\":\"select\",\"value\":\"Help\"}}],${f[1..]}"))
+    assert d.parts[0].name == "Tools" && !d.parts.any({ x => x.name == "Help" })
     assert d.xs[0].name == "Done" && !d.xs.any({ x => x.name == "In progress" || x.key == "" })
+}
+
+test "numbers are put together by size" {
+    let x = "{\"property\":\"nu\",\"type\":\"number\",\"start\":0,\"end\":30,\"size\":10,\"sort\":{\"type\":\"ascending\"}}"
+    assert come("column", x, potion.charted.count(), "") == "Under 0 1, 0–10 1, 10–20 1, 20–30 1, 30 and over 1, No Cost 1"
+    let each = "{\"property\":\"nu\",\"type\":\"number\",\"groupBy\":{\"type\":\"unique\"},\"start\":-1,\"end\":-1,\"size\":-1,\"sort\":{\"type\":\"ascending\"}}"
+    assert come("column", each, potion.charted.count(), "") == "-6 1, 4 1, 10 1, 20 1, 60 1, No Cost 1"
+}
+
+test "a formula's groups are read from inside it" {
+    let s = made("column", "{\"property\":\"da\",\"type\":\"formula\",\"groupBy\":{\"type\":\"date\",\"groupBy\":\"month\",\"sort\":{\"type\":\"descending\"}}}", "", potion.charted.count(), "")
+    assert s.x is .Some(g) && g.by == "month" && g.down
+}
+
+test "bars can hold all that came before them, and only in order" {
+    let more = "\"axisCumulative\":true,"
+    let q = potion.charted.time("quarter")
+    let sum = potion.charted.of("sum", "nu")
+    assert come("column", q, sum, "$more${by("x-ascending")}") == "Q1 2026 30, Q2 2026 34, Q3 2026 34, Q4 2026 28, No Ordered 88"
+    assert !made("column", q, "", sum, "$more${by("y-ascending")}").sofar && !made("column", q, "", potion.charted.of("average", "nu"), "$more${by("x-ascending")}").sofar
+    let t = potion.charted.table(200)
+    let d = work(t, told("sofar"))
+    let end: f64 = 0.0
+    for c in d.cells[d.cells.len() - 1] { end += c.v ?? 0.0 }
+    assert number(.Some(end)) == number(d.whole[d.whole.len() - 1].v)
+}
+
+test "every page can be a bar" {
+    let d = work(few(), told("each"))
+    assert bars(d) == "Order 1 10, Order 2 20, Order 3 4, Order 4 -, Order 5 60, Order 6 -6" && d.whole[4].rows.len() == 1
+    assert told("each").title(few()) == "Cost of each page"
+}
+
+test "parts stand side by side or fill the height when asked to" {
+    provide { potion.layout.Metrics.Fixed } {
+        let t = potion.charted.table(140)
+        let p = potion.plot.lay(t, told("share"), work(t, told("share")), 700.0, 400.0, false)
+        assert p.words.any({ w => w.text == "100%" })
+        for i in 0..p.data.xs.len() {
+            let top: f32 = 9999.0
+            for k in p.first[i]..p.first[i + 1] { top = std.num.min(top, p.bars[k].at.y) }
+            assert std.f32.abs(top - p.at.y) < 1.0
+        }
+        let b = potion.plot.lay(t, told("beside"), work(t, told("beside")), 700.0, 400.0, false)
+        assert !b.stacked() && b.bars[0].at.x + b.bars[0].at.w <= b.bars[1].at.x
+    }
 }
 
 test "parts add up to their bar" {
@@ -159,14 +205,15 @@ test "the scale has round numbers around what it shows" {
 test "a point on a chart gives its bar and the rows behind it" {
     provide { potion.layout.Metrics.Fixed } {
         let t = potion.charted.table(140)
-        for name in ["column", "stack", "side", "bar", "bars"] {
+        for name in ["column", "stack", "side", "bar", "bars", "share", "beside", "bins", "each"] {
             let p = potion.plot.lay(t, told(name), work(t, told(name)), 700.0, 400.0, false)
             assert p.empty == "" && !p.bars.is_empty()
             for b in p.bars {
                 // Every bar is inside the chart and is found by its middle.
                 assert b.at.x >= p.at.x - 0.5 && b.at.y >= p.at.y - 0.5 && b.at.x + b.at.w <= p.at.x + p.at.w + 0.5 && b.at.y + b.at.h <= p.at.y + p.at.h + 0.5
                 assert p.hit(b.at.x + b.at.w / 2.0, b.at.y + b.at.h / 2.0) == .Some((b.x, b.part))
-                assert !p.rows(b.x, b.part).is_empty()
+                // A group with nothing in it has a bar of no height.
+                assert !p.rows(b.x, b.part).is_empty() || p.data.whole[b.x].v == .Some(0.0)
             }
             assert p.hit(-50.0, 10.0) is .None && p.hit(300.0, 5000.0) is .None
         }

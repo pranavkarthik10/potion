@@ -115,13 +115,14 @@ priv fn legend(mut p: Plot, w: f32) -> f32 needs { potion.layout.Metrics } {
 }
 
 /// Whether the parts of a bar are put on top of each other.
-pub fn Plot.stacked(p: Plot) -> bool { !p.data.parts.is_empty() && p.spec.adds() && !(p.spec.form is .Line) }
+pub fn Plot.stacked(p: Plot) -> bool { !p.data.parts.is_empty() && p.spec.adds() && !p.spec.side && !(p.spec.form is .Line) }
 
 /// The least and most the scale has to reach.
 priv fn reach(p: Plot) -> (f64, f64) {
     let lo: f64 = 0.0
     let hi: f64 = 0.0
     let stacked = p.stacked()
+    if p.spec.full && stacked { return (0.0, 100.0) }
     for i in 0..p.data.xs.len() {
         if p.data.parts.is_empty() { let v = p.data.whole[i].v ?? 0.0; lo = std.num.min(lo, v); hi = std.num.max(hi, v); continue }
         let up: f64 = 0.0
@@ -143,8 +144,12 @@ priv fn split(p: Plot, i: u64) -> (Vec<(u64, f64, f64)>, u64) {
     let stacked = p.stacked()
     let up: f64 = 0.0
     let down: f64 = 0.0
+    // As shares, what is less than nothing has none.
+    let sum: f64 = 0.0
+    if p.spec.full { for c in p.data.cells[i] { sum += std.num.max(c.v ?? 0.0, 0.0) } }
     for k in 0..p.data.parts.len() {
         let .Some(v) = p.data.cells[i][k].v else { continue }
+        if p.spec.full && stacked { v = if sum > 0.0 { std.num.max(v, 0.0) / sum * 100.0 } else { 0.0 } }
         if !stacked { out.push((k, 0.0, v)); continue }
         if v > 0.0 { out.push((k, up, up + v)); up += v }
         if v < 0.0 { out.push((k, down, down + v)); down += v }
@@ -185,6 +190,8 @@ priv fn put_bars(mut p: Plot, lo: f64, hi: f64) {
     p.first.push(p.bars.len())
 }
 
+priv fn tick(p: Plot, t: potion.table.Table, x: f64) -> str { if p.spec.full { "${potion.props.bare(x)}%" } else { potion.chart.brief(p.spec, t, x) } }
+
 /// The value written at the end of a bar.
 priv fn total(p: Plot, t: potion.table.Table, i: u64) -> str { if p.data.whole[i].v is .None { "" } else { potion.chart.told(p.spec, t, p.data.whole[i].v, 2) } }
 
@@ -201,7 +208,7 @@ priv fn upright(mut p: Plot, t: potion.table.Table) needs { potion.layout.Metric
     let span = ticks[ticks.len() - 1] - bottom
     let names: Vec<str> = []
     let left: f32 = 0.0
-    for x in ticks { let one = potion.chart.brief(p.spec, t, x); left = std.num.max(left, wide(one, PT)); names.push(move one) }
+    for x in ticks { let one = tick(p, t, x); left = std.num.max(left, wide(one, PT)); names.push(move one) }
     left += 12.0
     // The names of a few lines go at their ends, where there is room.
     let ends = line && p.data.parts.len() > 1 && p.data.parts.len() < 6 && p.w >= 520.0
@@ -265,12 +272,12 @@ priv fn put_lines(mut p: Plot, bottom: f64, span: f64, ends: bool) needs { potio
     let last: Vec<(f32, u64)> = []
     for k in 0..each {
         let whole = p.data.parts.is_empty()
-        let l = Line { part: if whole { WHOLE } else { k }, tint: if whole { "blue" } else { p.data.parts[k].tint.clone() } }
+        let l = Line { part: if whole { WHOLE } else { k }, tint: if whole { p.spec.tint.clone() } else { p.data.parts[k].tint.clone() } }
         let run: Vec<(f32, f32)> = []
         for i in 0..p.data.xs.len() {
             let c = if whole { p.data.whole[i].v } else { p.data.cells[i][k].v }
             // Nothing counted is none, but nothing to average is a gap.
-            let v = if c is .None && p.spec.adds() { Option<f64>.Some(0.0) } else { c }
+            let v = if c is .None && p.spec.adds() && p.spec.each == "" { Option<f64>.Some(0.0) } else { c }
             let .Some(x) = v else { if !run.is_empty() { l.runs.push(thinned(run)); run = [] }; continue }
             let px = p.at.x + (i.to_f32() + 0.5) * p.slot
             let py = p.at.y + p.at.h - ((x - bottom) / span * p.at.h.to_f64()).to_f32()
@@ -337,7 +344,7 @@ priv fn across(mut p: Plot, t: potion.table.Table, inset: bool) needs { potion.l
     for x in ticks {
         let px = left + ((x - bottom) / span * room.to_f64()).to_f32()
         p.grid.push(ui.Rect.new(px, top, 1.0, p.at.h))
-        p.words.push(Word { text: potion.chart.brief(p.spec, t, x), at: ui.Rect.new(std.num.max(px - 40.0, 0.0), top + p.at.h + 4.0, 80.0 + std.num.min(px - 40.0, 0.0) * 2.0, 18.0), side: .Middle })
+        p.words.push(Word { text: tick(p, t, x), at: ui.Rect.new(std.num.max(px - 40.0, 0.0), top + p.at.h + 4.0, 80.0 + std.num.min(px - 40.0, 0.0) * 2.0, 18.0), side: .Middle })
     }
     put_bars(mut p, bottom, bottom + span)
     for i in 0..n {
