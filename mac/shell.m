@@ -47,17 +47,23 @@ static NSWindow *front(void) { return NSApp.keyWindow ?: NSApp.mainWindow ?: NSA
 @end
 @implementation RNTarget
 - (void)queued:(NSMenuItem *)item {
-    [g_queue addObject:@(item.tag)];
-    wake();
+    @autoreleasepool {
+        [g_queue addObject:@(item.tag)];
+        wake();
+    }
 }
 - (void)picked:(NSMenuItem *)item { g_picked = (int32_t)item.tag; }
 - (void)about:(id)sender {
-    (void)sender;
-    [NSApp orderFrontStandardAboutPanel:nil];
+    @autoreleasepool {
+        (void)sender;
+        [NSApp orderFrontStandardAboutPanel:nil];
+    }
 }
 - (void)observeValueForKeyPath:(NSString *)k ofObject:(id)o change:(NSDictionary *)c context:(void *)x {
-    (void)k; (void)o; (void)c; (void)x;
-    wake();
+    @autoreleasepool {
+        (void)k; (void)o; (void)c; (void)x;
+        wake();
+    }
 }
 @end
 static RNTarget *g_target;
@@ -231,16 +237,18 @@ void rn_listen(int32_t on) {
         if (!on) return;
         (void)rn_notion_ready();
         g_listener = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
-            if (e.isARepeat) return nil;
-            NSEventModifierFlags m = e.modifierFlags;
-            NSString *ch = [e charactersByApplyingModifiers:0].lowercaseString ?: @"";
-            // Keyboards in other scripts have the plain letters behind ⌘.
-            if (ch.length && [ch characterAtIndex:0] > 126 && [ch characterAtIndex:0] < 0xF700)
-                ch = [e charactersByApplyingModifiers:NSEventModifierFlagCommand].lowercaseString ?: ch;
-            NSString *mods = [NSString stringWithFormat:@"%@%@%@%@", m & NSEventModifierFlagCommand ? @"c" : @"", m & NSEventModifierFlagShift ? @"s" : @"",
-                m & NSEventModifierFlagOption ? @"o" : @"", m & NSEventModifierFlagControl ? @"^" : @""];
-            rn_notion_tell([NSString stringWithFormat:@"around key 200\n%@:%@", mods, ch]);
-            return nil;
+            @autoreleasepool {
+                if (e.isARepeat) return nil;
+                NSEventModifierFlags m = e.modifierFlags;
+                NSString *ch = [e charactersByApplyingModifiers:0].lowercaseString ?: @"";
+                // Keyboards in other scripts have the plain letters behind ⌘.
+                if (ch.length && [ch characterAtIndex:0] > 126 && [ch characterAtIndex:0] < 0xF700)
+                    ch = [e charactersByApplyingModifiers:NSEventModifierFlagCommand].lowercaseString ?: ch;
+                NSString *mods = [NSString stringWithFormat:@"%@%@%@%@", m & NSEventModifierFlagCommand ? @"c" : @"", m & NSEventModifierFlagShift ? @"s" : @"",
+                    m & NSEventModifierFlagOption ? @"o" : @"", m & NSEventModifierFlagControl ? @"^" : @""];
+                rn_notion_tell([NSString stringWithFormat:@"around key 200\n%@:%@", mods, ch]);
+                return nil;
+            }
         }];
     }
 }
@@ -531,31 +539,35 @@ static BOOL notion_host(NSString *h) {
 }
 - (void)refresh {
     [WKWebsiteDataStore.defaultDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *all) {
-        // On the way out, cookies that are still being deleted don't count.
-        if (self.leaving) return;
-        NSHTTPCookie *token = nil;
-        NSMutableArray *mine = [NSMutableArray array];
-        for (NSHTTPCookie *k in all) {
-            if (!notion_host(k.domain)) continue;
-            [mine addObject:k];
-            if ([k.name isEqualToString:@"token_v2"]) token = k;
+        @autoreleasepool {
+            // On the way out, cookies that are still being deleted don't count.
+            if (self.leaving) return;
+            NSHTTPCookie *token = nil;
+            NSMutableArray *mine = [NSMutableArray array];
+            for (NSHTTPCookie *k in all) {
+                if (!notion_host(k.domain)) continue;
+                [mine addObject:k];
+                if ([k.name isEqualToString:@"token_v2"]) token = k;
+            }
+            BOOL was = self.host != nil;
+            self.cookies = mine;
+            self.host = !token ? nil : [token.domain hasSuffix:@"notion.com"] ? @"app.notion.com" : @"www.notion.so";
+            self.user = nil;
+            for (NSHTTPCookie *k in mine) if ([k.name isEqualToString:@"notion_user_id"]) self.user = k.value;
+            if (self.host && self.window) [self.window close];
+            if (was != (self.host != nil)) wake();
         }
-        BOOL was = self.host != nil;
-        self.cookies = mine;
-        self.host = !token ? nil : [token.domain hasSuffix:@"notion.com"] ? @"app.notion.com" : @"www.notion.so";
-        self.user = nil;
-        for (NSHTTPCookie *k in mine) if ([k.name isEqualToString:@"notion_user_id"]) self.user = k.value;
-        if (self.host && self.window) [self.window close];
-        if (was != (self.host != nil)) wake();
     }];
 }
-- (void)cookiesDidChangeInCookieStore:(WKHTTPCookieStore *)store { (void)store; [self refresh]; }
-- (void)windowWillClose:(NSNotification *)n { (void)n; self.window = nil; self.web = nil; }
+- (void)cookiesDidChangeInCookieStore:(WKHTTPCookieStore *)store { @autoreleasepool { (void)store; [self refresh]; } }
+- (void)windowWillClose:(NSNotification *)n { @autoreleasepool { (void)n; self.window = nil; self.web = nil; } }
 // "Continue with …" buttons open a second window; keep them in this one.
 - (WKWebView *)webView:(WKWebView *)w createWebViewWithConfiguration:(WKWebViewConfiguration *)c forNavigationAction:(WKNavigationAction *)a windowFeatures:(WKWindowFeatures *)f {
-    (void)c; (void)f;
-    [w loadRequest:a.request];
-    return nil;
+    @autoreleasepool {
+        (void)c; (void)f;
+        [w loadRequest:a.request];
+        return nil;
+    }
 }
 - (void)open {
     if (self.window) { [self.window makeKeyAndOrderFront:nil]; return; }
@@ -598,14 +610,16 @@ static BOOL notion_host(NSString *h) {
     }
     NSUInteger turn = self.turn;
     [[self.session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        NSInteger code = (!err && [resp isKindOfClass:NSHTTPURLResponse.class]) ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-        NSString *text = err ? err.localizedDescription : ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"");
-        on_main(^{
-            // An answer to someone who has signed out is nobody's.
-            if (turn != self.turn) return;
-            [self.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, text]];
-            wake();
-        });
+        @autoreleasepool {
+            NSInteger code = (!err && [resp isKindOfClass:NSHTTPURLResponse.class]) ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+            NSString *text = err ? err.localizedDescription : ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"");
+            on_main(^{
+                // An answer to someone who has signed out is nobody's.
+                if (turn != self.turn) return;
+                [self.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, text]];
+                wake();
+            });
+        }
     }] resume];
 }
 @end
@@ -987,19 +1001,23 @@ static NSMutableArray<NSString *> *g_drops;
 - (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
 - (BOOL)isFlipped { return YES; }
 - (void)tell:(NSString *)what at:(id<NSDraggingInfo>)d files:(NSString *)files {
-    NSPoint p = [self convertPoint:d.draggingLocation fromView:nil];
-    // Only the last place it hovered matters.
-    if ([g_drops.lastObject hasPrefix:@"over"]) [g_drops removeLastObject];
-    [g_drops addObject:[NSString stringWithFormat:@"%@ %.1f %.1f\n%@", what, p.x, p.y, files]];
-    wake();
+    @autoreleasepool {
+        NSPoint p = [self convertPoint:d.draggingLocation fromView:nil];
+        // Only the last place it hovered matters.
+        if ([g_drops.lastObject hasPrefix:@"over"]) [g_drops removeLastObject];
+        [g_drops addObject:[NSString stringWithFormat:@"%@ %.1f %.1f\n%@", what, p.x, p.y, files]];
+        wake();
+    }
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)d { return [self draggingUpdated:d]; }
-- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)d { [self tell:@"over" at:d files:@""]; return NSDragOperationCopy; }
-- (void)draggingExited:(id<NSDraggingInfo>)d { if (d) [self tell:@"away" at:d files:@""]; }
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)d { @autoreleasepool { [self tell:@"over" at:d files:@""]; return NSDragOperationCopy; } }
+- (void)draggingExited:(id<NSDraggingInfo>)d { @autoreleasepool { if (d) [self tell:@"away" at:d files:@""]; } }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)d {
-    NSString *files = files_on(d.draggingPasteboard);
-    [self tell:files.length ? @"drop" : @"away" at:d files:files];
-    return files.length > 0;
+    @autoreleasepool {
+        NSString *files = files_on(d.draggingPasteboard);
+        [self tell:files.length ? @"drop" : @"away" at:d files:files];
+        return files.length > 0;
+    }
 }
 @end
 
@@ -1055,12 +1073,14 @@ int32_t rn_put(const uint8_t *f, uint64_t fn, const uint8_t *u, uint64_t un, con
             upload_session = [NSURLSession sessionWithConfiguration:c];
         }
         [[upload_session uploadTaskWithRequest:r fromFile:file completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-            (void)data;
-            NSInteger code = (!err && [resp isKindOfClass:NSHTTPURLResponse.class]) ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-            on_main(^{
-                [g_notion.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, err.localizedDescription ?: @""]];
-                wake();
-            });
+            @autoreleasepool {
+                (void)data;
+                NSInteger code = (!err && [resp isKindOfClass:NSHTTPURLResponse.class]) ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+                on_main(^{
+                    [g_notion.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, err.localizedDescription ?: @""]];
+                    wake();
+                });
+            }
         }] resume];
         return 1;
     }
@@ -1073,20 +1093,22 @@ void rn_pic_file(const uint8_t *f, uint64_t fn, const uint8_t *k, uint64_t kn, f
         NSURL *file = [NSURL fileURLWithPath:str(f, fn)];
         NSString *key = str(k, kn);
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
-            if (!src) return;
-            NSDictionary *o = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(crop > 0 ? 2400 : max)};
-            CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)o);
-            CFRelease(src);
-            if (!image) return;
-            int w = 0, h = 0;
-            NSData *px = pixels_of(image, max, crop, 0.5, &w, &h);
-            CGImageRelease(image);
-            if (!px) return;
-            on_main(^{
-                [g_pics addObject:@{@"key": key, @"w": @(w), @"h": @(h), @"px": px}];
-                wake();
-            });
+            @autoreleasepool {
+                CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
+                if (!src) return;
+                NSDictionary *o = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(crop > 0 ? 2400 : max)};
+                CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)o);
+                CFRelease(src);
+                if (!image) return;
+                int w = 0, h = 0;
+                NSData *px = pixels_of(image, max, crop, 0.5, &w, &h);
+                CGImageRelease(image);
+                if (!px) return;
+                on_main(^{
+                    [g_pics addObject:@{@"key": key, @"w": @(w), @"h": @(h), @"px": px}];
+                    wake();
+                });
+            }
         });
     }
 }

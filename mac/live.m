@@ -42,11 +42,13 @@ static RNLive *g_live;
         _path = nw_path_monitor_create();
         nw_path_monitor_set_queue(_path, dispatch_get_main_queue());
         nw_path_monitor_set_update_handler(_path, ^(nw_path_t p) {
-            int now = nw_path_get_status(p) == nw_path_status_satisfied;
-            if (now == self.online) return;
-            self.online = now;
-            rn_notion_tell(now ? @"net 200\non" : @"net 200\noff");
-            @autoreleasepool { if (now) { self.tries = 0; [self connect]; } else [self drop]; }
+            @autoreleasepool {
+                int now = nw_path_get_status(p) == nw_path_status_satisfied;
+                if (now == self.online) return;
+                self.online = now;
+                rn_notion_tell(now ? @"net 200\non" : @"net 200\noff");
+                if (now) { self.tries = 0; [self connect]; } else [self drop];
+            }
         });
         nw_path_monitor_start(_path);
         _beat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());

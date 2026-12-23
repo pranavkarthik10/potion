@@ -29,35 +29,43 @@ static NSMutableSet<RNPrint *> *g_prints;
     [g_prints removeObject:self];
 }
 - (void)webView:(WKWebView *)w decidePolicyForNavigationAction:(WKNavigationAction *)a decisionHandler:(void (^)(WKNavigationActionPolicy))done {
-    (void)w;
-    NSURL *u = a.request.URL;
-    BOOL initial = a.navigationType == WKNavigationTypeOther && (!u || [u.absoluteString isEqualToString:@"about:blank"] || ([u.scheme.lowercaseString isEqualToString:@"https"] && [u.host.lowercaseString isEqualToString:@"www.notion.so"] && ([u.path isEqualToString:@"/"] || !u.path.length)));
-    done(initial ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    @autoreleasepool {
+        (void)w;
+        NSURL *u = a.request.URL;
+        BOOL initial = a.navigationType == WKNavigationTypeOther && (!u || [u.absoluteString isEqualToString:@"about:blank"] || ([u.scheme.lowercaseString isEqualToString:@"https"] && [u.host.lowercaseString isEqualToString:@"www.notion.so"] && ([u.path isEqualToString:@"/"] || !u.path.length)));
+        done(initial ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+    }
 }
 - (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n {
-    (void)n;
-    if (self.done) return;
-    NSPrintInfo *i = [[NSPrintInfo alloc] initWithDictionary:@{NSPrintJobDisposition: NSPrintSaveJob, NSPrintJobSavingURL: [NSURL fileURLWithPath:self.path]}];
-    i.topMargin = i.bottomMargin = 48; i.leftMargin = i.rightMargin = 40;
-    i.horizontalPagination = NSPrintingPaginationModeFit;
-    i.verticalPagination = NSPrintingPaginationModeAutomatic;
-    NSPrintOperation *op = [w printOperationWithPrintInfo:i];
-    op.showsPrintPanel = NO;
-    op.showsProgressPanel = NO;
-    op.canSpawnSeparateThread = YES;
-    op.view.frame = NSMakeRect(0, 0, i.paperSize.width, i.paperSize.height);
-    self.printing = YES;
-    [op runOperationModalForWindow:self.window delegate:self didRunSelector:@selector(ran:good:info:) contextInfo:NULL];
+    @autoreleasepool {
+        (void)n;
+        if (self.done) return;
+        NSPrintInfo *i = [[NSPrintInfo alloc] initWithDictionary:@{NSPrintJobDisposition: NSPrintSaveJob, NSPrintJobSavingURL: [NSURL fileURLWithPath:self.path]}];
+        i.topMargin = i.bottomMargin = 48; i.leftMargin = i.rightMargin = 40;
+        i.horizontalPagination = NSPrintingPaginationModeFit;
+        i.verticalPagination = NSPrintingPaginationModeAutomatic;
+        NSPrintOperation *op = [w printOperationWithPrintInfo:i];
+        op.showsPrintPanel = NO;
+        op.showsProgressPanel = NO;
+        op.canSpawnSeparateThread = YES;
+        op.view.frame = NSMakeRect(0, 0, i.paperSize.width, i.paperSize.height);
+        self.printing = YES;
+        [op runOperationModalForWindow:self.window delegate:self didRunSelector:@selector(ran:good:info:) contextInfo:NULL];
+    }
 }
 - (void)ran:(NSPrintOperation *)op good:(BOOL)good info:(void *)c {
-    (void)op; (void)c;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        self.printing = NO;
-        [self end:good];
-    });
+    @autoreleasepool {
+        (void)op; (void)c;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @autoreleasepool {
+                self.printing = NO;
+                [self end:good];
+            }
+        });
+    }
 }
-- (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e { (void)w; (void)n; (void)e; [self end:NO]; }
-- (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e { (void)w; (void)n; (void)e; [self end:NO]; }
+- (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e { @autoreleasepool { (void)w; (void)n; (void)e; [self end:NO]; } }
+- (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e { @autoreleasepool { (void)w; (void)n; (void)e; [self end:NO]; } }
 @end
 
 // The answer comes as `around printed 200` through rn_notion_reply. Scripts never run.
@@ -81,7 +89,7 @@ int32_t rn_pdf(const uint8_t *h, uint64_t hn, const uint8_t *p, uint64_t pn) {
         [r.web loadHTMLString:html baseURL:[NSURL URLWithString:@"https://www.notion.so/"]];
         // A picture that never comes must not hold it up for good.
         __weak RNPrint *weak = r;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [weak end:NO]; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ @autoreleasepool { [weak end:NO]; } });
         return 1;
     }
 }

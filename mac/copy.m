@@ -176,23 +176,25 @@ static void thin_pics(void) {
 }
 
 // For shell.m: a picture kept earlier, or nil, and one to keep.
-NSData *rn_copy_pic(NSString *url) { return g_dir ? [NSData dataWithContentsOfFile:pic_file(url)] : nil; }
+NSData *rn_copy_pic(NSString *url) { @autoreleasepool { return g_dir ? [NSData dataWithContentsOfFile:pic_file(url)] : nil; } }
 void rn_copy_keep(NSString *url, NSData *data) {
     @autoreleasepool {
         if (!g_dir || !g_line || (long long)data.length > PIC_MOST) return;
         dispatch_async(g_line, ^{
-            if (!g_dir || !g_write || room_left() < KEEP_FREE) return;
-            NSString *file = pic_file(url);
-            if (access(file.fileSystemRepresentation, F_OK) == 0) return;
-            count_pics();
-            if (![data writeToFile:file options:NSDataWritingAtomic error:nil]) return;
-            chmod(file.fileSystemRepresentation, 0600);
-            g_pics += (long long)data.length;
-            thin_pics();
+            @autoreleasepool {
+                if (!g_dir || !g_write || room_left() < KEEP_FREE) return;
+                NSString *file = pic_file(url);
+                if (access(file.fileSystemRepresentation, F_OK) == 0) return;
+                count_pics();
+                if (![data writeToFile:file options:NSDataWritingAtomic error:nil]) return;
+                chmod(file.fileSystemRepresentation, 0600);
+                g_pics += (long long)data.length;
+                thin_pics();
+            }
         });
     }
 }
-BOOL rn_copy_has(NSString *url) { return g_dir && access(pic_file(url).fileSystemRepresentation, F_OK) == 0; }
+BOOL rn_copy_has(NSString *url) { @autoreleasepool { return g_dir && access(pic_file(url).fileSystemRepresentation, F_OK) == 0; } }
 
 static void give_text(NSString *s) { rn_give([s dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data]); }
 
@@ -248,7 +250,7 @@ int32_t rn_store(const uint8_t *w, uint64_t wn, const uint8_t *q, uint64_t qn, c
         if ([what isEqualToString:@"has"]) return rn_copy_has(with[0]);
         if ([what isEqualToString:@"room"]) {
             // Counted behind the scenes, as this must not wait for what is being written.
-            if (g_pics < 0) dispatch_async(g_line, ^{ count_pics(); });
+            if (g_pics < 0) dispatch_async(g_line, ^{ @autoreleasepool { count_pics(); } });
             long long pics = MAX(g_pics, 0);
             give_text([NSString stringWithFormat:@"%lld %lld %lld", db_size(), pics, room_left()]);
             return 1;
