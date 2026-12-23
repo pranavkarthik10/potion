@@ -229,6 +229,11 @@ test "a line deleted here that was written in there is not deleted" {
         potion.copy_tests.talk(mut s, mut w, 12)
         assert w.lines(PLAN) == "alpha beta gamma delta|one two three four|over(under and more)"
         assert s.net.clash.len() == 1 && s.net.clash[0].key == "alive" && s.net.clash[0].id == line_id(3) && shown(s).contains("under and more")
+        // Written in once more before the choice arrives: asked again.
+        potion.clash.choose(mut s, 0, .Mine)
+        w.edit(told(line_id(4), "under and yet more"))
+        potion.copy_tests.talk(mut s, mut w, 12)
+        assert s.net.clash.len() == 1 && w.lines(PLAN).contains("under and yet more")
         potion.clash.choose(mut s, 0, .Mine)
         potion.copy_tests.talk(mut s, mut w, 12)
         assert w.lines(PLAN) == "alpha beta gamma delta|one two three four" && s.net.clash.is_empty() && !shown(s).contains("under")
@@ -662,5 +667,27 @@ test "a second look starts over from what was written here" {
         // The save never went, and the word is gone again in Notion.
         potion.sync.heard(mut s, "around check $id 200\n${look(21, "alpha beta gamma delta")}")
         assert !s.net.out[0].ops.any({ o => o.contains("wrong") }) && s.net.out[0].ops.any({ o => o.contains("delta mine") })
+    }
+}
+
+test "a move is given up when someone wrote in what is moved, and a deletion looks again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let other = "11111111-1111-4111-8111-1111111111b1"
+        let all = four().replace("{\"recordMap\":{\"block\":{", "{\"recordMap\":{\"block\":{${potion.notion.a_page(other, "Other", "sp", [], 100)},")
+        let w = potion.notion.World {}
+        w.start(all)
+        let s = boot("/gg", all, PLAN)
+        off(mut s)
+        let b = s.ed.blocks.find_index({ x => x.src == line_id(1) }) ?? 0
+        potion.sync.carry(mut s, b, b + 1, potion.notion.note_id(other))
+        assert s.net.out.len() == 1 && s.net.out[0].whole
+        w.edit(told(line_id(1), "one two three four and five"))
+        on(mut s)
+        potion.copy_tests.talk(mut s, mut w, 14)
+        // Nothing arrived there, nothing left here, and nothing waits for a choice.
+        assert s.net.out.is_empty() && s.net.clash.is_empty() && s.notice.contains("stay where they were")
+        assert w.text(line_id(1)) == "one two three four and five" && w.has(line_id(1)) && w.kids(other).is_empty()
+        assert shown(s).contains("one two three four and five")
     }
 }
