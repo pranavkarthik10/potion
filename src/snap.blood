@@ -77,10 +77,18 @@ pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>
     let first = s.lib.notes[0].id.clone()
     let table = s.lib.notes[1].id.clone()
     match scene {
-        "table" | "sum" | "board" | "edit" => {
+        "table" | "sum" | "board" | "edit" | "calendar" | "timeline" | "list" | "gallery" => {
             s.show(table)
             s.typing = true
-            if scene == "board" { potion.tabs.act(mut s, .Layout("board"), 0.0, 0.0); s.arrange() }
+            if scene == "board" { potion.grid.run(mut s, potion.cmd.BOARD, mut c); s.arrange() }
+            if ["calendar", "timeline", "list", "gallery"].any({ k => k == scene }) {
+                // Asking for a menu gives it views, and here no menu comes.
+                potion.tabs.press(mut s, .Add, false, 0.0, 0.0, mut c)
+                potion.tabs.act(mut s, .Make(scene.clone()), 0.0, 0.0)
+                s.arrange()
+                for i in 1..4u64 { let prop = s.desk.t.columns[i].id.clone(); potion.tabs.act(mut s, .Show { id: prop, on: true }, 0.0, 0.0) }
+                s.arrange()
+            }
             if scene == "sum" { s.cell = (2, 3); s.mark = (0, 3) }
             if scene == "edit" { s.cell = (1, 0); s.mark = (1, 0); s.edit = .Some(potion.app.Edit { at: .Cell { r: 1, c: 0 }, f: potion.field.Field.new("Book flights to Lisbon and") }) }
         }

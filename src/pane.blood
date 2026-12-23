@@ -146,7 +146,7 @@ priv fn heads(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: s
 }
 
 priv fn kind_mark(c: potion.table.Column) -> str {
-    match c.wire { "title" => "textformat", "multi_select" => "list.bullet", "status" => "circle.dotted", "url" => "link", "email" => "at", "phone_number" => "phone", "person" => "person", "file" => "paperclip", "relation" => "arrow.up.right", "created_time" | "last_edited_time" => "clock", _ => if c.kind is .Text { "text.alignleft" } else { potion.grid.kind_symbol(c.kind) } }
+    match c.wire { "title" => "textformat", "multi_select" => "list.bullet", "status" => "circle.dotted", "url" => "link", "email" => "at", "phone_number" => "phone", "person" => "person", "file" => "paperclip", "date" => potion.grid.kind_symbol(.Date), "relation" => "arrow.up.right", "created_time" | "last_edited_time" => "clock", _ => if c.kind is .Text { "text.alignleft" } else { potion.grid.kind_symbol(c.kind) } }
 }
 
 /// The edge left of the rows: the handle of the one under the pointer.
@@ -158,12 +158,19 @@ priv fn edge(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: st
     mark(mut v, "circle.grid.2x2.fill", .Symbol, x + potion.grid.GUT - 22.0, y + top + 7.0, 18.0, p.ink.faint)
 }
 
-priv fn group_head(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, g: potion.views.Bucket, x: f32, y: f32, hot: bool) {
+priv fn group_head(p: Pen, mut v: ui.View<potion.app.Msg>, g: potion.views.Bucket, x: f32, y: f32, hot: bool) {
     if hot { fill(mut v, x - 2.0, y + 8.0, 24.0, 24.0, p.ink.hover, 4.0) }
     let w = group_name(p, mut v, g, x + 26.0, y + 9.0, 300.0)
     write(mut v, "${g.rows.len()}", x + w + 34.0, y + 9.0, 60.0, 21.0, p.ink.soft, 13.0, ui.FACE_REGULAR)
-    let shut = s.hub.shut.lookup("$at ${g.key}") ?? false
-    write_mid(mut v, if shut { "▸" } else { "▾" }, x, y + 9.0, 20.0, 21.0, p.ink.soft, 15.0, ui.FACE_REGULAR)
+}
+
+/// The arrows of the groups that show, painted after everything else.
+priv fn folds(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, x: f32, y: f32, tall: f32) {
+    for l in f.lines {
+        if y + l.y > tall { break }
+        if y + l.y + l.h < 0.0 { continue }
+        if l.kind is .Head(g) { mark(mut v, if s.hub.shut.lookup("$at ${f.groups[g].key}") ?? false { "chevron.right" } else { "chevron.down" }, .Symbol, x + 3.0, y + l.y + 13.0, 14.0, p.ink.soft) }
+    }
 }
 
 /// The name of a group, in its colour when it is a choice. Gives its width.
@@ -189,7 +196,7 @@ priv fn lines(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: s
         let ly = y + l.y
         if ly > tall { break }
         match l.kind {
-            .Head(g) => group_head(s, p, mut v, at, f.groups[g], x, ly, hot == potion.face.Hit.Fold(g))
+            .Head(g) => group_head(p, mut v, f.groups[g], x, ly, hot == potion.face.Hit.Fold(g))
             .Add(g) => {
                 if hot == potion.face.Hit.AddRow(g) { fill(mut v, std.num.max(x, 0.0), ly, std.num.min(end, end + x), l.h, p.ink.hover, 0.0) }
                 write(mut v, "+  New page", x + 10.0, ly, 200.0, l.h, p.ink.soft, 13.5, ui.FACE_REGULAR)
@@ -238,6 +245,7 @@ priv fn lines(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: s
         if s.over_lane is .Some(to) { let gy = if to < f.rows.len() { let (top, _h) = f.row_at(to); top } else if to > 0 { let (top, h) = f.row_at(to - 1); top + h } else { 0.0 }; fill(mut v, x, y + gy - 2.0, end, 4.0, p.ink.accent.with_alpha(0.5), 2.0) }
     }
     if live && !list && !f.rows.is_empty() && a < f.cols.len() && z < f.cols.len() && hi < f.rows.len() { chosen(s, p, mut v, f, t, x, y) }
+    folds(s, p, mut v, at, f, x, y, tall)
     for (icon, ix, iy) in icons { glyph(s, p, mut v, icon, false, ix, iy, 18.0) }
 }
 
@@ -426,7 +434,7 @@ priv fn board(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: s
 priv fn gallery(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32, tall: f32) {
     let hot = potion.grid.hit_in(s, at, s.x, s.y)
     for l in f.lines {
-        if l.kind is .Head(g) { group_head(s, p, mut v, at, f.groups[g], x, y + l.y, hot == potion.face.Hit.Fold(g)) }
+        if l.kind is .Head(g) { group_head(p, mut v, f.groups[g], x, y + l.y, hot == potion.face.Hit.Fold(g)) }
         if l.kind is .More(g) { write(mut v, "↓  Load ${std.num.min(left_of(f, g), 50)} more", x + 6.0, y + l.y, 200.0, l.h, p.ink.soft, 13.5, ui.FACE_REGULAR) }
     }
     for i in 0..f.lanes.len() {
@@ -436,6 +444,7 @@ priv fn gallery(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at:
         write(mut v, "+  New page", x + l.x + 14.0, y + l.foot, w - 20.0, 42.0, p.ink.soft, 13.5, ui.FACE_REGULAR)
     }
     cards(s, p, mut v, at, f, t, x, y, tall)
+    folds(s, p, mut v, at, f, x, y, tall)
 }
 
 // ---- days
