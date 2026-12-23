@@ -16,7 +16,24 @@ priv fn goes(url: str) -> str {
         return if id == "" { "" } else { "https://www.notion.so/${id.replace("-", "")}" }
     }
     if low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:") || low.starts_with("tel:") { return url.clone() }
-    if url.starts_with("/") { return "https://www.notion.so$url" }
+    if url.starts_with("/") && !url.starts_with("//") { return "https://www.notion.so$url" }
+    ""
+}
+
+priv fn pic_path(url: str) -> bool {
+    if !(url.starts_with("/image/") || url.starts_with("/images/") || url.starts_with("/icons/") || url.starts_with("/signed/")) { return false }
+    if url.contains("\\") { return false }
+    let q = (try url.find("?")).ok() ?? url.len()
+    let h = (try url.find("#")).ok() ?? url.len()
+    let path = std.text.lower(url[..std.num.min(q, h)].clone())
+    for seg in path.split("/") { if seg == ".." || seg == "%2e%2e" || seg == "%2e." || seg == ".%2e" { return false } }
+    true
+}
+
+/// Only HTTPS pictures, and Notion's own picture paths.
+priv fn pic_goes(url: str) -> str {
+    if pic_path(url) { return "https://www.notion.so$url" }
+    if std.text.lower(url).starts_with("https://") { return url.clone() }
     ""
 }
 
@@ -100,7 +117,7 @@ priv fn media(b: potion.doc.Block, item: Option<view potion.notion.Item>) -> str
     let name = b.target[std.num.min(cut + 1, b.target.len())..].clone()
     if item is .Some(x) {
         if b.art is .Some(m) {
-            if m.kind == "image" { let u = goes(potion.app.picture_url(m.url, b.src, x.space)); if u != "" { return "<p><img src=\"${safe(u)}\" alt=\"${safe(m.name)}\"></p>${if m.note != "" { "<p><small>${safe(m.note)}</small></p>" } else { "" }}" } }
+            if m.kind == "image" { let u = pic_goes(potion.app.picture_url(m.url, b.src, x.space)); if u != "" { return "<p><img src=\"${safe(u)}\" alt=\"${safe(m.name)}\"></p>${if m.note != "" { "<p><small>${safe(m.note)}</small></p>" } else { "" }}" } }
             if m.url != "" { url = m.url.clone() }
         }
     }

@@ -154,3 +154,31 @@ test "words are counted without the title" {
     assert potion.page.words_in(p.blocks) == (5, 24)
     assert potion.page.grouped(1234567) == "1,234,567" && potion.page.grouped(12) == "12"
 }
+
+priv fn pic_block(url: str, name: str) -> potion.doc.Block {
+    potion.doc.Block { kind: .Media, src: "b1", target: "$url\x01$name", art: .Some(potion.doc.Art { kind: "image", url: url.clone(), name: name.clone() }) }
+}
+
+test "exported HTML only embeds HTTPS images and Notion picture paths" {
+    let item = potion.notion.Item { id: "p", raw: SRC.clone(), space: "sp" }
+    let blocks = [
+        potion.doc.Block.plain(.Title, "Pics"),
+        pic_block("attachment:abc:pic.png", "Notion"),
+        pic_block("/images/page-cover/a.png", "Cover"),
+        pic_block("/icons/doc.svg", "Icon"),
+        pic_block("https://cdn.example/pic.png", "Safe"),
+        pic_block("http://cdn.example/plain.png", "Plain"),
+        pic_block("/api/v3/getSpaces", "Api"),
+        pic_block("/image/../api/v3/getSpaces", "DotDot"),
+        pic_block("//evil.example/x.png", "Proto")
+    ]
+    let h = potion.html.page("Pics", blocks, [], .Some(item))
+    assert h.contains("<img src=\"https://www.notion.so/image/attachment")
+    assert h.contains("<img src=\"https://www.notion.so/images/page-cover/a.png\"")
+    assert h.contains("<img src=\"https://www.notion.so/icons/doc.svg\"")
+    assert h.contains("<img src=\"https://cdn.example/pic.png\"")
+    assert !h.contains("<img src=\"http://cdn.example/plain.png\"")
+    assert !h.contains("<img src=\"https://www.notion.so/api/")
+    assert !h.contains("DotDot\">") && !h.contains("<img src=\"https://www.notion.so/image/..")
+    assert !h.contains("evil.example")
+}

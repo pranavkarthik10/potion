@@ -28,6 +28,12 @@ static NSMutableSet<RNPrint *> *g_prints;
     self.window = nil;
     [g_prints removeObject:self];
 }
+- (void)webView:(WKWebView *)w decidePolicyForNavigationAction:(WKNavigationAction *)a decisionHandler:(void (^)(WKNavigationActionPolicy))done {
+    (void)w;
+    NSURL *u = a.request.URL;
+    BOOL initial = a.navigationType == WKNavigationTypeOther && (!u || [u.absoluteString isEqualToString:@"about:blank"] || ([u.scheme.lowercaseString isEqualToString:@"https"] && [u.host.lowercaseString isEqualToString:@"www.notion.so"] && ([u.path isEqualToString:@"/"] || !u.path.length)));
+    done(initial ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
 - (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n {
     (void)n;
     if (self.done) return;
