@@ -37,7 +37,8 @@ Shorter is better. Measured on one Mac, an M5 Pro, on December 23, 2026, against
 - **Around them:** tabs, quick find (⌘K) that looks inside pages, find in page, comments, page history,
   backlinks, the Trash, and export to HTML, Markdown and PDF.
 - **Offline:** pages you can open are saved slowly in the background, and can be read and edited without a
-  connection. Edits wait on disk and are sent in order later.
+  connection. Edits wait on disk and are sent in order later. Databases with more than 10,000 rows are only
+  partly saved, and saving stops at 700 MB or when the disk is nearly full.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/board-dark.png">
