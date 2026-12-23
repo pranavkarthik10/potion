@@ -700,43 +700,126 @@ static NSData *pixels_of(CGImageRef image, CGFloat max, CGFloat crop, CGFloat at
     return c ? d : nil;
 }
 
-@interface RNRedirect : NSObject <NSURLSessionTaskDelegate>
+static const NSUInteger PIC_LIMIT = 20 * 1024 * 1024;
+
+// Only paths on Notion that hold pictures, covers or icons may carry the session.
+static BOOL pic_path(NSString *p) {
+    if (!p.length) return NO;
+    for (NSString *pre in @[@"/image/", @"/images/", @"/icons/", @"/signed/"])
+        if ([p hasPrefix:pre]) return YES;
+    return NO;
+}
+
+static BOOL safe_pic_url(NSURL *u) {
+    if (!u || !pic_path(u.path) || !pic_path(u.standardizedURL.path)) return NO;
+    for (NSString *c in u.pathComponents) if ([c isEqualToString:@".."]) return NO;
+    return YES;
+}
+
+@interface RNPicJob : NSObject
+@property(copy) NSString *kept;
+@property(copy) NSString *key;
+@property(assign) BOOL own;
+@property(assign) float max;
+@property(assign) float crop;
+@property(assign) float at;
+@property(strong) NSMutableData *data;
+@property(assign) BOOL tooBig;
 @end
-@implementation RNRedirect
+@implementation RNPicJob
+@end
+
+static void show_pic(NSData *data, NSString *key, float max, float crop, float at);
+
+@interface RNPicLoader : NSObject <NSURLSessionDataDelegate>
+@property(strong) NSMutableDictionary<NSURLSessionTask *, RNPicJob *> *jobs;
+@end
+@implementation RNPicLoader
+- (instancetype)init {
+    if ((self = [super init])) _jobs = [NSMutableDictionary dictionary];
+    return self;
+}
+- (RNPicJob *)jobFor:(NSURLSessionTask *)t {
+    @synchronized(self.jobs) { return self.jobs[t]; }
+}
 // Notion passes file requests on to storage elsewhere, which must not see its cookies.
 - (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t willPerformHTTPRedirection:(NSHTTPURLResponse *)r newRequest:(NSURLRequest *)q completionHandler:(void (^)(NSURLRequest *))done {
-    (void)s; (void)t; (void)r;
-    NSMutableURLRequest *n = q.mutableCopy;
-    if (!notion_host(n.URL.host)) [n setValue:nil forHTTPHeaderField:@"Cookie"];
-    done(n);
+    (void)s; (void)r;
+    @autoreleasepool {
+        if (![q.URL.scheme.lowercaseString isEqualToString:@"https"]) { done(nil); return; }
+        RNPicJob *j = [self jobFor:t];
+        NSMutableURLRequest *n = q.mutableCopy;
+        if (!j || !j.own || !notion_host(n.URL.host) || !safe_pic_url(n.URL))
+            [n setValue:nil forHTTPHeaderField:@"Cookie"];
+        done(n);
+    }
+}
+- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveResponse:(NSURLResponse *)r completionHandler:(void (^)(NSURLSessionResponseDisposition))done {
+    (void)s;
+    @autoreleasepool {
+        NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+        if (code != 200 || r.expectedContentLength > (long long)PIC_LIMIT) {
+            RNPicJob *j = [self jobFor:t];
+            j.tooBig = YES;
+            done(NSURLSessionResponseCancel);
+            return;
+        }
+        done(NSURLSessionResponseAllow);
+    }
+}
+- (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)data {
+    (void)s;
+    @autoreleasepool {
+        RNPicJob *j = [self jobFor:t];
+        if (!j || j.tooBig) return;
+        if (j.data.length + data.length > PIC_LIMIT) {
+            j.tooBig = YES;
+            j.data = nil;
+            [t cancel];
+            return;
+        }
+        [j.data appendData:data];
+    }
+}
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)err {
+    (void)s;
+    @autoreleasepool {
+        RNPicJob *j = nil;
+        @synchronized(self.jobs) { j = self.jobs[t]; [self.jobs removeObjectForKey:t]; }
+        if (!j || err || j.tooBig || !j.data.length) return;
+        if (j.own) rn_copy_keep(j.kept, j.data);
+        if (j.key.length) show_pic(j.data, j.key, j.max, j.crop, j.at);
+    }
 }
 @end
 
 // Decodes a picture off the main thread, and hands it over there.
 static void show_pic(NSData *data, NSString *key, float max, float crop, float at) {
-    int w = 0, h = 0;
-    NSData *px = nil;
-    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
-    if (src) {
-        NSDictionary *o = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(crop > 0 ? 2400 : max)};
-        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)o);
-        if (image) { px = pixels_of(image, max, crop, at, &w, &h); CGImageRelease(image); }
-        CFRelease(src);
-    }
-    on_main(^{
-        NSData *got = px;
-        int gw = w, gh = h;
-        if (!got) {
-            // Notion's own icons are SVG, which only NSImage reads.
-            NSImage *im = [[NSImage alloc] initWithData:data];
-            NSRect box = NSMakeRect(0, 0, max, max);
-            CGImageRef image = [im CGImageForProposedRect:&box context:nil hints:nil];
-            if (image) got = pixels_of(image, max, crop, at, &gw, &gh);
+    @autoreleasepool {
+        int w = 0, h = 0;
+        NSData *px = nil;
+        CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+        if (src) {
+            NSDictionary *o = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(crop > 0 ? 2400 : max)};
+            CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)o);
+            if (image) { px = pixels_of(image, max, crop, at, &w, &h); CGImageRelease(image); }
+            CFRelease(src);
         }
-        if (!got) return;
-        [g_pics addObject:@{@"key": key, @"w": @(gw), @"h": @(gh), @"px": got}];
-        wake();
-    });
+        on_main(^{
+            NSData *got = px;
+            int gw = w, gh = h;
+            if (!got) {
+                // Notion's own icons are SVG, which only NSImage reads.
+                NSImage *im = [[NSImage alloc] initWithData:data];
+                NSRect box = NSMakeRect(0, 0, max, max);
+                CGImageRef image = [im CGImageForProposedRect:&box context:nil hints:nil];
+                if (image) got = pixels_of(image, max, crop, at, &gw, &gh);
+            }
+            if (!got) return;
+            [g_pics addObject:@{@"key": key, @"w": @(gw), @"h": @(gh), @"px": got}];
+            wake();
+        });
+    }
 }
 
 // One without a key is only kept for later, on this Mac.
@@ -744,21 +827,25 @@ static void show_pic(NSData *data, NSString *key, float max, float crop, float a
 void rn_pic(const uint8_t *u, uint64_t un, const uint8_t *k, uint64_t kn, float max, float crop, float at) {
     @autoreleasepool {
         static NSURLSession *session;
-        static RNRedirect *redirect;
+        static RNPicLoader *loader;
         if (!session) {
-            NSURLSessionConfiguration *c = NSURLSessionConfiguration.defaultSessionConfiguration;
+            // Ephemeral so private pictures never land in ~/Library/Caches.
+            NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+            c.URLCache = nil;
             c.HTTPShouldSetCookies = NO;
             c.HTTPCookieStorage = nil;
             c.timeoutIntervalForRequest = 30;
-            session = [NSURLSession sessionWithConfiguration:c];
-            redirect = [RNRedirect new];
+            c.timeoutIntervalForResource = 60;
+            loader = [RNPicLoader new];
+            session = [NSURLSession sessionWithConfiguration:c delegate:loader delegateQueue:nil];
             if (!g_pics) g_pics = [NSMutableArray array];
         }
         NSString *where = str(u, un), *key = str(k, kn);
         BOOL own = [where hasPrefix:@"/"];
         NSString *kept = where;
+        if (own && !pic_path(where)) return;
         if (own && rn_copy_has(kept)) {
-            if (key.length) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ NSData *d = rn_copy_pic(kept); if (d) show_pic(d, key, max, crop, at); });
+            if (key.length) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool { NSData *d = rn_copy_pic(kept); if (d) show_pic(d, key, max, crop, at); } });
             return;
         }
         if (own) {
@@ -766,7 +853,12 @@ void rn_pic(const uint8_t *u, uint64_t un, const uint8_t *k, uint64_t kn, float 
             where = [NSString stringWithFormat:@"https://%@%@", g_notion.host, where];
         }
         NSURL *url = [NSURL URLWithString:where];
-        if (![url.scheme isEqualToString:@"https"]) return;
+        NSString *sch = url.scheme.lowercaseString;
+        if (own) {
+            if (![sch isEqualToString:@"https"] || ![url.host.lowercaseString isEqualToString:g_notion.host.lowercaseString] || !safe_pic_url(url)) return;
+        } else {
+            if (![sch isEqualToString:@"https"] && ![sch isEqualToString:@"http"]) return;
+        }
         NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url];
         if (own) {
             NSMutableArray *send = [NSMutableArray array];
@@ -776,13 +868,11 @@ void rn_pic(const uint8_t *u, uint64_t un, const uint8_t *k, uint64_t kn, float 
             }
             [r setValue:[NSHTTPCookie requestHeaderFieldsWithCookies:send][@"Cookie"] forHTTPHeaderField:@"Cookie"];
         }
-        NSURLSessionDataTask *task = [session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-            NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-            if (err || code != 200 || !data.length) return;
-            if (own) rn_copy_keep(kept, data);
-            if (key.length) show_pic(data, key, max, crop, at);
-        }];
-        task.delegate = redirect;
+        NSURLSessionDataTask *task = [session dataTaskWithRequest:r];
+        RNPicJob *j = [RNPicJob new];
+        j.kept = kept; j.key = key; j.own = own; j.max = max; j.crop = crop; j.at = at;
+        j.data = [NSMutableData data];
+        @synchronized(loader.jobs) { loader.jobs[task] = j; }
         [task resume];
     }
 }
