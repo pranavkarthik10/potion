@@ -6,6 +6,7 @@
 // connection and is done at once.
 #import <AppKit/AppKit.h>
 #import <CommonCrypto/CommonDigest.h>
+#include <os/lock.h>
 #include <sqlite3.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -14,12 +15,28 @@ void rn_wake(void);
 void rn_give(NSData *d);
 
 static sqlite3 *g_write, *g_read;
+static os_unfair_lock g_dir_lock = OS_UNFAIR_LOCK_INIT;
 static NSString *g_dir, *g_schema;
 static long long g_most = 0;
 static dispatch_queue_t g_line;
 static NSMutableArray<NSData *> *g_said;
 // Bytes of pictures kept, counted once. Only changed on the queue.
 static _Atomic long long g_pics = -1;
+// Bumped whenever the copy is opened, paused, cleared or shut, so late writes are dropped.
+static _Atomic uint64_t g_gen = 0;
+static _Atomic BOOL g_paused = NO;
+
+static NSString *dir_snap(void) {
+    os_unfair_lock_lock(&g_dir_lock);
+    NSString *d = g_dir;
+    os_unfair_lock_unlock(&g_dir_lock);
+    return d;
+}
+static void set_dir(NSString *d) {
+    os_unfair_lock_lock(&g_dir_lock);
+    g_dir = d;
+    os_unfair_lock_unlock(&g_dir_lock);
+}
 
 static const long long PIC_MOST = 1000 * 1000;
 static const long long PICS_MOST = 300LL * 1000 * 1000;
@@ -41,17 +58,25 @@ static void fold(sqlite3_context *c, int n, sqlite3_value **v) {
     }
 }
 
-static NSString *db_file(void) { return [g_dir stringByAppendingPathComponent:@"copy.db"]; }
-static NSString *pic_dir(void) { return [g_dir stringByAppendingPathComponent:@"pictures"]; }
+static NSString *db_file_in(NSString *d) { return [d stringByAppendingPathComponent:@"copy.db"]; }
+static NSString *pic_dir_in(NSString *d) { return [d stringByAppendingPathComponent:@"pictures"]; }
+static NSString *db_file(void) { return db_file_in(g_dir); }
+static NSString *pic_dir(void) { return pic_dir_in(g_dir); }
 
 static long long size_of(NSString *path) {
     struct stat st;
     return stat(path.fileSystemRepresentation, &st) == 0 ? st.st_size : 0;
 }
-static long long db_size(void) { return size_of(db_file()) + size_of([db_file() stringByAppendingString:@"-wal"]); }
+static long long db_size(void) {
+    NSString *d = dir_snap();
+    if (!d) return 0;
+    NSString *f = db_file_in(d);
+    return size_of(f) + size_of([f stringByAppendingString:@"-wal"]);
+}
 static long long room_left(void) {
+    NSString *d = dir_snap();
     struct statfs s;
-    return g_dir && statfs(g_dir.fileSystemRepresentation, &s) == 0 ? (long long)s.f_bavail * s.f_bsize : 0;
+    return d && statfs(d.fileSystemRepresentation, &s) == 0 ? (long long)s.f_bavail * s.f_bsize : 0;
 }
 
 // Runs every statement of a script with the same values. Rows go to `out`, first column only.
@@ -143,17 +168,17 @@ static int32_t open_copy(BOOL *made) {
     return 0;
 }
 
-static NSString *pic_file(NSString *url) {
+static NSString *pic_file_in(NSString *dir, NSString *url) {
     unsigned char sum[CC_SHA256_DIGEST_LENGTH];
     NSData *d = [url dataUsingEncoding:NSUTF8StringEncoding];
     CC_SHA256(d.bytes, (CC_LONG)d.length, sum);
     NSMutableString *name = [NSMutableString string];
     for (int i = 0; i < 20; i++) [name appendFormat:@"%02x", sum[i]];
-    return [pic_dir() stringByAppendingPathComponent:name];
+    return [pic_dir_in(dir) stringByAppendingPathComponent:name];
 }
 
 static void count_pics(void) {
-    if (g_pics >= 0) return;
+    if (g_pics >= 0 || !g_dir) return;
     long long all = 0;
     for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:pic_dir() error:nil]) all += size_of([pic_dir() stringByAppendingPathComponent:f]);
     g_pics = all;
@@ -161,7 +186,7 @@ static void count_pics(void) {
 
 // Over the limit, the ones kept longest go first.
 static void thin_pics(void) {
-    if (g_pics <= PICS_MOST) return;
+    if (g_pics <= PICS_MOST || !g_dir) return;
     NSMutableArray<NSDictionary *> *all = [NSMutableArray array];
     for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:pic_dir() error:nil]) {
         NSString *path = [pic_dir() stringByAppendingPathComponent:f];
@@ -175,15 +200,21 @@ static void thin_pics(void) {
     }
 }
 
-// For shell.m: a picture kept earlier, or nil, and one to keep.
-NSData *rn_copy_pic(NSString *url) { @autoreleasepool { return g_dir ? [NSData dataWithContentsOfFile:pic_file(url)] : nil; } }
-void rn_copy_keep(NSString *url, NSData *data) {
+// For shell.m: current generation, a picture kept earlier, or nil, and one to keep.
+uint64_t rn_copy_gen(void) { return g_gen; }
+NSData *rn_copy_pic(NSString *url) {
     @autoreleasepool {
-        if (!g_dir || !g_line || (long long)data.length > PIC_MOST) return;
+        NSString *d = dir_snap();
+        return d ? [NSData dataWithContentsOfFile:pic_file_in(d, url)] : nil;
+    }
+}
+void rn_copy_keep(NSString *url, NSData *data, uint64_t gen) {
+    @autoreleasepool {
+        if (!dir_snap() || !g_line || g_paused || gen != g_gen || (long long)data.length > PIC_MOST) return;
         dispatch_async(g_line, ^{
             @autoreleasepool {
-                if (!g_dir || !g_write || room_left() < KEEP_FREE) return;
-                NSString *file = pic_file(url);
+                if (!g_dir || !g_write || g_paused || gen != g_gen || room_left() < KEEP_FREE) return;
+                NSString *file = pic_file_in(g_dir, url);
                 if (access(file.fileSystemRepresentation, F_OK) == 0) return;
                 count_pics();
                 if (![data writeToFile:file options:NSDataWritingAtomic error:nil]) return;
@@ -194,13 +225,20 @@ void rn_copy_keep(NSString *url, NSData *data) {
         });
     }
 }
-BOOL rn_copy_has(NSString *url) { @autoreleasepool { return g_dir && access(pic_file(url).fileSystemRepresentation, F_OK) == 0; } }
+BOOL rn_copy_has(NSString *url) {
+    @autoreleasepool {
+        NSString *d = dir_snap();
+        return d && access(pic_file_in(d, url).fileSystemRepresentation, F_OK) == 0;
+    }
+}
 
 static void give_text(NSString *s) { rn_give([s dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data]); }
 
 static void put(NSString *tag, NSString *script, NSArray<NSString *> *with, BOOL whole) {
+    uint64_t gen = g_gen;
     dispatch_async(g_line, ^{
         @autoreleasepool {
+            if (gen != g_gen) return;
             NSMutableData *out = [NSMutableData data];
             int rc = SQLITE_MISUSE;
             if (g_write) {
@@ -211,7 +249,7 @@ static void put(NSString *tag, NSString *script, NSArray<NSString *> *with, BOOL
                     if (rc != SQLITE_OK) { [out setData:[@(sqlite3_errmsg(g_write)) dataUsingEncoding:NSUTF8StringEncoding]]; if (whole) run(g_write, @"rollback", @[], [NSMutableData data]); }
                 }
             }
-            if (tag.length) {
+            if (tag.length && gen == g_gen) {
                 NSMutableData *say = [[NSString stringWithFormat:@"%@ %d\n", tag, rc] dataUsingEncoding:NSUTF8StringEncoding].mutableCopy;
                 [say appendData:out];
                 @synchronized(g_said) { [g_said addObject:say]; }
@@ -221,8 +259,8 @@ static void put(NSString *tag, NSString *script, NSArray<NSString *> *with, BOOL
     });
 }
 
-// `what` is `open`, `put TAG`, `ask TAG`, `get`, `reply`, `wait`, `room`, `has`, `clear` or `shut`. Returns 1
-// with a result, 0 with none, or -1 with what went wrong.
+// `what` is `open`, `pause`, `put TAG`, `ask TAG`, `get`, `reply`, `wait`, `room`, `has`, `clear` or `shut`.
+// Returns 1 with a result, 0 with none, or -1 with what went wrong.
 int32_t rn_store(const uint8_t *w, uint64_t wn, const uint8_t *q, uint64_t qn, const uint8_t *a, uint64_t an, const uint8_t *b, uint64_t bn, const uint8_t *c, uint64_t cn) {
     @autoreleasepool {
         NSString *what = text_of(w, wn), *sql = text_of(q, qn);
@@ -240,11 +278,20 @@ int32_t rn_store(const uint8_t *w, uint64_t wn, const uint8_t *q, uint64_t qn, c
         if ([what isEqualToString:@"open"]) {
             __block int32_t ok = 0;
             __block BOOL made = NO;
-            dispatch_sync(g_line, ^{ shut(); g_dir = with[0]; g_schema = sql; g_most = with[1].longLongValue * 1000 * 1000; g_pics = -1; ok = open_copy(&made); });
+            g_gen += 1;
+            g_paused = NO;
+            dispatch_sync(g_line, ^{ shut(); set_dir(with[0]); g_schema = sql; g_most = with[1].longLongValue * 1000 * 1000; g_pics = -1; ok = open_copy(&made); });
             give_text(made ? @"new" : @"old");
             return ok;
         }
-        if (!g_dir) return 0;
+        if (!dir_snap()) return 0;
+        if ([what isEqualToString:@"pause"]) {
+            BOOL on = [with[0] isEqualToString:@"yes"];
+            g_paused = on;
+            if (on) g_gen += 1;
+            dispatch_sync(g_line, ^{});
+            return 1;
+        }
         // An `ask` is the same as a `put`, but not all or nothing, which joining another file can't be.
         if ([what hasPrefix:@"put"] || [what hasPrefix:@"ask"]) { put(what.length > 4 ? [what substringFromIndex:4] : @"", sql, with, [what hasPrefix:@"put"]); return 1; }
         if ([what isEqualToString:@"has"]) return rn_copy_has(with[0]);
@@ -258,9 +305,11 @@ int32_t rn_store(const uint8_t *w, uint64_t wn, const uint8_t *q, uint64_t qn, c
         if ([what isEqualToString:@"clear"] || [what isEqualToString:@"shut"]) {
             BOOL again = [what isEqualToString:@"clear"];
             __block int32_t ok = 1;
+            g_gen += 1;
+            g_paused = YES;
             dispatch_sync(g_line, ^{
                 shut();
-                if (!again) { g_dir = nil; return; }
+                if (!again) { set_dir(nil); return; }
                 drop_files();
                 [NSFileManager.defaultManager removeItemAtPath:pic_dir() error:nil];
                 g_pics = -1;

@@ -35,8 +35,9 @@ static void wake(void) {
 // For copy.m.
 void rn_wake(void) { wake(); }
 void rn_give(NSData *d) { g_result = d; }
+uint64_t rn_copy_gen(void);
 NSData *rn_copy_pic(NSString *url);
-void rn_copy_keep(NSString *url, NSData *data);
+void rn_copy_keep(NSString *url, NSData *data, uint64_t gen);
 BOOL rn_copy_has(NSString *url);
 
 static void set_result(NSString *s) { g_result = [s dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data]; }
@@ -749,6 +750,7 @@ static BOOL safe_pic_url(NSURL *u) {
 @property(assign) float at;
 @property(strong) NSMutableData *data;
 @property(assign) BOOL tooBig;
+@property(assign) uint64_t gen;
 @end
 @implementation RNPicJob
 @end
@@ -811,7 +813,7 @@ static void show_pic(NSData *data, NSString *key, float max, float crop, float a
         RNPicJob *j = nil;
         @synchronized(self.jobs) { j = self.jobs[t]; [self.jobs removeObjectForKey:t]; }
         if (!j || err || j.tooBig || !j.data.length) return;
-        if (j.own) rn_copy_keep(j.kept, j.data);
+        if (j.own) rn_copy_keep(j.kept, j.data, j.gen);
         if (j.key.length) show_pic(j.data, j.key, j.max, j.crop, j.at);
     }
 }
@@ -895,6 +897,7 @@ void rn_pic(const uint8_t *u, uint64_t un, const uint8_t *k, uint64_t kn, float 
         NSURLSessionDataTask *task = [session dataTaskWithRequest:r];
         RNPicJob *j = [RNPicJob new];
         j.kept = kept; j.key = key; j.own = own; j.max = max; j.crop = crop; j.at = at;
+        j.gen = own ? rn_copy_gen() : 0;
         j.data = [NSMutableData data];
         @synchronized(loader.jobs) { loader.jobs[task] = j; }
         [task resume];

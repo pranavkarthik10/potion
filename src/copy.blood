@@ -36,6 +36,8 @@ pub struct Copy {
     read: Map<str, bool> = Map.new()
     /// The Notion app's records were compared with the copy.
     compared: bool = false
+    /// Goes up whenever the copy is paused, cleared or forgotten, so late answers are dropped.
+    gen: u64 = 0
 }
 
 priv const SECOND: i64 = 1_000_000_000
@@ -196,6 +198,7 @@ pub fn ensure(mut s: potion.app.State) -> bool needs { potion.mac.Mac } {
     // What was being fetched when the app went away is asked for again at once.
     put("", "update page set wait=0 where tries<5", "", "", "")
     s.copy.paused = get("select v from meta where k='paused'", "").trim() == "yes"
+    let _ = potion.mac.Mac.store("pause", "", if s.copy.paused { "yes" } else { "no" }, "", "")
     s.copy.sweep_at = number(get("select v from meta where k='swept'", "")).to_i64() * SECOND + SWEEP_EVERY * SECOND
     s.copy.wide = get("select v from meta where k='looked'", "").trim() == ""
     count(mut s)
@@ -232,13 +235,13 @@ priv fn keeps(tag: str) -> bool {
 }
 
 pub fn overheard(mut s: potion.app.State, tag: str, body: str) needs { potion.mac.Mac } {
-    if !s.copy.ready || s.copy.stuck != "" || !keeps(tag) || !body.contains("\"recordMap\"") { return }
+    if !s.copy.ready || s.copy.paused || s.copy.stuck != "" || !keeps(tag) || !body.contains("\"recordMap\"") { return }
     put("", TAKE, body, "", "")
 }
 
 /// A page was fetched to its end, for the screen.
 pub fn whole(mut s: potion.app.State, id: str) needs { potion.mac.Mac } {
-    if !s.copy.ready { return }
+    if !s.copy.ready || s.copy.paused || s.copy.stuck != "" { return }
     let .Some(x) = s.lib.live.get_view(id) else { return }
     if !x.simple { put("", WHOLE, "", x.raw, millis(s)) }
 }
@@ -246,7 +249,7 @@ pub fn whole(mut s: potion.app.State, id: str) needs { potion.mac.Mac } {
 // ---- filling it
 
 priv fn fly(mut s: potion.app.State, name: str, body: str, tag: str) needs { potion.mac.Mac } {
-    if potion.mac.Mac.notion_post(name, body, "copy $tag") { s.copy.flying.push((tag.clone(), s.now.ns)) }
+    if potion.mac.Mac.notion_post(name, body, "copy ${s.copy.gen}/$tag") { s.copy.flying.push((tag.clone(), s.now.ns)) }
     s.copy.at = s.now.ns + GAP
 }
 
@@ -335,26 +338,35 @@ priv fn parts(t: str, by: str) -> Vec<str> { let out: Vec<str> = []; for x in t.
 
 /// An answer to a request made here. `tag` is what follows "copy ".
 pub fn heard(mut s: potion.app.State, tag: str, code: str, body: str) needs { potion.mac.Mac } {
-    s.copy.flying.retain({ f => f.0 != tag })
-    if !s.copy.ready { return }
+    let has_gen = false
+    let gen: u64 = 0
+    let bare = tag.clone()
+    if (try tag.find("/")).ok() is .Some(k) {
+        has_gen = true
+        gen = number(tag[..k])
+        bare = tag[k + 1..].clone()
+    }
+    s.copy.flying.retain({ f => f.0 != bare })
+    if !s.copy.ready || s.copy.paused || (has_gen && gen != s.copy.gen) { return }
     if code != "200" {
         // Refused for good, such as a page we may no longer see. It has been counted as a try.
-        if code == "400" || code == "403" || code == "404" { s.copy.fails = 0; if tag.starts_with("page ") || tag.starts_with("rows ") { put("counted", "update page set tries=9, wait=cast(?3 as int)+86400000 where id=?2", "", parts(tag, " ")[1], millis(s)) }; return }
+        if code == "400" || code == "403" || code == "404" { s.copy.fails = 0; if bare.starts_with("page ") || bare.starts_with("rows ") { put("counted", "update page set tries=9, wait=cast(?3 as int)+86400000 where id=?2", "", parts(bare, " ")[1], millis(s)) }; return }
         s.copy.fails += 1
         let wait = std.num.min(600u64, 2u64 << std.num.min(s.copy.fails, 8u64)).to_i64()
         s.copy.at = s.now.ns + (if code == "429" { std.num.max(wait, 60) } else { wait }) * SECOND
         // What could not be asked is still to be asked.
-        if tag.starts_with("look ") { s.copy.look_at = s.copy.at }
-        if tag.starts_with("sweep ") { s.copy.sweep_at = s.copy.at }
-        if tag.starts_with("page ") || tag.starts_with("rows ") { put("", "update page set tries=max(tries-1,0), wait=0 where id=?2", "", parts(tag, " ")[1], "") }
+        if bare.starts_with("look ") { s.copy.look_at = s.copy.at }
+        if bare.starts_with("sweep ") { s.copy.sweep_at = s.copy.at }
+        if bare.starts_with("page ") || bare.starts_with("rows ") { put("", "update page set tries=max(tries-1,0), wait=0 where id=?2", "", parts(bare, " ")[1], "") }
         return
     }
     s.copy.fails = 0
-    let p = parts(tag, " ")
-    if p[0] == "sweep" { put("kept $tag", "$TAKE$GONE", body, "", "") }
+    let p = parts(bare, " ")
+    let kept = "kept ${s.copy.gen}/$bare"
+    if p[0] == "sweep" { put(kept, "$TAKE$GONE", body, "", "") }
     else if p[0] == "rows" && body.contains("\"hasMore\":true") && number(p[4]) < MOST_ROWS { put("", TAKE, body, "", ""); rows(mut s, p[1], p[2], p[3], MOST_ROWS) }
-    else if p[0] == "rows" { put("kept $tag", "$TAKE$TOLD$WHOLE", body, p[1], millis(s)) }
-    else { put("kept $tag", "$TAKE$TOLD", body, "", "") }
+    else if p[0] == "rows" { put(kept, "$TAKE$TOLD$WHOLE", body, p[1], millis(s)) }
+    else { put(kept, "$TAKE$TOLD", body, "", "") }
 }
 
 /// The copy has done what it was asked. `reply` is its tag and how it went, then a line for each thing it says.
@@ -370,6 +382,7 @@ pub fn told(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics, 
         if !s.net.over.absorb(record_map(body)).is_empty() { s.net.stale = true }
         return
     }
+    if !s.copy.ready { return }
     // SQLite says 13 when the disk is full or the file has reached its limit. What it was writing is left out whole.
     if code != "0" {
         if code == "13" {
@@ -381,6 +394,12 @@ pub fn told(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics, 
     }
     let p = parts(tag, " ")
     if p.len() < 2 { count(mut s); return }
+    let rest = p[1].clone()
+    if (try rest.find("/")).ok() is .Some(k) {
+        if number(rest[..k]) != s.copy.gen { return }
+        p[1] = rest[k + 1..].clone()
+    }
+    if s.copy.paused { count(mut s); return }
     let cursor: str = ""
     for l in body.split("\n") {
         if l.starts_with("c") { cursor = l[1..].clone() }
@@ -492,23 +511,27 @@ pub fn pause(mut s: potion.app.State, on: bool) needs { potion.mac.Mac } {
     s.copy.paused = on
     s.copy.at = 0
     s.copy.idle_at = 0
+    if on { s.copy.gen += 1; s.copy.flying = []; s.copy.want_pics = [] }
+    let _ = potion.mac.Mac.store("pause", "", if on { "yes" } else { "no" }, "", "")
     remember("paused", if on { "yes" } else { "no" })
 }
 
 /// Deletes the copy. It stays paused until someone starts it again, or it would only come back.
 pub fn clear(mut s: potion.app.State) needs { potion.mac.Mac } {
     if !ensure(mut s) { return }
+    let gen = s.copy.gen + 1
     let _ = potion.mac.Mac.store("clear", "", "", "", "")
+    s.copy = Copy { ready: true, tried: true, compared: true, gen }
     remember("user", s.net.user)
-    s.copy = Copy { ready: true, tried: true, compared: true }
     pause(mut s, true)
     weigh(mut s)
 }
 
 /// After signing out nothing of the account stays here but edits it hasn't had yet.
 pub fn forget(mut s: potion.app.State) needs { potion.mac.Mac } {
+    let gen = s.copy.gen + 1
     if ensure(mut s) { let _ = potion.mac.Mac.store("clear", "", "", "", "") }
-    s.copy = Copy {}
+    s.copy = Copy { gen }
 }
 
 /// One line on how far it is.

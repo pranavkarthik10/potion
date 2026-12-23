@@ -213,13 +213,13 @@ test "it backs off from errors, stops without a connection, and goes on after" {
         let s = begin(root)
         potion.around_tests.send(mut s, .Tick)
         let first = posts()
-        assert first.len() == 1 && first[0].1 == "copy look sp"
-        potion.sync.heard(mut s, "copy look sp 429\n")
+        assert first.len() == 1 && first[0].1 == "copy 0/look sp"
+        potion.sync.heard(mut s, "copy 0/look sp 429\n")
         for _ in 0..20 { potion.around_tests.send(mut s, .Tick) }
         assert posts().filter({ p => p.1.starts_with("copy ") }).is_empty()
         for _ in 0..200 { potion.around_tests.send(mut s, .Tick) }
         assert posts().filter({ p => p.1.starts_with("copy ") }).len() == 1
-        potion.sync.heard(mut s, "copy look sp 0\n")
+        potion.sync.heard(mut s, "copy 0/look sp 0\n")
         potion.sync.heard(mut s, "net 200\noff")
         for _ in 0..200 { potion.around_tests.send(mut s, .Tick) }
         assert posts().is_empty() && potion.copy.state(s).contains("connection")
@@ -449,6 +449,38 @@ test "revoked pages stay gone from read, around and newer, and tell the app when
         // HOME must be absorbed as a deletion (dead), hiding both HOME and TRIP; no revoked text comes back.
         let haul = potion.notion.gather(cmp.net.local, cmp.net.over, [])
         assert !haul.items.any({ x => x.raw == HOME || x.raw == TRIP })
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "answers already in flight or overheard never refill a cleared or paused copy" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        let s = begin(root)
+        // Let the first search request go out, then clear before its answer arrives.
+        potion.around_tests.send(mut s, .Tick)
+        let sent = posts()
+        assert sent.len() == 1 && sent[0].1.starts_with("copy ")
+        let (code, body) = w.answer(sent[0].0, sent[0].2)
+        potion.copy.clear(mut s)
+        assert s.copy.paused && s.copy.all == 0
+        // Late background answer while paused must be ignored.
+        potion.sync.heard(mut s, "${sent[0].1} $code\n$body")
+        // Foreground overheard answer while paused must also be ignored.
+        potion.sync.heard(mut s, "find 200\n$body")
+        potion.around_tests.send(mut s, .Wake)
+        assert s.copy.all == 0 && potion.copy.find(mut s, ["plans"]).is_empty()
+        // Even after unpausing, the old generation's answer must still be dropped.
+        potion.copy.pause(mut s, false)
+        potion.sync.heard(mut s, "${sent[0].1} $code\n$body")
+        potion.around_tests.send(mut s, .Wake)
+        assert s.copy.all == 0 && potion.copy.find(mut s, ["plans"]).is_empty()
         let _ = potion.mac.Mac.store("shut", "", "", "", "")
     }
     d.close()?
