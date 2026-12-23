@@ -715,6 +715,14 @@ priv fn State.want_pics(mut s: State) needs { potion.mac.Mac } {
     let raw = x.raw.clone()
     let cover = x.look.cover.clone()
     let at = x.look.cover_at
+    // People, pages and files in the cells of a database.
+    let cells: Vec<(str, str)> = []
+    if x.table is .Some(t) {
+        for r in t.rows {
+            if r.icon != "" { cells.push((r.icon.clone(), r.id.clone())) }
+            for k in r.rich { for one in k.parts { if one.icon != "" && cells.len() < 600 { cells.push((one.icon.clone(), r.id.clone())) } } }
+        }
+    }
     let boxes: Vec<(str, str)> = []
     for id in x.look.boxes.keys() { if x.look.boxes.lookup(id) is .Some(k) { boxes.push((k.icon.clone(), id.clone())) } }
     let media: Vec<(str, str, f32)> = []
@@ -723,6 +731,7 @@ priv fn State.want_pics(mut s: State) needs { potion.mac.Mac } {
         if m.kind == "image" { media.push((m.url.clone(), id.clone(), 1600.0)) }
         if m.kind == "bookmark" { media.push((m.icon.clone(), id.clone(), 64.0)); media.push((m.cover.clone(), id.clone(), 480.0)) }
     }
+    for (url, id) in cells { s.ask_pic(url, id, space, 160.0, 0.0, 0.0) }
     s.ask_pic(cover, raw, space, 2200.0, COVER_CROP, at)
     for (icon, id) in boxes { s.ask_pic(icon, id, space, 96.0, 0.0, 0.0) }
     for (url, id, max) in media { s.ask_pic(url, id, space, max, 0.0, 0.0) }
@@ -1453,6 +1462,7 @@ pub fn State.title_x(s: State) -> f32 { potion.grid.GUT + (if s.look() is .Some(
 pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
     needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     s.now = potion.when.now()
+    s.net.over.now = s.now
     match move m {
         .Started => {
             s.hear_notion()

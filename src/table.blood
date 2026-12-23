@@ -69,6 +69,9 @@ pub struct Column {
     pub making: str = ""
 }
 
+/// How much room a column takes on screen.
+pub fn Column.wide(c: Column) -> f32 { if c.hidden { 0.0 } else { c.width.to_f32() } }
+
 /// One piece of a value: what is shown for it, and what Notion holds. `icon` is a person's or page's picture.
 @derive(Eq, std.Json)
 pub struct Part { pub shown: str = "", pub json: str = "", pub icon: str = "" }

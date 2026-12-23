@@ -1,0 +1,213 @@
+/// Draws one value of a database the way Notion does, for tables, cards and the top of a row's page.
+namespace potion.view
+
+priv const VPT: f32 = 14.0
+priv const TPT: f32 = 13.5
+
+/// The name of a choice's colour.
+pub fn tint_of(o: potion.table.Choice) -> str {
+    if o.tint != "" { return o.tint.clone() }
+    if o.id != "" { return "default" }
+    match o.color % 8 { 1 => "yellow", 2 => "green", 3 => "blue", 4 => "red", 5 => "purple", 6 => "pink", 7 => "brown", _ => "gray" }
+}
+
+/// A choice on its coloured ground. Returns how wide it came out.
+priv fn chip(p: Pen, mut v: ui.View<potion.app.Msg>, name: str, tint: str, dot: bool, x: f32, y: f32, room: f32) -> f32 {
+    let (bg, fg) = potion.theme.tag_named(p.dark, tint)
+    let lead: f32 = if dot { 20.0 } else { 7.0 }
+    let text = v.measure_text(name, ui.Font.sized(TPT, ui.FACE_REGULAR))
+    let w = std.num.min(text + lead + (if dot { 9.0 } else { 7.0 }), room)
+    if w < 16.0 { return 0.0 }
+    fill(mut v, x, y, w, 20.0, bg, if dot { 10.0 } else { 3.0 })
+    if dot { fill(mut v, x + 7.0, y + 6.0, 8.0, 8.0, potion.theme.dot(p.dark, tint), 4.0) }
+    write(mut v, cut(mut v, name, w - lead - 6.0, TPT, ui.FACE_REGULAR), x + lead, y, w - lead, 20.0, fg, TPT, ui.FACE_REGULAR)
+    w
+}
+
+/// As much of some text as fits, with `…` where the rest was.
+priv fn cut(mut v: ui.View<potion.app.Msg>, text: str, room: f32, pt: f32, face: u8) -> str {
+    let font = ui.Font.sized(pt, face)
+    if v.measure_text(text, font) <= room + 1.0 { return text.clone() }
+    let most = room - v.measure_text("…", font)
+    if most < 4.0 { return "" }
+    // Halving finds the place in a few looks, however long the text is.
+    let lo: u64 = 0
+    let hi = text.floor_char_boundary(std.num.min(text.len(), 400u64))
+    while lo < hi {
+        let mid = text.floor_char_boundary((lo + hi + 1) / 2)
+        if mid <= lo { break }
+        if v.measure_text(text[..mid], font) <= most { lo = mid } else { hi = text.floor_char_boundary(mid - 1) }
+    }
+    "${text[..lo]}…"
+}
+
+/// A line of text cut to its room.
+priv fn line_in(mut v: ui.View<potion.app.Msg>, text: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color, pt: f32, face: u8) -> f32 {
+    let t = cut(mut v, text, w, pt, face)
+    write(mut v, t, x, y, w + 4.0, h, color, pt, face)
+    std.num.min(v.measure_text(t, ui.Font.sized(pt, face)), w)
+}
+
+/// A person's picture, or the first letter of their name.
+priv fn face_of(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, icon: str, name: str, x: f32, y: f32, size: f32) {
+    if s.pics.get_view(icon) is .Some(pic) { picture(mut v, pic, x, y, size, size, size / 2.0); return }
+    outline(mut v, x, y, size, size, p.ink.well, p.ink.rule, 1.0, size / 2.0)
+    if name != "" { write_mid(mut v, std.text.upper(name[..name.next_grapheme(0)].clone()), x - 4.0, y, size + 8.0, size, p.ink.soft, size * 0.55, ui.FACE_MEDIUM) }
+}
+
+/// People, pages or files, one after the other until the room runs out.
+priv fn several(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, parts: [potion.table.Part], wire: str, x: f32, y: f32, w: f32, h: f32) {
+    let at = x
+    let end = x + w
+    for one in parts {
+        if one.shown == "," || one.shown == "" { continue }
+        let room = end - at
+        if room < 22.0 { return }
+        if wire == "relation" {
+            glyph(s, p, mut v, one.icon, false, at, y + (h - 17.0) / 2.0, 17.0)
+            let wide = line_in(mut v, one.shown, at + 21.0, y, room - 21.0, h, p.ink.text, VPT, ui.FACE_MEDIUM)
+            fill(mut v, at + 21.0, y + h / 2.0 + 8.0, wide, 1.0, p.ink.faint.with_alpha(0.55), 0.0)
+            at += wide + 31.0
+        } else if wire == "file" {
+            if s.pics.get_view(one.icon) is .Some(pic) {
+                let tall = std.num.min(h - 8.0, 24.0)
+                let wide = std.num.min(tall * pic.w / std.num.max(pic.h, 1.0), std.num.min(room, 90.0))
+                picture(mut v, pic, at, y + (h - tall) / 2.0, wide, tall, 2.0)
+                at += wide + 6.0
+            } else {
+                mark(mut v, "doc", .Symbol, at, y + (h - 15.0) / 2.0, 15.0, p.ink.soft)
+                at += line_in(mut v, one.shown, at + 19.0, y, room - 19.0, h, p.ink.text, VPT, ui.FACE_REGULAR) + 29.0
+            }
+        } else {
+            face_of(s, p, mut v, one.icon, one.shown, at, y + (h - 20.0) / 2.0, 20.0)
+            at += line_in(mut v, one.shown, at + 26.0, y, room - 26.0, h, p.ink.text, VPT, ui.FACE_REGULAR) + 36.0
+        }
+    }
+}
+
+/// Text with its styles, links and mentions, on one line.
+priv fn styled(p: Pen, mut v: ui.View<potion.app.Msg>, parts: [potion.table.Part], x: f32, y: f32, w: f32, h: f32, base: u8) {
+    let at = x
+    for one in parts {
+        if one.shown == "" { continue }
+        let room = x + w - at
+        if room < 6.0 { return }
+        let j: view str = one.json
+        let bold = j.contains("[\"b\"]")
+        let slant = j.contains("[\"i\"]")
+        let code = j.contains("[\"c\"]")
+        let face = if code { ui.FACE_MONO } else if bold && slant { potion.layout.FACE_BOLD_ITALIC } else if slant { potion.layout.FACE_ITALIC } else if bold { ui.FACE_SEMIBOLD } else { base }
+        let pt = if code { 12.5f32 } else { VPT }
+        let link = j.contains("[\"a\",")
+        let someone = j.starts_with("[\"‣\"")
+        let shade = p.ink.text
+        let text = one.shown.replace("\n", " ")
+        let wide = std.num.min(v.measure_text(text, ui.Font.sized(pt, face)), room)
+        if potion.theme.named(p.dark, hue_in(j)) is .Some(c) { if hue_in(j).ends_with("_background") { fill(mut v, at, y + h / 2.0 - 10.0, wide, 20.0, c, 2.0) } else { shade = c } }
+        if code { fill(mut v, at - 1.0, y + h / 2.0 - 9.0, wide + 2.0, 18.0, p.ink.well, 3.0); shade = p.ink.mono }
+        if someone && !j.contains("[\"p\"") { shade = p.ink.soft }
+        line_in(mut v, text, at, y, room, h, shade, pt, face)
+        if link || j.contains("[\"_\"]") { fill(mut v, at, y + h / 2.0 + 8.0, wide, 1.0, shade.with_alpha(0.45), 0.0) }
+        if j.contains("[\"s\"]") { fill(mut v, at, y + h / 2.0 + 0.5, wide, 1.0, shade, 0.0) }
+        at += wide
+    }
+}
+
+/// How full a number is, as a bar or a ring, when its column says to draw it so.
+priv fn gauge(p: Pen, mut v: ui.View<potion.app.Msg>, f: potion.table.Face, x_: f64, x: f32, y: f32, w: f32, h: f32) {
+    // A percentage is kept as a part of one.
+    let most = if f.format == "percent" { f.most / 100.0 } else { f.most }
+    let part = if most > 0.0 { std.num.max(std.num.min(x_ / most, 1.0), 0.0).to_f32() } else { 0.0f32 }
+    let color = potion.theme.dot(p.dark, if f.tint == "" { "green" } else { f.tint })
+    if f.meter == "ring" {
+        // The toolkit has no arcs, so the ring is a row of dots close enough to touch.
+        let r: f32 = 6.6
+        for i in 0..40u64 {
+            let k = i.to_f32() / 40.0
+            let (sx, sy) = turn(i)
+            fill(mut v, x + 8.0 + sx * r - 1.5, y + h / 2.0 + sy * r - 1.5, 3.0, 3.0, if k < part { color } else { p.ink.well }, 1.5)
+        }
+        return
+    }
+    fill(mut v, x, y + h / 2.0 - 2.0, w, 4.0, p.ink.well, 2.0)
+    if part > 0.0 { fill(mut v, x, y + h / 2.0 - 2.0, std.num.max(w * part, 4.0), 4.0, color, 2.0) }
+}
+
+/// A fortieth of a circle at a time, from the top, as steps right and down.
+priv fn turn(i: u64) -> (f32, f32) {
+    let quarter: [f32; 11] = [0.0, 0.1564, 0.309, 0.454, 0.5878, 0.7071, 0.809, 0.891, 0.9511, 0.9877, 1.0]
+    let k = i % 10
+    let a = quarter[k]
+    let b = quarter[10 - k]
+    match i / 10 { 0 => (a, -b), 1 => (b, a), 2 => (-a, b), _ => (-b, -a) }
+}
+
+priv fn tick(p: Pen, mut v: ui.View<potion.app.Msg>, on: bool, x: f32, y: f32) {
+    if on { fill(mut v, x, y, 16.0, 16.0, p.ink.accent, 3.0); write_mid(mut v, TICK, x - 1.0, y, 18.0, 16.0, p.ink.on_accent, 11.0, ui.FACE_BOLD) }
+    else { outline(mut v, x, y, 16.0, 16.0, ui.Color.clear(), p.ink.soft, 1.3, 3.0) }
+}
+
+/// One value of a table in the room given. `left` puts numbers at the left, as a row's page has them.
+pub fn value(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t: potion.table.Table, r: u64, c: u64, x_: f32, y: f32, w_: f32, h: f32, left: bool) {
+    let text = t.rows[r].cells[c].clone()
+    let k: view potion.table.Column = t.columns[c]
+    let x = x_ + potion.grid.PAD
+    let w = w_ - potion.grid.PAD * 2.0 + 2.0
+    if w < 8.0 { return }
+    let wire = if k.face.as != "" { k.face.as.clone() } else { potion.props.wire(k) }
+    match wire {
+        "checkbox" => { tick(p, mut v, text == "1", x, y + (h - 16.0) / 2.0); return }
+        "button" => {
+            let wide = std.num.min(v.measure_text(k.name, ui.Font.sized(13.0, ui.FACE_REGULAR)) + 18.0, w)
+            outline(mut v, x, y + (h - 24.0) / 2.0, wide, 24.0, ui.Color.clear(), p.ink.rule, 1.0, 6.0)
+            line_in(mut v, k.name, x + 9.0, y, wide - 16.0, h, p.ink.soft, 13.0, ui.FACE_REGULAR)
+            return
+        }
+        "title" => {
+            let icon = t.rows[r].icon.clone()
+            let gap: f32 = if icon != "" { 24.0 } else { 0.0 }
+            let ps = potion.props.parts(t, r, c)
+            if ps.is_empty() { let _ = line_in(mut v, text, x + gap, y, w - gap, h, p.ink.text, VPT, ui.FACE_MEDIUM) } else { styled(p, mut v, ps, x + gap, y, w - gap, h, ui.FACE_MEDIUM) }
+            if icon != "" { glyph(s, p, mut v, icon, false, x, y + (h - 18.0) / 2.0, 18.0) }
+            return
+        }
+        _ => {}
+    }
+    if text == "" { return }
+    match wire {
+        "select" | "multi_select" | "status" => {
+            let at = x - 1.0
+            for one in potion.props.chosen(t, r, c) {
+                let room = x + w - at
+                if room < 20.0 { return }
+                let tint: str = if t.option_index(c, one) is .Some(i) { tint_of(k.options[i]) } else { "default" }
+                at += chip(p, mut v, one, tint, wire == "status", at, y + (h - 20.0) / 2.0, room) + 6.0
+            }
+        }
+        "person" | "created_by" | "last_edited_by" => { let ps = potion.props.parts(t, r, c); if ps.is_empty() { let _ = line_in(mut v, text, x, y, w, h, p.ink.text, VPT, ui.FACE_REGULAR) } else { several(s, p, mut v, ps, "person", x, y, w, h) } }
+        "relation" | "file" => several(s, p, mut v, potion.props.parts(t, r, c), wire, x, y, w, h)
+        "url" | "email" | "phone_number" => {
+            let wide = line_in(mut v, if wire == "url" { potion.props.short_url(text) } else { text.clone() }, x, y, w, h, p.ink.text, VPT, ui.FACE_REGULAR)
+            fill(mut v, x, y + h / 2.0 + 8.0, wide, 1.0, p.ink.faint.with_alpha(0.6), 0.0)
+        }
+        "number" | "auto_increment_id" => {
+            let said = potion.props.shown(k, text, s.now)
+            let meter: Option<f64> = if k.face.meter != "" { potion.table.number(text) } else { .None }
+            if meter is .Some(n) {
+                let wide = v.measure_text(said, ui.Font.sized(VPT, ui.FACE_REGULAR))
+                let ring = k.face.meter == "ring"
+                let bar = if ring { 16.0f32 } else { std.num.min(std.num.max(w - wide - 10.0, 0.0), 120.0) }
+                let start = if left { x } else { x + w - wide - bar - 8.0 }
+                write(mut v, said, start, y, wide + 4.0, h, p.ink.text, VPT, ui.FACE_REGULAR)
+                if bar > 12.0 { gauge(p, mut v, k.face, n, start + wide + 8.0, y, bar, h) }
+            }
+            else if left || wire != "number" { let _ = line_in(mut v, said, x, y, w, h, p.ink.text, VPT, ui.FACE_REGULAR) }
+            else { write_right(mut v, cut(mut v, said, w, VPT, ui.FACE_REGULAR), x, y, w, h, p.ink.text, VPT, ui.FACE_REGULAR) }
+        }
+        "date" | "created_time" | "last_edited_time" => { let _ = line_in(mut v, potion.props.shown(k, text, s.now), x, y, w, h, p.ink.text, VPT, ui.FACE_REGULAR) }
+        _ => {
+            let ps = potion.props.parts(t, r, c)
+            if ps.is_empty() { let _ = line_in(mut v, text, x, y, w, h, p.ink.text, VPT, ui.FACE_REGULAR) } else { styled(p, mut v, ps, x, y, w, h, ui.FACE_REGULAR) }
+        }
+    }
+}

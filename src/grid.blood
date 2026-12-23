@@ -44,7 +44,7 @@ pub fn kind_symbol(k: potion.table.ColKind) -> str {
 pub fn width(s: potion.app.State) -> f32 {
     if s.desk.t.look is .Board { return 20.0 + s.lanes.len().to_f32() * (LANE + LANE_GAP) + 4.0 }
     let w = GUT + ADD
-    for c in s.desk.t.columns { w += c.width.to_f32() }
+    for c in s.desk.t.columns { w += c.wide() }
     w
 }
 
@@ -53,7 +53,7 @@ pub fn height(s: potion.app.State) -> f32 { HEAD + (s.desk.t.rows.len() + 1).to_
 /// Left edge of a column, as scrolled.
 pub fn col_x(s: potion.app.State, c: u64) -> f32 {
     let x = GUT - s.sx
-    for i in 0..c { x += s.desk.t.columns[i].width.to_f32() }
+    for i in 0..c { x += s.desk.t.columns[i].wide() }
     x
 }
 
@@ -75,7 +75,7 @@ pub fn hit(s: potion.app.State, x: f32, y: f32) -> Hit {
     let left = col_x(s, 0)
     let col: Option<u64> = .None
     for c in 0..n {
-        let w = s.desk.t.columns[c].width.to_f32()
+        let w = s.desk.t.columns[c].wide()
         if y < HEAD && x > left + w - 5.0 && x < left + w + 5.0 && x > GUT { return .Edge(c) }
         if x >= left && x < left + w && x >= GUT { col = .Some(c); break }
         left += w
@@ -88,7 +88,7 @@ pub fn hit(s: potion.app.State, x: f32, y: f32) -> Hit {
     if r > s.desk.t.rows.len() { return .None }
     if x < GUT { return .Gutter(r) }
     let .Some(c) = col else { return .None }
-    if c == 0 && x > left + s.desk.t.columns[0].width.to_f32() - 30.0 { return .Open(r) }
+    if c == 0 && x > left + s.desk.t.columns[0].wide() - 30.0 { return .Open(r) }
     .Cell { r, c }
 }
 
@@ -547,7 +547,7 @@ pub fn show_cell(mut s: potion.app.State) {
     if y < HEAD { s.scroll += y - HEAD }
     if y + LINE > s.body_h() - 12.0 { s.scroll += y + LINE - s.body_h() + 12.0 }
     let x = col_x(s, c)
-    let w = s.desk.t.columns[c].width.to_f32()
+    let w = s.desk.t.columns[c].wide()
     if x + w > s.body_w() { s.sx += x + w - s.body_w() }
     if col_x(s, c) < GUT { s.sx -= GUT - col_x(s, c) }
 }

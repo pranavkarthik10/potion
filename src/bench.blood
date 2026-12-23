@@ -46,7 +46,8 @@ pub fn steps(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.
 }
 
 /// What saving every page just as it was read would send to Notion. It must be nothing.
-pub fn quiet(s: potion.app.State) needs { potion.mac.Mac } {
+pub fn quiet(s: potion.app.State) -> str needs { potion.mac.Mac } {
+    let out: str = ""
     let mk = potion.push.Maker {}
     let pages: u64 = 0
     let noisy: u64 = 0
@@ -56,9 +57,11 @@ pub fn quiet(s: potion.app.State) needs { potion.mac.Mac } {
             potion.push.page(mut mk, x, e.blocks, e.links, "", 9)
         }
         pages += 1
-        if !p.ops.is_empty() { noisy += 1; potion.mac.Mac.trace("bench WOULD CHANGE ${x.id}: ${p.ops.len()} edits") }
+        if !p.ops.is_empty() { noisy += 1; out.push("${x.id}: ${p.ops.len()} edits\n"); potion.mac.Mac.trace("bench WOULD CHANGE ${x.id}: ${p.ops.len()} edits") }
     }
     potion.mac.Mac.trace("bench saving $pages untouched pages changes $noisy")
+    out.push("saving $pages untouched pages changes $noisy")
+    out
 }
 
 /// Opens every page there is, without drawing.

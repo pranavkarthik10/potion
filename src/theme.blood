@@ -56,6 +56,29 @@ pub fn tag(dark: bool, n: u64) -> (ui.Color, ui.Color) {
     (c(bg), c(fg))
 }
 
+/// The fill and text of a choice in one of Notion's colours, by name.
+pub fn tag_named(dark: bool, name: str) -> (ui.Color, ui.Color) {
+    let i: u64 = match name { "gray" => 1, "brown" => 2, "orange" => 3, "yellow" => 4, "green" | "teal" => 5, "blue" => 6, "purple" => 7, "pink" => 8, "red" => 9, _ => 0 }
+    let light: [(u32, u32); 10] = [
+        (0xf1f0ef, 0x32302c), (0xe3e2e0, 0x32302c), (0xeee0da, 0x442a1e), (0xfadec9, 0x49290e), (0xfdecc8, 0x402c1b)
+        (0xdbeddb, 0x1c3829), (0xd3e5ef, 0x183347), (0xe8deee, 0x412454), (0xf5e0e9, 0x4c2337), (0xffe2dd, 0x5d1715)
+    ]
+    let night: [(u32, u32); 10] = [
+        (0x373737, 0xe1e1e0), (0x5a5a5a, 0xe9e9e8), (0x603b2c, 0xf1e0d8), (0x854c1d, 0xf8e3d3), (0x89632a, 0xf5ead6)
+        (0x2b593f, 0xdcefe3), (0x28456c, 0xd9e6f7), (0x492f64, 0xe9dcf5), (0x69314c, 0xf6dbe7), (0x6e3630, 0xf6dcd8)
+    ]
+    let (bg, fg) = if dark { night[i] } else { light[i] }
+    (c(bg), c(fg))
+}
+
+/// The stronger shade of a choice's colour, for a status's dot and a number's bar.
+pub fn dot(dark: bool, name: str) -> ui.Color {
+    c(match name {
+        "brown" => 0xbb846c, "orange" => 0xd7813a, "yellow" => 0xcb9433, "green" | "teal" => if dark { 0x5fa37c } else { 0x6c9b7d }, "blue" => 0x5b97bd
+        "purple" => 0xa782c3, "pink" => 0xcd749f, "red" => 0xe16f64, _ => if dark { 0x9b9b99 } else { 0x91918e }
+    })
+}
+
 /// One of Notion's named colours, for words or for what is behind them.
 pub fn named(dark: bool, name: str) -> Option<ui.Color> {
     let i: u64 = match name {

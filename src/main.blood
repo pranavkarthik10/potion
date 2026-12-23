@@ -26,6 +26,12 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
         s.lib.root = home.clone()
         potion.sync.wake(mut s)
     }
+    // `--snap page:!quiet x` only says what saving everything untouched would send, which must be nothing.
+    if snap && args[1] == "page:!quiet" {
+        s.net.local = own.clone()
+        provide { potion.mac.Mac.Absent } { std.sys.Stdio.eprintln(potion.bench.quiet(s)) }
+        return 0
+    }
     if snap { return provide { ui.WindowHost, potion.mac.Mac.Absent } { potion.snap.take(args[1], args[2], args.len() > 3, own, s.net) } }
     let first = !((try std.sys.Fs.exists(home)) is .Ok(true))
     let opened = try potion.store.Library.open(home)
@@ -75,7 +81,7 @@ priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.
         if timed && turns > 3 {
             let now = potion.when.now().ns
             if turns == 4 {
-                provide { potion.layout.Metrics.Live(s.host) } { potion.bench.steps(mut s); potion.bench.think(mut s); potion.bench.quiet(s) }
+                provide { potion.layout.Metrics.Live(s.host) } { potion.bench.steps(mut s); potion.bench.think(mut s); let _ = potion.bench.quiet(s) }
                 bench.ids = potion.bench.pages(s)
             } else if bench.began > 0 { bench.whole.push(now - bench.began) }
             if bench.at == bench.ids.len() { bench.done(); break }

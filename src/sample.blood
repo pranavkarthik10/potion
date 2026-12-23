@@ -1,0 +1,54 @@
+/// A made-up database with one column of every type, to look at and to test with.
+namespace potion.sample
+
+priv fn row(mut out: str, id: str, up: str, props: str, icon: str, made: u64) {
+    if !out.ends_with("{") { out.push(",") }
+    out.push("\"$id\":{\"value\":{\"id\":\"$id\",\"version\":1,\"type\":\"page\",\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"$up\",\"parent_table\":\"collection\",\"properties\":$props,\"format\":{\"page_icon\":\"$icon\"},\"created_time\":${1797000000000 + made * 86400000},\"last_edited_time\":1797900000000,\"created_by_id\":\"u1\",\"last_edited_by_id\":\"u2\"}}")
+}
+
+priv fn view(id: str, up: str, db: str) -> str { "\"$up\":{\"value\":{\"id\":\"$up\",\"version\":1,\"type\":\"collection_view_page\",\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"s\",\"parent_table\":\"space\",\"collection_id\":\"$db\",\"view_ids\":[\"$id\"]}}" }
+
+pub fn answer() -> str {
+    let blocks: str = "{"
+    blocks.push(view("v1", "b1", "11111111-0000-4000-8000-000000000001"))
+    blocks.push(",")
+    blocks.push(view("v2", "b2", "11111111-0000-4000-8000-000000000002"))
+    let projects = "11111111-0000-4000-8000-000000000002"
+    let p1 = "22222222-0000-4000-8000-000000000001"
+    let p2 = "22222222-0000-4000-8000-000000000002"
+    row(mut blocks, p1, projects, "{\"title\":[[\"Lisbon trip\"]],\"cost\":[[\"1200\"]]}", "🧳", 1)
+    row(mut blocks, p2, projects, "{\"title\":[[\"New kitchen\"]],\"cost\":[[\"8450.5\"]]}", "", 2)
+    let db = "11111111-0000-4000-8000-000000000001"
+    row(mut blocks, "33333333-0000-4000-8000-000000000001", db, "{\"title\":[[\"Book \"],[\"flights\",[[\"b\"]]]],\"tx\":[[\"Ask \"],[\"‣\",[[\"u\",\"u1\"]]],[\" about \"],[\"seats\",[[\"i\"],[\"h\",\"orange\"]]]],\"nu\":[[\"480\"]],\"pr\":[[\"0.6\"]],\"se\":[[\"High\"]],\"mu\":[[\"Travel,Money,Family\"]],\"st\":[[\"In progress\"]],\"da\":[[\"‣\",[[\"d\",{\"type\":\"datetimerange\",\"start_date\":\"2026-12-22\",\"start_time\":\"09:30\",\"end_date\":\"2026-12-24\",\"end_time\":\"18:00\"}]]]],\"pe\":[[\"‣\",[[\"u\",\"u1\"]]],[\",\"],[\"‣\",[[\"u\",\"u2\"]]]],\"fi\":[[\"ticket.pdf\",[[\"a\",\"https://example.com/ticket.pdf\"]]]],\"ch\":[[\"Yes\"]],\"ur\":[[\"https://www.example.com/flights/\",[[\"a\",\"https://www.example.com/flights/\"]]]],\"em\":[[\"ann@example.com\"]],\"ph\":[[\"+351 555 0100\"]],\"re\":[[\"‣\",[[\"p\",\"$p1\",\"s\"]]],[\",\"],[\"‣\",[[\"p\",\"$p2\",\"s\"]]]],\"id\":[[\"1\"]]}", "✈️", 3)
+    row(mut blocks, "33333333-0000-4000-8000-000000000002", db, "{\"title\":[[\"Choose tiles\"]],\"nu\":[[\"-35.5\"]],\"pr\":[[\"0.25\"]],\"se\":[[\"Low\"]],\"mu\":[[\"Money\"]],\"st\":[[\"Done\"]],\"da\":[[\"‣\",[[\"d\",{\"type\":\"date\",\"start_date\":\"2027-01-05\"}]]]],\"pe\":[[\"‣\",[[\"u\",\"u2\"]]]],\"re\":[[\"‣\",[[\"p\",\"$p2\",\"s\"]]]],\"id\":[[\"2\"]]}", "", 4)
+    row(mut blocks, "33333333-0000-4000-8000-000000000003", db, "{\"title\":[[\"A name that is much too long for the column it has to fit in\"]],\"tx\":[[\"Words that also go on for longer than there is room to show them here\"]],\"id\":[[\"3\"]]}", "", 5)
+    blocks.push("}")
+    let far = "{\"title\":{\"name\":\"Name\",\"type\":\"title\"},\"cost\":{\"name\":\"Cost\",\"type\":\"number\",\"number_format\":\"euro\"}}"
+    let schema = "{\"title\":{\"name\":\"Task\",\"type\":\"title\"},\"st\":{\"name\":\"Status\",\"type\":\"status\",\"defaultOption\":\"Not started\",\"options\":[{\"id\":\"a\",\"value\":\"Not started\"},{\"id\":\"b\",\"color\":\"blue\",\"value\":\"In progress\"},{\"id\":\"c\",\"color\":\"green\",\"value\":\"Done\"}],\"groups\":[{\"id\":\"g1\",\"name\":\"To-do\",\"color\":\"gray\",\"optionIds\":[\"a\"]},{\"id\":\"g2\",\"name\":\"In progress\",\"color\":\"blue\",\"optionIds\":[\"b\"]},{\"id\":\"g3\",\"name\":\"Complete\",\"color\":\"green\",\"optionIds\":[\"c\"]}]},\"mu\":{\"name\":\"Tags\",\"type\":\"multi_select\",\"options\":[{\"id\":\"m1\",\"color\":\"purple\",\"value\":\"Travel\"},{\"id\":\"m2\",\"color\":\"yellow\",\"value\":\"Money\"},{\"id\":\"m3\",\"color\":\"pink\",\"value\":\"Family\"}]},\"da\":{\"name\":\"When\",\"type\":\"date\",\"date_format\":\"MMM d\"},\"pe\":{\"name\":\"Who\",\"type\":\"person\"},\"nu\":{\"name\":\"Cost\",\"type\":\"number\",\"number_format\":\"dollar\"},\"pr\":{\"name\":\"Progress\",\"type\":\"number\",\"number_format\":\"percent\",\"show_as\":{\"type\":\"bar\",\"color\":\"green\",\"maxValue\":100,\"showValue\":true}},\"ch\":{\"name\":\"Paid\",\"type\":\"checkbox\"},\"re\":{\"name\":\"Project\",\"type\":\"relation\",\"collection_id\":\"$projects\"},\"ro\":{\"name\":\"Budget\",\"type\":\"rollup\",\"relation_property\":\"re\",\"target_property\":\"cost\",\"aggregation\":\"sum\",\"number_format\":\"euro\"},\"fo\":{\"name\":\"Double\",\"type\":\"formula\",\"formula2\":{\"code\":[[\"prop(\\\"Cost\\\") * 2\"]]}},\"tx\":{\"name\":\"Notes\",\"type\":\"text\"},\"se\":{\"name\":\"Priority\",\"type\":\"select\",\"options\":[{\"id\":\"p1\",\"color\":\"red\",\"value\":\"High\"},{\"id\":\"p2\",\"color\":\"brown\",\"value\":\"Low\"}]},\"fi\":{\"name\":\"Files\",\"type\":\"file\"},\"ur\":{\"name\":\"Link\",\"type\":\"url\"},\"em\":{\"name\":\"Email\",\"type\":\"email\"},\"ph\":{\"name\":\"Phone\",\"type\":\"phone_number\"},\"id\":{\"name\":\"ID\",\"type\":\"auto_increment_id\",\"prefix\":\"TSK\"},\"cb\":{\"name\":\"Made by\",\"type\":\"created_by\"},\"ct\":{\"name\":\"Made\",\"type\":\"created_time\"},\"et\":{\"name\":\"Edited\",\"type\":\"last_edited_time\"},\"bu\":{\"name\":\"Send it\",\"type\":\"button\"}}"
+    let widths: str = ""
+    let each: Vec<(str, u64)> = [("title", 200), ("st", 130), ("mu", 170), ("da", 220), ("pe", 180), ("nu", 100), ("pr", 170), ("ch", 70), ("re", 220), ("ro", 110), ("fo", 90), ("tx", 200), ("se", 90), ("fi", 130), ("ur", 170), ("em", 150), ("ph", 120), ("id", 80), ("cb", 120), ("ct", 190), ("et", 190), ("bu", 100)]
+    for (k, w) in each { if widths != "" { widths.push(",") }; widths.push("{\"property\":\"$k\",\"visible\":true,\"width\":$w}") }
+    "{\"recordMap\":{\"block\":$blocks,\"collection\":{\"$db\":{\"value\":{\"id\":\"$db\",\"version\":1,\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"b1\",\"parent_table\":\"block\",\"name\":[[\"Everything\"]],\"icon\":\"🗂️\",\"schema\":$schema}},\"$projects\":{\"value\":{\"id\":\"$projects\",\"version\":1,\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"b2\",\"parent_table\":\"block\",\"name\":[[\"Projects\"]],\"schema\":$far}}},\"collection_view\":{\"v1\":{\"value\":{\"id\":\"v1\",\"version\":1,\"alive\":true,\"space_id\":\"s\",\"type\":\"table\",\"parent_id\":\"b1\",\"format\":{\"table_properties\":[$widths]},\"query2\":{\"aggregations\":[{\"property\":\"nu\",\"aggregator\":\"sum\"},{\"property\":\"ch\",\"aggregator\":\"percent_checked\"}]}}},\"v2\":{\"value\":{\"id\":\"v2\",\"version\":1,\"alive\":true,\"space_id\":\"s\",\"type\":\"table\",\"parent_id\":\"b2\"}}},\"notion_user\":{\"u1\":{\"value\":{\"id\":\"u1\",\"name\":\"Ann Lee\",\"version\":1}},\"u2\":{\"value\":{\"id\":\"u2\",\"name\":\"Bo Park\",\"version\":1}}}}}"
+}
+
+/// Puts the sample in place of Notion and opens it. `every:300` scrolls right first.
+pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs } {
+    begin(mut s)
+    let right: Option<f64> = if scene.len() > 6 { try std.num.parse_f64(scene[6..]) } else { .None }
+    s.sx = (right ?? 0.0).to_f32()
+    s.arrange()
+    s.focus_body(mut c)
+}
+
+pub fn begin(mut s: potion.app.State) needs { potion.layout.Metrics, std.sys.Fs } {
+    s.net.local = ""
+    s.net.over = potion.notion.Over { now: s.now }
+    s.net.user = "u1"
+    s.net.spaces = ["s"]
+    s.net.names = ["Sample"]
+    s.signed_in = true
+    let _ = s.net.over.absorb(answer())
+    let _ = potion.sync.fresh_items(mut s)
+    s.list()
+    s.show("n11111111000040008000000000000001")
+}
