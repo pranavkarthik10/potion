@@ -768,3 +768,28 @@ test "a file that can't be read is never deleted, and other cookies are asked ab
         assert s.net.out.len() == 1
     }
 }
+
+test "the last page opens again though the session is still being looked for, and links say its name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let s = boot("/ad", four(), PLAN)
+        let far = potion.strip.Spot { id: "n${line_id(9).replace("-", "")}", name: "Far", block: line_id(9), space: "sp" }
+        s.open = ""
+        s.tabs = potion.strip.Tabs { all: [potion.strip.Tab { at: far.clone() }] }
+        s.signed_in = false
+        s.looking = true
+        potion.around.begin(mut s)
+        assert s.open == far.id
+        // Nobody is signed in, so it can't be fetched.
+        let none = boot("/ae", four(), PLAN)
+        none.open = ""
+        none.tabs = potion.strip.Tabs { all: [potion.strip.Tab { at: far.clone() }] }
+        none.signed_in = false
+        potion.around.begin(mut none)
+        assert none.open == ""
+        let id = s.lib.create(false, "", s.now.ns)
+        let .Some(i) = s.lib.index(id) else { return }
+        let _: Option<bool> = try s.lib.write_note(i, [potion.doc.Block.plain(.Title, "Top"), potion.doc.Block { kind: .Page, target: far.id.clone() }], [], .None)
+        assert potion.page.web_page(s, i).contains(">Far</a>") && potion.page.md_page(s, i).contains("[Far](https://www.notion.so/")
+    }
+}

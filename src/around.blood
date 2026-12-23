@@ -109,7 +109,7 @@ pub fn resume(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac
     let x = s.tabs.all[s.tabs.on].at.clone()
     if x.id == "" { return }
     // A page that can't be fetched, such as a note deleted from the folder, is no place to start.
-    if s.lib.index(x.id) is .None && (x.block == "" || !potion.sync.on(s)) { s.tabs.all[s.tabs.on].at = potion.strip.Spot {}; return }
+    if s.lib.index(x.id) is .None && (x.block == "" || !potion.sync.soon(s)) { s.tabs.all[s.tabs.on].at = potion.strip.Spot {}; return }
     reach(mut s, x)
     s.show(x.id)
     s.scroll = x.scroll.to_f32()

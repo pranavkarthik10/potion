@@ -89,7 +89,9 @@ priv fn skip(s: str, i: u64) -> u64 {
     i + 1
 }
 
-pub fn inline(b: potion.doc.Block, links: [str]) -> str {
+pub fn inline(b: potion.doc.Block, links: [str]) -> str { inline_for(b, links, false) }
+
+priv fn inline_for(b: potion.doc.Block, links: [str], outside: bool) -> str {
     let out: str = ""
     let open: Vec<u8> = []
     let link: u32 = 0
@@ -104,6 +106,11 @@ pub fn inline(b: potion.doc.Block, links: [str]) -> str {
             if link != 0 { out.push("](${links[link - 1]})") }
             if s.link != 0 { out.push("[") }
             link = s.link
+        }
+        // An equation is spelled the way other apps read it.
+        if outside && s.solo && s.extra > 0 && s.extra.to_u64() <= links.len() {
+            let tex = potion.doc.tex_in(links[s.extra.to_u64() - 1])
+            if tex != "" { close_to(mut out, mut open, 0); out.push(potion.export.dollars(tex)); continue }
         }
         // Close back to the first mark this run doesn't share, then open what it adds.
         let want: Vec<u8> = []
@@ -148,7 +155,16 @@ priv fn number_prefix(line: str) -> u64 {
     if i > 0 && i + 1 < line.len() && (line.byte(i) == '.' || line.byte(i) == ')') && line.byte(i + 1) == ' ' { i + 2 } else { 0 }
 }
 
-pub fn write(blocks: [potion.doc.Block], links: [str], form: Form) -> str {
+pub fn write(blocks: [potion.doc.Block], links: [str], form: Form) -> str { write_for(blocks, links, form, false, Map.new()) }
+
+/// The same for a file other apps read. `grids` are the tables shown in place, ready to go in, by their blocks.
+pub fn write_out(blocks: [potion.doc.Block], links: [str], grids: Map<str, str>) -> str {
+    let there: Vec<str> = []
+    for l in links { there.push(if l.starts_with(PAGE_LINK) { potion.html.goes(l) } else { l.clone() }) }
+    write_for(blocks, there, .Note, true, grids)
+}
+
+priv fn write_for(blocks: [potion.doc.Block], links: [str], form: Form, outside: bool, grids: Map<str, str>) -> str {
     let out: str = ""
     let counts: [u64; 8] = [0; 8]
     let begun = false
@@ -171,7 +187,7 @@ pub fn write(blocks: [potion.doc.Block], links: [str], form: Form) -> str {
         for k in 0..8 { if k > level || !(b.kind.is_list()) { counts[k] = 0 } }
         if b.kind is .Number { counts[level] += 1 } else { counts[level] = 0 }
         for _ in 0..deep { out.push("    ") }
-        let body = if b.kind is .Code { "" } else { inline(b, links) }
+        let body = if b.kind is .Code { "" } else { inline_for(b, links, outside) }
         // Readers drop spaces after a marker, so a leading one is spelled out.
         if body.starts_with(" ") { body = "&#32;${body[1..]}" }
         let down = if form is .Note { "#" } else { "" }
@@ -184,6 +200,7 @@ pub fn write(blocks: [potion.doc.Block], links: [str], form: Form) -> str {
             .Number => out.push("${counts[level]}. $body")
             .Todo => out.push(if b.done { "- [x] $body" } else { "- [ ] $body" })
             .Quote | .Callout => out.push("> $body")
+            .Math if outside => { out.push("\x24"); out.push(potion.export.dollars(b.target)); out.push("\x24") }
             .Math => out.push("$$${b.target}$$")
             .Toc | .Crumb | .Columns | .Column | .Box | .Group | .Ref => {}
             .Divider => out.push("---")
@@ -192,6 +209,9 @@ pub fn write(blocks: [potion.doc.Block], links: [str], form: Form) -> str {
                 let name = b.target[std.num.min(cut + 1, b.target.len())..].clone()
                 out.push("[${name.replace("[", "(").replace("]", ")")}](${b.target[..cut]})")
             }
+            // A table needs an empty line on both sides.
+            .Page if b.src != "" && grids.contains(b.src) => { out.push("${if i > 0 { "\n" } else { "" }}${grids.lookup(b.src) ?? ""}${if i + 1 < blocks.len() { "\n" } else { "" }}") }
+            .Page if outside => { let u = potion.html.goes("$PAGE_LINK${b.target}"); out.push(if u == "" { body } else { "[$body]($u)" }) }
             .Page => out.push("[$body]($PAGE_LINK${b.target})")
             .Code => {
                 let fence: str = "```"

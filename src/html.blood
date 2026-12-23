@@ -6,10 +6,10 @@ priv const STYLE: str = "body{font:16px/1.55 -apple-system,'Segoe UI',sans-serif
 pub fn safe(t: str) -> str { t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
 
 /// Text with its line breaks.
-priv fn broken(t: str) -> str { let u = safe(t); u.replace("\n", "<br>") }
+pub fn broken(t: str) -> str { let u = safe(t); u.replace("\n", "<br>") }
 
 /// Only addresses that lead somewhere, so that nothing in a page can run as a script.
-priv fn goes(url: str) -> str {
+pub fn goes(url: str) -> str {
     let low = std.text.lower(url)
     if url.starts_with(potion.md.PAGE_LINK) {
         let id = potion.notion.uuid_of(url[potion.md.PAGE_LINK.len()..].clone())
@@ -51,7 +51,7 @@ pub fn sums_of(blocks: [potion.doc.Block], links: [str]) -> Vec<(str, bool)> {
 }
 
 /// A drawn equation, which still says what it is to someone who can't see it.
-priv fn drawn(sums: Map<str, str>, tex: str, display: bool) -> Option<str> {
+pub fn drawn(sums: Map<str, str>, tex: str, display: bool) -> Option<str> {
     let .Some(svg) = sums.get_view(sum_key(tex, display)) else { return .None }
     if svg == "" { return .None }
     .Some("<span role=\"img\" aria-label=\"${safe(tex)}\">$svg</span>")
@@ -80,7 +80,8 @@ priv fn words(b: potion.doc.Block, links: [str], sums: Map<str, str>) -> str {
 priv fn list_of(k: potion.doc.Kind) -> str { match k { .Bullet => "ul", .Todo => "ul class=\"todo\"", .Number => "ol", _ => "" } }
 priv fn shut(tag: str) -> str { if tag == "details" { "</details>" } else if tag == "div" { "</div>" } else if tag.starts_with("ul") { "</li></ul>" } else { "</li></ol>" } }
 
-pub fn page(title: str, blocks: [potion.doc.Block], links: [str], item: Option<view potion.notion.Item>, sums: Map<str, str>) -> str {
+/// `grids` are the tables shown in place, ready to go in, by their blocks.
+pub fn page(title: str, blocks: [potion.doc.Block], links: [str], item: Option<view potion.notion.Item>, sums: Map<str, str>, grids: Map<str, str>) -> str {
     let out: str = ""
     // The lists that are open, each with the depth it is at.
     let open: Vec<(str, u64)> = []
@@ -123,6 +124,7 @@ pub fn page(title: str, blocks: [potion.doc.Block], links: [str], item: Option<v
             .Quote => out.push("<blockquote>$t</blockquote>")
             .Divider => out.push("<hr>")
             .Code => out.push("<pre><code>${safe(b.text)}</code></pre>")
+            .Page if b.src != "" && grids.contains(b.src) => out.push(grids.lookup(b.src) ?? "")
             .Page => { let u = goes("${potion.md.PAGE_LINK}${b.target}"); out.push(if u == "" { "<p>$t</p>" } else { "<p><a href=\"${safe(u)}\">${if t == "" { "Untitled" } else { t.clone() }}</a></p>" }) }
             .Media => out.push(media(b, item))
         }
@@ -147,13 +149,6 @@ priv fn media(b: potion.doc.Block, item: Option<view potion.notion.Item>) -> str
     if u == "" { "<p>$shown</p>" } else { "<p><a href=\"${safe(u)}\">$shown</a></p>" }
 }
 
-pub fn table(t: potion.table.Table) -> str {
-    let out = "<h1 class=\"title\">${safe(t.title)}</h1><table><thead><tr>"
-    for c in t.columns { out.push("<th>${safe(c.name)}</th>") }
-    out.push("</tr></thead><tbody>")
-    for r in t.rows { if r.stencil { continue }; out.push("\n<tr>"); for c in r.cells { out.push("<td>${broken(c)}</td>") }; out.push("</tr>") }
-    out.push("</tbody></table>")
-    whole(t.title, out)
-}
+pub fn table(title: str, grid: str) -> str { whole(title, "<h1 class=\"title\">${safe(title)}</h1>$grid") }
 
 priv fn whole(title: str, body: str) -> str { "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>${safe(title)}</title><style>$STYLE</style></head><body>\n$body\n</body></html>\n" }

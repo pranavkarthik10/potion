@@ -123,6 +123,9 @@ priv fn q(s: str) -> str { std.json.encode(s.clone()) }
 priv fn file(s: potion.app.State) -> str { "${s.lib.root}/.notion.json" }
 
 pub fn on(s: potion.app.State) -> bool { s.signed_in && s.net.user != "" }
+
+/// Whether pages can be asked for, now or in a moment, when the saved session has been found.
+pub fn soon(s: potion.app.State) -> bool { (s.signed_in || s.looking) && s.net.user != "" }
 /// Whether Notion said that the session is ours, which it must before anything goes there.
 pub fn sure(s: potion.app.State) -> bool { on(s) && !s.net.doubt && !s.net.mute }
 

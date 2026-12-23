@@ -143,7 +143,7 @@ pub fn begin(mut s: potion.app.State) -> bool needs { potion.layout.Metrics, pot
     let k = s.around.kept.clone()
     if k.start == "" { return false }
     let x = if k.start == "page" { k.page.clone() } else if s.rows.find_index({ r => r.head == "" }) is .Some(i) { potion.strip.spot(s, s.lib.notes[s.rows[i].note].id) } else { potion.strip.Spot {} }
-    if x.id == "" || (s.lib.index(x.id) is .None && (x.block == "" || !potion.sync.on(s))) { return false }
+    if x.id == "" || (s.lib.index(x.id) is .None && (x.block == "" || !potion.sync.soon(s))) { return false }
     potion.around.reach(mut s, x)
     // Where one left off is still a step back.
     s.show(x.id)

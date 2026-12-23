@@ -1,0 +1,133 @@
+/// What a page's tables and databases look like outside Potion. A page only says where they are, so an
+/// export has to write them out.
+namespace potion.export
+
+/// A table as it is shown: which rows and columns, in which order.
+pub struct Grid { pub t: potion.table.Table = potion.table.Table {}, pub rows: Vec<u64> = [], pub cols: Vec<u64> = [], pub headed: bool = true, pub title: str = "" }
+
+/// A small table inside a page, which shows all it has.
+pub fn whole(t: potion.table.Table, headed: bool) -> Grid {
+    let g = Grid { t: t.clone(), headed }
+    for r in 0..t.rows.len() { g.rows.push(r) }
+    for c in 0..t.columns.len() { g.cols.push(c) }
+    g
+}
+
+/// A database as one of its views shows it. `home` is the block it is in, `tab` the view chosen there.
+pub fn seen(t: potion.table.Table, home: str, tab: str, me: str, today: i64) -> Grid {
+    let g = Grid { t: t.clone(), title: if t.title.trim() == "" { "Untitled" } else { t.title.clone() } }
+    let v = match potion.alter.current(t, home, tab) { .Some(i) => t.views[i].clone(), .None => potion.views.View {} }
+    let p = v.plan()
+    p.mine(me)
+    g.rows = v.rows(t, p, today, [])
+    for (c, _w, _wrap) in p.columns(t) { g.cols.push(c) }
+    g
+}
+
+/// The table or database a page's block shows in place, or `None` when it is only a link to a page.
+pub fn at(s: potion.app.State, page: str, b: potion.doc.Block) -> Option<Grid> {
+    if !(b.kind is .Page) || b.src == "" { return .None }
+    let .Some(x) = s.lib.live.get_view(page) else { return .None }
+    let .Some(n) = x.nodes.get_view(b.src) else { return .None }
+    if n.wire != "collection_view" && n.wire != "table" { return .None }
+    let .Some(d) = s.lib.live.get_view(b.target) else { return .None }
+    let .Some(t) = d.table.clone() else { return .None }
+    if d.dead { return .None }
+    if d.simple { return .Some(whole(t, d.head != "")) }
+    .Some(seen(t, b.src, s.hub.tab.lookup(b.src) ?? "", s.net.user, potion.views.today(s.now)))
+}
+
+/// The parts of a cell, when its text alone doesn't say it all.
+priv fn parts(g: Grid, r: u64, c: u64) -> Vec<potion.table.Part> {
+    let text = if c < g.t.rows[r].cells.len() { g.t.rows[r].cells[c].clone() } else { "" }
+    if potion.props.rich(g.t.rows[r], g.t.columns[c].id) is .Some(k) { if k.text == text && !k.parts.is_empty() { return k.parts.clone() } }
+    [potion.table.Part { shown: text }]
+}
+
+priv fn head(g: Grid, c: u64) -> Vec<potion.table.Part> {
+    let id = g.t.columns[c].id.clone()
+    if g.t.headings.find_index({ k => k.col == id }) is .Some(i) { if g.t.headings[i].text == g.t.columns[c].name && !g.t.headings[i].parts.is_empty() { return g.t.headings[i].parts.clone() } }
+    [potion.table.Part { shown: g.t.columns[c].name.clone() }]
+}
+
+priv fn tex_of(one: potion.table.Part) -> str { if potion.sums.maybe(one.json) { potion.props.mark_in(one.json, "e") } else { "" } }
+
+/// The equations in a table.
+pub fn sums_of(g: Grid) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in g.cols {
+        if g.headed { for one in head(g, c) { let x = tex_of(one); if x != "" { out.push(x) } } }
+        for r in g.rows { for one in parts(g, r, c) { let x = tex_of(one); if x != "" { out.push(x) } } }
+    }
+    out
+}
+
+priv fn web_cell(ps: [potion.table.Part], sums: Map<str, str>) -> str {
+    let out: str = ""
+    for one in ps {
+        let j: view str = one.json
+        let t = potion.html.broken(one.shown)
+        let tex = tex_of(one)
+        if tex != "" { t = potion.html.drawn(sums, tex, false) ?? t }
+        if j.contains("[\"c\"]") { t = "<code>$t</code>" }
+        if j.contains("[\"b\"]") { t = "<strong>$t</strong>" }
+        if j.contains("[\"i\"]") { t = "<em>$t</em>" }
+        if j.contains("[\"_\"]") { t = "<u>$t</u>" }
+        if j.contains("[\"s\"]") { t = "<s>$t</s>" }
+        if j.contains("[\"a\",") { let u = potion.html.goes(potion.props.mark_in(j, "a")); if u != "" { t = "<a href=\"${potion.html.safe(u)}\">$t</a>" } }
+        out.push(t)
+    }
+    out
+}
+
+/// A table for a web page.
+pub fn web(g: Grid, sums: Map<str, str>) -> str {
+    let out: str = "<table>"
+    if g.headed {
+        out.push("<thead><tr>")
+        for c in g.cols { out.push("<th>${web_cell(head(g, c), sums)}</th>") }
+        out.push("</tr></thead>")
+    }
+    out.push("<tbody>")
+    for r in g.rows { out.push("\n<tr>"); for c in g.cols { out.push("<td>${web_cell(parts(g, r, c), sums)}</td>") }; out.push("</tr>") }
+    out.push("</tbody></table>")
+    out
+}
+
+/// An equation in a line of Markdown.
+pub fn dollars(tex: str) -> str {
+    let out: str = "\x24"
+    out.push(tex.replace("\n", " "))
+    out.push("\x24")
+    out
+}
+
+priv fn md_cell(ps: [potion.table.Part]) -> str {
+    let out: str = ""
+    for one in ps {
+        let j: view str = one.json
+        let tex = tex_of(one)
+        if tex != "" { out.push(dollars(tex.replace("|", "\\vert "))); continue }
+        let t = one.shown.replace("|", "\\|").replace("\n", "<br>")
+        // Marks only count when they touch the words.
+        if t.trim() == t && t != "" {
+            if j.contains("[\"c\"]") { t = "`$t`" }
+            if j.contains("[\"i\"]") { t = "*$t*" }
+            if j.contains("[\"b\"]") { t = "**$t**" }
+            if j.contains("[\"s\"]") { t = "~~$t~~" }
+            if j.contains("[\"a\",") { let u = potion.html.goes(potion.props.mark_in(j, "a")); if u != "" { t = "[$t]($u)" } }
+        }
+        out.push(t)
+    }
+    out
+}
+
+/// A table for a Markdown file. Those always have a first row, so one without names has an empty one.
+pub fn md(g: Grid) -> str {
+    let out: str = "|"
+    for c in g.cols { out.push(" ${if g.headed { md_cell(head(g, c)) } else { "" }} |") }
+    out.push("\n|")
+    for _c in g.cols { out.push(" --- |") }
+    for r in g.rows { out.push("\n|"); for c in g.cols { out.push(" ${md_cell(parts(g, r, c))} |") } }
+    out
+}

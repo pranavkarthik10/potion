@@ -1070,7 +1070,7 @@ pub fn State.note_command(mut s: State, id: i32, on: str) needs { potion.layout.
             let name = "${s.title_of(i).replace("/", "-").replace(":", "-")}.${if table { "txt" } else { "md" }}"
             let text: str = ""
             if table { if s.lib.read_table(i) is .Some(t) { text = t.as_text() } }
-            else if s.lib.read_note(i) is .Some(p) { text = potion.md.write(p.blocks, p.links, .Note) }
+            else { text = potion.page.md_page(s, i) }
             if potion.mac.Mac.save_to(name) is .Some(path) {
                 if (try std.sys.Fs.write_atomic(path, text)) is .Err(e) { s.complain("Couldn’t export: ${e.kind}.") }
             }

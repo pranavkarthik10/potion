@@ -152,11 +152,55 @@ pub fn move_to(mut s: potion.app.State, to: potion.strip.Spot) needs { std.sys.F
 
 pub fn web_page(s: potion.app.State, i: u64) -> str needs { potion.mac.Mac, std.sys.Fs } {
     let m = s.lib.notes[i]
-    if m.table { return potion.html.table(s.lib.read_table(i) ?? potion.table.Table {}) }
-    let p = s.lib.read_note(i) ?? potion.md.Parsed {}
     let sums = Map.new<str, str>()
-    for (tex, big) in potion.html.sums_of(p.blocks, p.links) { let k = potion.html.sum_key(tex, big); if !sums.contains(k) { let _ = sums.put(k, potion.mac.Mac.sum(tex, big)) } }
-    potion.html.page(s.title_of(i), p.blocks, p.links, s.lib.live.get_view(m.id), sums)
+    if m.table {
+        let home = if s.lib.live.get_view(m.id) is .Some(x) { x.block.id.clone() } else { "" }
+        let g = potion.export.seen(s.lib.read_table(i) ?? potion.table.Table {}, home, s.hub.tab.lookup(home) ?? "", s.net.user, potion.views.today(s.now))
+        draw(mut sums, potion.export.sums_of(g).map({ t => (t.clone(), false) }))
+        return potion.html.table(s.title_of(i), potion.export.web(g, sums))
+    }
+    let p = s.lib.read_note(i) ?? potion.md.Parsed {}
+    draw(mut sums, potion.html.sums_of(p.blocks, p.links))
+    let grids = Map.new<str, str>()
+    for b in p.blocks {
+        let .Some(g) = potion.export.at(s, m.id, b) else { continue }
+        draw(mut sums, potion.export.sums_of(g).map({ t => (t.clone(), false) }))
+        let name = if g.title == "" { "" } else { "<h3>${potion.html.safe(g.title)}</h3>" }
+        let _ = grids.put(b.src.clone(), "$name${potion.export.web(g, sums)}")
+    }
+    potion.html.page(s.title_of(i), named(s, p.blocks), p.links, s.lib.live.get_view(m.id), sums, grids)
+}
+
+/// A page's block only says which page it opens, so its name is filled in.
+priv fn named(s: potion.app.State, blocks: [potion.doc.Block]) -> Vec<potion.doc.Block> {
+    let out: Vec<potion.doc.Block> = []
+    for b in blocks {
+        out.push(b.clone())
+        if !(b.kind is .Page) || b.text != "" { continue }
+        let .Some(i) = s.lib.index(b.target) else { continue }
+        let icon = s.icon_of(i)
+        let name = "${if potion.emoji.any(icon) { "$icon " } else { "" }}${s.title_of(i)}"
+        let k = out.len() - 1
+        out[k].spans = [potion.doc.Span { len: name.len() }]
+        out[k].text = move name
+    }
+    out
+}
+
+/// Draws each equation once.
+priv fn draw(mut sums: Map<str, str>, all: Vec<(str, bool)>) needs { potion.mac.Mac } {
+    for (tex, big) in all { let k = potion.html.sum_key(tex, big); if !sums.contains(k) { let _ = sums.put(k, potion.mac.Mac.sum(tex, big)) } }
+}
+
+/// A page as Markdown, for a file outside Potion.
+pub fn md_page(s: potion.app.State, i: u64) -> str needs { std.sys.Fs } {
+    let .Some(p) = s.lib.read_note(i) else { return "" }
+    let grids = Map.new<str, str>()
+    for b in p.blocks {
+        let .Some(g) = potion.export.at(s, s.lib.notes[i].id, b) else { continue }
+        let _ = grids.put(b.src.clone(), "${if g.title == "" { "" } else { "### ${g.title}\n\n" }}${potion.export.md(g)}")
+    }
+    potion.md.write_out(named(s, p.blocks), p.links, grids)
 }
 
 priv fn export(mut s: potion.app.State, i: u64, pdf: bool) needs { potion.mac.Mac, std.sys.Fs } {

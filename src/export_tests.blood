@@ -1,0 +1,50 @@
+namespace potion.export_tests
+
+priv fn part(shown: str, json: str) -> potion.table.Part { potion.table.Part { shown: shown.clone(), json: json.clone() } }
+
+/// Two columns, three rows: an equation, a bold word with a bar and a line break, and a link that would run.
+priv fn little() -> potion.table.Table {
+    let t = potion.table.Table { title: "Rules" }
+    for (id, name) in [("a", "Name"), ("b", "Rule")] { t.columns.push(potion.table.Column { id: id.clone(), name: name.clone(), kind: .Text, width: 200, wire: "text" }) }
+    t.rows.push(potion.table.Row { id: "r1", cells: ["Circle", "x<y"], made: 3, rich: [potion.table.Rich { col: "b", text: "x<y", parts: [part("x<y", "[\"⁍\",[[\"e\",\"x<y\"]]]")] }] })
+    t.rows.push(potion.table.Row { id: "r2", cells: ["a|b\nc", "strong"], made: 2, rich: [potion.table.Rich { col: "b", text: "strong", parts: [part("strong", "[\"strong\",[[\"b\"]]]")] }] })
+    t.rows.push(potion.table.Row { id: "r3", cells: ["", "go"], made: 1, rich: [potion.table.Rich { col: "b", text: "go", parts: [part("go", "[\"go\",[[\"a\",\"javascript:alert(1)\"]]]")] }] })
+    t
+}
+
+test "a table in a page is written out, with its equations and styles" {
+    let g = potion.export.whole(little(), true)
+    assert potion.export.sums_of(g) == ["x<y"]
+    let sums = Map.new<str, str>()
+    let _ = sums.put(potion.html.sum_key("x<y", false), "<svg>one</svg>")
+    let h = potion.export.web(g, sums)
+    assert h.contains("<thead><tr><th>Name</th><th>Rule</th></tr></thead>")
+    assert h.contains("<td>Circle</td><td><span role=\"img\" aria-label=\"x&lt;y\"><svg>one</svg></span></td>")
+    assert h.contains("<td>a|b<br>c</td><td><strong>strong</strong></td>") && h.contains("<td></td><td>go</td>") && !h.contains("javascript")
+    assert !potion.export.web(potion.export.whole(little(), false), sums).contains("<th>")
+    let m = potion.export.md(g)
+    assert m.starts_with("| Name | Rule |\n| --- | --- |\n") && m.contains("| a\\|b<br>c | **strong** |") && !m.contains("javascript")
+    assert m.contains("| Circle | \x24x<y\x24 |")
+    let page = [potion.doc.Block.plain(.Title, "T"), potion.doc.Block { kind: .Page, src: "b1", target: "t1" }, potion.doc.Block.plain(.Body, "after")]
+    let grids = Map.new<str, str>()
+    let _ = grids.put("b1", h.clone())
+    let all = potion.html.page("T", page, [], .None, sums, grids)
+    assert all.contains(h) && !all.contains("Untitled")
+    let _ = grids.put("b1", m.clone())
+    assert potion.md.write_out(page, [], grids) == "# T\n\n$m\n\nafter"
+    // An equation in a sentence, and one on its own line.
+    let line = potion.doc.Block { kind: .Body, text: "so x<y.", spans: [potion.doc.Span { len: 3 }, potion.doc.Span { len: 3, extra: 1, solo: true }, potion.doc.Span { len: 1 }] }
+    let own = potion.doc.Block { kind: .Math, target: "z^2" }
+    assert potion.md.write_out([line, own], [potion.doc.sum_of("x<y")], Map.new()) == "so \x24x<y\x24.\n\x24\x24z^2\x24\x24"
+}
+
+test "a database is written out as its view shows it" {
+    let t = little()
+    let v = potion.views.View { id: "v1", home: "h", wire: "table", format: "{\"table_properties\":[{\"property\":\"a\",\"visible\":true},{\"property\":\"b\",\"visible\":false}]}", order: ["r3", "r1"] }
+    t.views.push(v)
+    let g = potion.export.seen(t, "h", "", "", 0)
+    assert g.cols == [0] && g.rows == [2, 0, 1] && g.title == "Rules"
+    // Without a view, all of it.
+    let bare = potion.export.seen(little(), "", "", "", 0)
+    assert bare.cols == [0, 1] && bare.rows == [0, 1, 2]
+}

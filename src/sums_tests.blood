@@ -113,7 +113,7 @@ test "a web page gets drawings, or the words when there are none" {
         assert potion.html.sums_of(all, e.links) == [("x<y", false), ("z^2", true)]
         let sums = Map.new<str, str>()
         let _ = sums.put(potion.html.sum_key("x<y", false), "<svg>one</svg>")
-        let h = potion.html.page("T", all, e.links, .None, sums)
+        let h = potion.html.page("T", all, e.links, .None, sums, Map.new())
         assert h.contains("so <span role=\"img\" aria-label=\"x&lt;y\"><svg>one</svg></span>it") && h.contains("<p class=\"math\">z^2</p>")
     }
 }
