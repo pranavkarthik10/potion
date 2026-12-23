@@ -4,7 +4,7 @@ namespace potion.quick
 
 /// A line in the panel. `name_on` and `snip_on` are the bytes that matched.
 pub struct Hit {
-    pub at: potion.tabs.Spot
+    pub at: potion.strip.Spot
     pub path: str = ""
     pub snip: str = ""
     pub name_on: Vec<(u64, u64)> = []
@@ -180,7 +180,7 @@ priv fn lately(s: potion.app.State, what: For) -> Vec<Hit> {
         if id == s.open || out.len() >= MOST { continue }
         let .Some(i) = s.lib.index(id) else { continue }
         if s.lib.notes[i].trashed || (what == .Move && !takes(s, id)) { continue }
-        let h = Hit { at: potion.tabs.spot(s, id), path: path_of(s, id), when: t }
+        let h = Hit { at: potion.strip.spot(s, id), path: path_of(s, id), when: t }
         let g = potion.when.group(s.now, t)
         if g != last { h.head = g.clone(); last = move g }
         out.push(move h)
@@ -211,7 +211,7 @@ pub fn look(mut s: potion.app.State) needs { std.sys.Fs } {
     for (r, _u, i) in order {
         if hits.len() + inside.len() >= MOST { break }
         let id = s.lib.notes[i].id.clone()
-        let h = Hit { at: potion.tabs.spot(s, id), path: path_of(s, id), when: s.lib.notes[i].updated }
+        let h = Hit { at: potion.strip.spot(s, id), path: path_of(s, id), when: s.lib.notes[i].updated }
         h.name_on = marks(h.at.name, words)
         if r == 4 {
             if s.lib.live.get_view(id) is .Some(x) { if x.table is .None { h.snip = snippet(x.blocks, words) } }
@@ -268,7 +268,7 @@ priv fn read_in(s: potion.app.State, over: potion.notion.Over, answer: str, mut 
         let id = r.str_or("id", "")?
         let .Some(g) = over.glance(id) else { continue }
         if g.hide { continue }
-        let h = Hit { at: potion.tabs.Spot { id: g.note.clone(), name: g.name.clone(), icon: g.icon.clone(), block: id.clone(), space: g.space.clone(), table: g.table }, when: g.edited * 1_000_000 }
+        let h = Hit { at: potion.strip.Spot { id: g.note.clone(), name: g.name.clone(), icon: g.icon.clone(), block: id.clone(), space: g.space.clone(), table: g.table }, when: g.edited * 1_000_000 }
         if h.at.name == "" || h.at.name == "Untitled" { if s.lib.index(g.note) is .Some(i) { h.at.name = s.title_of(i) } }
         if r.opt_field("highlight")? is .Some(hl) {
             let (name, on) = untag(hl.str_or("title", "")?)

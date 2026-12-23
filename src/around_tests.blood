@@ -15,7 +15,7 @@ pub fn text(mut s: potion.app.State, t: str) needs { potion.layout.Metrics, poti
 pub fn begin(root: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     let s = potion.app.State {}
     if (try potion.store.Library.open(root)) is .Ok(l) { s.lib = l.clone() }
-    potion.tabs.wake(mut s)
+    potion.strip.wake(mut s)
     send(mut s, .Started)
     s
 }
@@ -93,7 +93,7 @@ test "tabs keep where they were, go back and forward, and come back after a rest
         send(mut s, .Tick)
         let b = note(mut s, "B", "")
         cmd(mut s, potion.cmd.GO_BACK)
-        assert s.open == a && potion.tabs.can_go(s, false)
+        assert s.open == a && potion.strip.can_go(s, false)
         s.scroll = 300.0
         cmd(mut s, potion.cmd.GO_AHEAD)
         assert s.open == b && s.scroll == 0.0
@@ -104,7 +104,7 @@ test "tabs keep where they were, go back and forward, and come back after a rest
         assert s.tabs.all.len() == 2 && s.open == "" && !(s.around.quick is .None)
         send(mut s, .Around { m: .Shut })
         assert s.tabs.all.len() == 1 && s.open == a && s.scroll == 300.0
-        potion.tabs.open(mut s, potion.tabs.spot(s, b), true)
+        potion.strip.open(mut s, potion.strip.spot(s, b), true)
         assert s.open == b && s.tabs.on == 1
         cmd(mut s, potion.cmd.TAB_NEXT)
         assert s.open == a && s.scroll == 300.0
@@ -126,12 +126,12 @@ test "moving and closing tabs keeps the same page in front" {
         let s = begin("/m")
         let a = note(mut s, "A", "")
         let b = note(mut s, "B", "")
-        potion.tabs.open(mut s, potion.tabs.spot(s, a), true)
-        potion.tabs.open(mut s, potion.tabs.spot(s, b), false)
+        potion.strip.open(mut s, potion.strip.spot(s, a), true)
+        potion.strip.open(mut s, potion.strip.spot(s, b), false)
         assert s.open == a && s.tabs.on == 1 && s.tabs.all.len() == 3
-        potion.tabs.shift(mut s, 1, 2)
+        potion.strip.shift(mut s, 1, 2)
         assert s.tabs.on == 2 && s.tabs.all[2].at.id == a
-        let _ = potion.tabs.close(mut s, 0)
+        let _ = potion.strip.close(mut s, 0)
         assert s.tabs.on == 1 && s.open == a && s.tabs.all.len() == 2
     }
 }

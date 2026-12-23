@@ -117,7 +117,7 @@ pub fn lock(mut s: potion.app.State, i: u64) needs { std.sys.Fs, potion.mac.Mac 
 }
 
 /// Puts the open page inside another.
-pub fn move_to(mut s: potion.app.State, to: potion.tabs.Spot) needs { std.sys.Fs, potion.mac.Mac } {
+pub fn move_to(mut s: potion.app.State, to: potion.strip.Spot) needs { std.sys.Fs, potion.mac.Mac } {
     let .Some(i) = s.index() else { return }
     let _ = s.save()
     let id = s.lib.notes[i].id.clone()
@@ -196,7 +196,7 @@ priv fn filled(mut s: potion.app.State, c: Copying) needs { potion.layout.Metric
     // The copy of a database is known here by the id of its rows, not of the page that shows it.
     let .Some(g) = s.net.over.glance(c.raw) else { return }
     drop_copy(mut s, c.id)
-    let spot = potion.tabs.Spot { id: g.note.clone(), name: g.name.clone(), icon: g.icon.clone(), block: c.raw.clone(), space: c.space.clone(), table: true }
+    let spot = potion.strip.Spot { id: g.note.clone(), name: g.name.clone(), icon: g.icon.clone(), block: c.raw.clone(), space: c.space.clone(), table: true }
     if g.note == c.id { return }
     potion.around.reach(mut s, spot)
     s.list()
@@ -311,7 +311,7 @@ pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) 
             let all = s.around.page.links.clone()
             for k in 0..all.len() { potion.cmd.line(mut menu, k.to_i32() + 1, "", "", if all[k].name == "" { "Untitled" } else { all[k].name.clone() }, if all[k].table { "tablecells" } else { "document" }) }
             let got = potion.mac.Mac.menu(menu, x, y)
-            if got > 0 && got.to_u64() <= all.len() { let g = all[got.to_u64() - 1]; potion.around.visit(mut s, potion.tabs.Spot { id: g.note.clone(), name: g.name.clone(), icon: g.icon.clone(), block: g.up.clone(), space: g.space.clone(), table: g.table }, s.around.cmd, true, mut c) }
+            if got > 0 && got.to_u64() <= all.len() { let g = all[got.to_u64() - 1]; potion.around.visit(mut s, potion.strip.Spot { id: g.note.clone(), name: g.name.clone(), icon: g.icon.clone(), block: g.up.clone(), space: g.space.clone(), table: g.table }, s.around.cmd, true, mut c) }
         }
     }
 }

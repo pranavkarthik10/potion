@@ -91,7 +91,7 @@ pub fn look(mut s: potion.app.State) {
         let name = s.title_of(i)
         let low = std.text.lower(name)
         if !words.all({ w => low.contains(w) }) { continue }
-        let h = potion.quick.Hit { at: potion.tabs.spot(s, m.id), path: potion.quick.path_of(s, m.id), when: m.updated }
+        let h = potion.quick.Hit { at: potion.strip.spot(s, m.id), path: potion.quick.path_of(s, m.id), when: m.updated }
         h.name_on = potion.quick.marks(h.at.name, words)
         rows.push(Row { hit: move h, table: if m.notion { "block" } else { "" } })
     }
@@ -107,17 +107,17 @@ pub fn look(mut s: potion.app.State) {
 // ---- putting back and deleting for good
 
 /// Puts a page back where it was. Notion picks a place if that is gone too.
-pub fn put_back(mut s: potion.app.State, at: potion.tabs.Spot, table: str) needs { potion.mac.Mac } {
+pub fn put_back(mut s: potion.app.State, at: potion.strip.Spot, table: str) needs { potion.mac.Mac } {
     let p = pointer(at, table)
     if !potion.mac.Mac.notion_post("restoreRecord", "{\"pointer\":$p}", "around back ${at.id}") { potion.mac.Mac.beep() }
 }
 
-pub fn wipe(mut s: potion.app.State, at: potion.tabs.Spot, table: str) needs { potion.mac.Mac } {
+pub fn wipe(mut s: potion.app.State, at: potion.strip.Spot, table: str) needs { potion.mac.Mac } {
     let p = pointer(at, table)
     if !potion.mac.Mac.notion_post("deleteContentRecords", "{\"records\":[$p],\"permanentlyDelete\":true}", "around wiped ${at.id}") { potion.mac.Mac.beep() }
 }
 
-priv fn pointer(at: potion.tabs.Spot, table: str) -> str { "{\"table\":${std.json.encode(table.clone())},\"id\":${std.json.encode(at.block.clone())},\"spaceId\":${std.json.encode(at.space.clone())}}" }
+priv fn pointer(at: potion.strip.Spot, table: str) -> str { "{\"table\":${std.json.encode(table.clone())},\"id\":${std.json.encode(at.block.clone())},\"spaceId\":${std.json.encode(at.space.clone())}}" }
 
 pub fn sure(name: str) -> bool needs { potion.mac.Mac } {
     potion.mac.Mac.confirm("Delete “$name” forever?", "It will be gone from Notion on all your devices, with everything inside it. You can’t undo this.", "Delete Forever")

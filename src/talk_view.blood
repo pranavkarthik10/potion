@@ -7,7 +7,7 @@ priv fn talk_side(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     let edge = v.style(ui.Style { bg: .Some(p.ink.rule) })
     v.rect("talk_edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
     v.col("talk", ui.Box { w: .Fixed(potion.talk.WIDE - 1.0), h: .Fill, style: paper }) { mut v =>
-        v.row("top", ui.Box { h: .Fixed(potion.tabs.HIGH), align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(potion.strip.HIGH), align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
             label(mut v, "t", "Comments", .Fill, p.ink.text, 14.0, ui.FACE_SEMIBOLD)
             small(mut v, p, "x", "xmark", "Close", .Talk { m: .Toggle })
         }

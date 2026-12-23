@@ -1,5 +1,5 @@
 /// Tabs along the top, and the pages each has been to.
-namespace potion.tabs
+namespace potion.strip
 
 /// A page a tab is at or was at. It keeps enough to draw and fetch a page that isn't on this Mac.
 @derive(std.Json)

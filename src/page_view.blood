@@ -10,7 +10,7 @@ priv fn page_card(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
             v.on_click(.Around { m: .Page { m: .Shut } })
             v.spacer("sp", .Fill, .Fill)
         }
-        v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: s.w - w - 14.0 - potion.around.wide(s), top: potion.tabs.HIGH + potion.app.CRUMBS + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: s.w - w - 14.0 - potion.around.wide(s), top: potion.strip.HIGH + potion.app.CRUMBS + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 11.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.2 })
             v.col("card", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0, style: st, pad: ui.Insets { left: 16.0, top: 13.0, right: 16.0, bottom: 14.0 } }) { mut v =>
                 label(mut v, "t", "Page info", .Fill, p.ink.text, 14.0, ui.FACE_SEMIBOLD)
@@ -31,7 +31,7 @@ priv fn past_side(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, h
     let edge = v.style(ui.Style { bg: .Some(p.ink.rule) })
     v.rect("past_edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
     v.col("past", ui.Box { w: .Fixed(potion.page.WIDE - 1.0), h: .Fill, style: paper }) { mut v =>
-        v.row("top", ui.Box { h: .Fixed(potion.tabs.HIGH), align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(potion.strip.HIGH), align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
             label(mut v, "t", "Page history", .Fill, p.ink.text, 14.0, ui.FACE_SEMIBOLD)
             small(mut v, p, "x", "xmark", "Close", .Page { m: .PastShut })
         }

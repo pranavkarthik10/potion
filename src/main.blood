@@ -42,7 +42,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
         if first && !((try std.sys.Fs.exists(s.notion_db)) is .Ok(true)) { potion.welcome.write(mut s) }
         s.say_unreadable()
         potion.sync.wake(mut s)
-        potion.tabs.wake(mut s)
+        potion.strip.wake(mut s)
         s.dark = potion.mac.Mac.dark()
         potion.mac.Mac.trace("notes folder open")
         run(mut s, std.sys.Env.var_non_empty("POTION_BENCH") is .Some(_))

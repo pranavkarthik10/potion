@@ -8,17 +8,17 @@ namespace potion.view
 priv fn strip(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     let left: f32 = if s.side { 8.0 } else { 80.0 }
     let bg = v.style(ui.Style { bg: .Some(p.ink.side) })
-    v.row("strip", ui.Box { h: .Fixed(potion.tabs.HIGH), align: .Center, style: bg, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+    v.row("strip", ui.Box { h: .Fixed(potion.strip.HIGH), align: .Center, style: bg, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         if !s.side {
             tool(mut v, p, "show", "sidebar.leading", "Show Sidebar", false, potion.cmd.SIDEBAR)
             tool(mut v, p, "new", "square.and.pencil", "New page", false, potion.cmd.NEW)
             gap(mut v, "g0", 10.0)
         }
-        arrow(mut v, p, "back", "chevron.left", "Back", potion.tabs.can_go(s, true), potion.cmd.GO_BACK)
-        arrow(mut v, p, "ahead", "chevron.right", "Forward", potion.tabs.can_go(s, false), potion.cmd.GO_AHEAD)
+        arrow(mut v, p, "back", "chevron.left", "Back", potion.strip.can_go(s, true), potion.cmd.GO_BACK)
+        arrow(mut v, p, "ahead", "chevron.right", "Forward", potion.strip.can_go(s, false), potion.cmd.GO_AHEAD)
         gap(mut v, "g1", 8.0)
-        let w = potion.tabs.width(s)
-        let start = potion.tabs.left(s)
+        let w = potion.strip.width(s)
+        let start = potion.strip.left(s)
         let n = s.tabs.all.len()
         v.stack("tabs", ui.Box { w: .Fixed(std.num.max(w * n.to_f32(), 1.0)), h: .Fill }) { mut v =>
             for i in 0..n { tab(s, p, mut v, i, i.to_f32() * w, w) }
@@ -46,7 +46,7 @@ priv fn arrow(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, symbol: str, nam
 
 priv fn over_tab(s: potion.app.State, i: u64) -> bool {
     let .Some(x) = s.around.strip_x else { return false }
-    if potion.tabs.at(s, x) is .Some((k, _b)) { k == i } else { false }
+    if potion.strip.at(s, x) is .Some((k, _b)) { k == i } else { false }
 }
 
 priv fn tab(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i: u64, x: f32, w: f32) {
@@ -58,7 +58,7 @@ priv fn tab(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i: u64,
     let name = if t.id == "" { "New tab" } else if s.lib.index(t.id) is .Some(k) { s.title_of(k) } else { t.name.clone() }
     let shut = (over || on) && (w > 80.0 || on)
     write(mut v, name, x + 34.0, 10.0, w - (if shut { 62.0 } else { 42.0 }), 32.0, if on { p.ink.text } else { p.ink.soft }, 13.0, ui.FACE_MEDIUM)
-    if shut && s.around.strip_x is .Some(px) && potion.tabs.at(s, px) is .Some((k, true)) && k == i { fill(mut v, x + w - 27.0, 16.0, 20.0, 20.0, p.ink.well, 4.0) }
+    if shut && s.around.strip_x is .Some(px) && potion.strip.at(s, px) is .Some((k, true)) && k == i { fill(mut v, x + w - 27.0, 16.0, 20.0, 20.0, p.ink.well, 4.0) }
 }
 
 priv fn tab_marks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i: u64, x: f32, w: f32) {

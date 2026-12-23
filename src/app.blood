@@ -141,7 +141,7 @@ pub struct State {
     pub lanes: Vec<Lane> = []
     pub over_lane: Option<u64> = .None
 
-    pub tabs: potion.tabs.Tabs = potion.tabs.Tabs {}
+    pub tabs: potion.strip.Tabs = potion.strip.Tabs {}
     pub around: potion.around.Around = potion.around.Around {}
 }
 
@@ -155,7 +155,7 @@ pub fn State.side_w(s: State) -> f32 { if s.side { SIDE } else { 0.0 } }
 pub fn State.body_w(s: State) -> f32 { std.num.max(s.w - s.side_w() - potion.around.wide(s), 100.0) }
 pub fn State.body_h(s: State) -> f32 { std.num.max(s.h - s.top_h(), 50.0) }
 /// Height of everything above the page.
-pub fn State.top_h(s: State) -> f32 { potion.tabs.HIGH + CRUMBS + s.banner_h() + (if s.open != "" && s.is_table() { DB_HEAD } else { 0.0 }) }
+pub fn State.top_h(s: State) -> f32 { potion.strip.HIGH + CRUMBS + s.banner_h() + (if s.open != "" && s.is_table() { DB_HEAD } else { 0.0 }) }
 pub fn State.banner_h(s: State) -> f32 { if s.notice != "" || s.frozen() { 36.0 } else { 0.0 } }
 pub fn State.index(s: State) -> Option<u64> { if s.open == "" { .None } else { s.lib.index(s.open) } }
 pub fn State.is_table(s: State) -> bool { if s.index() is .Some(i) { s.lib.notes[i].table } else { false } }
@@ -433,7 +433,7 @@ pub fn State.show(mut s: State, id: str) needs { potion.layout.Metrics, std.sys.
     s.leave()
     // A note that would not save stays open, so its text is not lost.
     if s.dirty { s.list(); return }
-    potion.tabs.leaving(mut s)
+    potion.strip.leaving(mut s)
     s.open = ""
     s.scroll = 0.0
     s.sx = 0.0
@@ -458,7 +458,7 @@ pub fn State.show(mut s: State, id: str) needs { potion.layout.Metrics, std.sys.
             }
         }
     }
-    potion.tabs.arrived(mut s)
+    potion.strip.arrived(mut s)
     s.list()
     s.arrange()
 }
@@ -777,8 +777,8 @@ pub fn State.note_command(mut s: State, id: i32, on: str) needs { potion.layout.
     match id {
         _ if id >= potion.cmd.COPY_LINK && id <= potion.cmd.HISTORY => potion.page.run(mut s, id, on)
         potion.cmd.PIN if s.lib.notes[i].notion => { if !potion.sync.star(mut s, i) { potion.mac.Mac.beep() }; s.list() }
-        potion.cmd.ERASE if s.lib.notes[i].notion => if s.lib.notes[i].trashed && potion.bin.sure(s.title_of(i)) { potion.bin.wipe(mut s, potion.tabs.spot(s, on), "block") }
-        potion.cmd.RESTORE if s.lib.notes[i].notion => potion.bin.put_back(mut s, potion.tabs.spot(s, on), "block")
+        potion.cmd.ERASE if s.lib.notes[i].notion => if s.lib.notes[i].trashed && potion.bin.sure(s.title_of(i)) { potion.bin.wipe(mut s, potion.strip.spot(s, on), "block") }
+        potion.cmd.RESTORE if s.lib.notes[i].notion => potion.bin.put_back(mut s, potion.strip.spot(s, on), "block")
         potion.cmd.REVEAL if s.lib.notes[i].notion => {
             if s.lib.live.lookup(on) is .Some(x) { let _ = potion.mac.Mac.open_url("https://www.notion.so/${x.block.id.replace("-", "")}") }
         }
@@ -1239,7 +1239,7 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
                 if s.lib.live.get_view(to) is .Some(d) { if d.table is .Some(t) { if t.rows[r].page != "" { to = t.rows[r].page.clone() } } }
             }
             match s.lib.index(to) {
-                .Some(i) => if s.lib.notes[i].trashed { s.complain("This page is in the Trash.") } else if ev.mods.cmd { potion.tabs.aside(mut s, to) } else { s.show(to); s.focus_body(mut c) }
+                .Some(i) => if s.lib.notes[i].trashed { s.complain("This page is in the Trash.") } else if ev.mods.cmd { potion.strip.aside(mut s, to) } else { s.show(to); s.focus_body(mut c) }
                 .None => s.complain("This page is no longer in your notes folder.")
             }
         }
@@ -1318,7 +1318,7 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
                 if url.starts_with(potion.md.PAGE_LINK) {
                     let id = url[potion.md.PAGE_LINK.len()..].clone()
                     s.drag = .None
-                    if s.lib.index(id) is .Some(_) { if ev.mods.cmd { potion.tabs.aside(mut s, id) } else { s.show(id); s.focus_body(mut c) } } else { s.complain("That page isn’t here any more.") }
+                    if s.lib.index(id) is .Some(_) { if ev.mods.cmd { potion.strip.aside(mut s, id) } else { s.show(id); s.focus_body(mut c) } } else { s.complain("That page isn’t here any more.") }
                     return
                 }
                 if url != "" && !potion.mac.Mac.open_url(url) { s.complain("This link can’t be opened: $url") }
@@ -1380,7 +1380,7 @@ priv fn State.sidebar(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) need
             }
             s.side_at = r
             if button is .Left && ev.x > SIDE - 34.0 && s.can_hold(row.note) { s.show(id); let end = s.ed.end(); s.ed.go(end, false); s.run(potion.cmd.SUBPAGE, mut c); return }
-            if button is .Left && ev.mods.cmd { potion.tabs.aside(mut s, id); return }
+            if button is .Left && ev.mods.cmd { potion.strip.aside(mut s, id); return }
             if button is .Left { s.show(id); return }
             let m = s.lib.notes[s.rows[r].note].clone()
             let got = potion.mac.Mac.menu(potion.cmd.note_menu(m.pinned, m.trashed, m.table, m.notion, s.lib.live.get_view(m.id) is .Some(x) && x.locked), ev.x, BAR + 42.0 + ev.y)
@@ -1517,7 +1517,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             s.blink = !s.blink
             s.follow_notion()
             if s.dirty && s.now.ns - s.changed_at > SAVE_AFTER { let _ = s.save() }
-            potion.tabs.keep(mut s)
+            potion.strip.keep(mut s)
             potion.page.tick(mut s)
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }
@@ -1534,9 +1534,9 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
         }
         .Quit => {
             s.leave()
-            potion.tabs.leaving(mut s)
+            potion.strip.leaving(mut s)
             s.around.tabs_due = true
-            potion.tabs.keep(mut s)
+            potion.strip.keep(mut s)
             // Give the last edits a moment to go. They are on disk, so they go next time if not.
             if !s.dirty && potion.sync.on(s) && !s.net.out.is_empty() { s.net.quit_at = s.now.ns + 3_000_000_000 }
             else if !s.dirty || potion.mac.Mac.confirm("Quit without saving?", s.notice, "Quit") { c.quit() }

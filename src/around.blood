@@ -37,7 +37,7 @@ pub struct Around {
     pub live: potion.live.Live = potion.live.Live {}
     pub tabs_due: bool = false
     /// Where people have been in Notion on other devices, and when that was asked.
-    pub visits: Vec<potion.tabs.Visit> = []
+    pub visits: Vec<potion.strip.Visit> = []
     visits_at: i64 = 0
     /// The pointer in the strip of tabs, and a tab being dragged.
     pub strip_x: Option<f32> = .None
@@ -53,7 +53,7 @@ pub fn space_of(s: potion.app.State) -> str {
 }
 
 /// Makes sure a page can be shown, asking Notion for one that isn't on this Mac.
-pub fn reach(mut s: potion.app.State, x: potion.tabs.Spot) {
+pub fn reach(mut s: potion.app.State, x: potion.strip.Spot) {
     let known = !(s.lib.index(x.id) is .None)
     if known && s.lib.live.get_view(x.id) is .Some(it) { if !it.away { return } } else if known { return }
     let raw = potion.notion.uuid_of(x.id)
@@ -75,9 +75,9 @@ pub fn reach(mut s: potion.app.State, x: potion.tabs.Spot) {
 }
 
 /// Opens a page here, or in a tab of its own.
-pub fn visit(mut s: potion.app.State, x: potion.tabs.Spot, tab: bool, front: bool, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+pub fn visit(mut s: potion.app.State, x: potion.strip.Spot, tab: bool, front: bool, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     reach(mut s, x)
-    if tab { potion.tabs.open(mut s, x, front) } else { s.show(x.id) }
+    if tab { potion.strip.open(mut s, x, front) } else { s.show(x.id) }
     if !tab || front { s.focus_body(mut c) }
 }
 
@@ -87,7 +87,7 @@ pub fn begin(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.
     let x = s.tabs.all[s.tabs.on].at.clone()
     if x.id == "" { return }
     // A page that can't be fetched, such as a note deleted from the folder, is no place to start.
-    if s.lib.index(x.id) is .None && (x.block == "" || !potion.sync.on(s)) { s.tabs.all[s.tabs.on].at = potion.tabs.Spot {}; return }
+    if s.lib.index(x.id) is .None && (x.block == "" || !potion.sync.on(s)) { s.tabs.all[s.tabs.on].at = potion.strip.Spot {}; return }
     reach(mut s, x)
     s.show(x.id)
     s.scroll = x.scroll.to_f32()
@@ -121,7 +121,7 @@ pub fn shut(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { pot
     s.around.bin = .None
     s.around.field = .None
     // A new tab that nothing was picked for goes away again.
-    if s.open == "" && s.tabs.all.len() > 1 && s.tabs.on < s.tabs.all.len() && s.tabs.all[s.tabs.on].at.id == "" { let on = s.tabs.on; let _ = potion.tabs.close(mut s, on) }
+    if s.open == "" && s.tabs.all.len() > 1 && s.tabs.on < s.tabs.all.len() && s.tabs.all[s.tabs.on].at.id == "" { let on = s.tabs.on; let _ = potion.strip.close(mut s, on) }
     s.focus_body(mut c)
 }
 
@@ -166,14 +166,14 @@ priv fn strip(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.
         .Move => {
             s.around.strip_x = .Some(ev.x)
             if s.around.held is .Some((i, _from)) {
-                if potion.tabs.at(s, ev.x) is .Some((to, _x)) && to != i { potion.tabs.shift(mut s, i, to); s.around.held = .Some((to, ev.x)) }
+                if potion.strip.at(s, ev.x) is .Some((to, _x)) && to != i { potion.strip.shift(mut s, i, to); s.around.held = .Some((to, ev.x)) }
             }
         }
-        .Down { button, clicks } => match potion.tabs.at(s, ev.x) {
+        .Down { button, clicks } => match potion.strip.at(s, ev.x) {
             .None => if button is .Left { potion.mac.Mac.title_bar(clicks) }
             .Some((i, x)) => {
-                if x || !(button is .Left) { let _ = potion.tabs.close(mut s, i); return }
-                potion.tabs.pick(mut s, i)
+                if x || !(button is .Left) { let _ = potion.strip.close(mut s, i); return }
+                potion.strip.pick(mut s, i)
                 s.around.held = .Some((i, ev.x))
                 s.focus_body(mut c)
             }
@@ -238,20 +238,20 @@ pub fn run(mut s: potion.app.State, id: i32, mut c: ui.Cmds<potion.app.Msg>) nee
         let n = (id - potion.cmd.TAB_1).to_u64()
         // The ninth is always the last, as in browsers.
         if n == 8 && !s.tabs.all.is_empty() { n = s.tabs.all.len() - 1 }
-        potion.tabs.pick(mut s, n)
+        potion.strip.pick(mut s, n)
         s.focus_body(mut c)
         return
     }
     match id {
         potion.cmd.QUICK => if s.around.quick is .Some(_) { shut(mut s, mut c) } else { open_quick(mut s, .Open, mut c) }
-        potion.cmd.GO_BACK | potion.cmd.GO_AHEAD => { potion.tabs.go(mut s, id == potion.cmd.GO_BACK); s.focus_body(mut c) }
+        potion.cmd.GO_BACK | potion.cmd.GO_AHEAD => { potion.strip.go(mut s, id == potion.cmd.GO_BACK); s.focus_body(mut c) }
         potion.cmd.TAB_NEW => {
-            potion.tabs.open(mut s, potion.tabs.Spot {}, true)
+            potion.strip.open(mut s, potion.strip.Spot {}, true)
             if s.open == "" { open_quick(mut s, .Open, mut c) }
         }
-        potion.cmd.TAB_CLOSE => { let on = s.tabs.on; if !potion.tabs.close(mut s, on) { c.send(.Quit) } else { s.focus_body(mut c) } }
-        potion.cmd.TAB_REOPEN => { potion.tabs.reopen(mut s); s.focus_body(mut c) }
-        potion.cmd.TAB_NEXT | potion.cmd.TAB_PREV => { potion.tabs.step(mut s, id == potion.cmd.TAB_NEXT); s.focus_body(mut c) }
+        potion.cmd.TAB_CLOSE => { let on = s.tabs.on; if !potion.strip.close(mut s, on) { c.send(.Quit) } else { s.focus_body(mut c) } }
+        potion.cmd.TAB_REOPEN => { potion.strip.reopen(mut s); s.focus_body(mut c) }
+        potion.cmd.TAB_NEXT | potion.cmd.TAB_PREV => { potion.strip.step(mut s, id == potion.cmd.TAB_NEXT); s.focus_body(mut c) }
         potion.cmd.COMMENT => potion.talk.begin(mut s, mut c)
         potion.cmd.COMMENTS => if s.is_notion() { potion.talk.on(mut s, .Toggle, mut c) } else { potion.mac.Mac.beep() }
         _ if id >= potion.cmd.COPY_LINK && id <= potion.cmd.HISTORY => { let on = s.open.clone(); if on == "" { potion.mac.Mac.beep() } else { s.note_command(id, on) } }
@@ -296,12 +296,12 @@ pub fn heard(mut s: potion.app.State, tag: str, code: str, body: str) needs { po
 
 priv fn visits_in(mut s: potion.app.State, body: str) fails { std.json.Bad } {
     let .Some(all) = std.json.Cursor.new(body).opt_field("pages")? else { return }
-    let out: Vec<potion.tabs.Visit> = []
+    let out: Vec<potion.strip.Visit> = []
     let each = all
     while each.next_elem()? is .Some(p) {
         let id = p.str_or("id", "")?
         let note = if s.net.over.glance(id) is .Some(g) { g.note.clone() } else { potion.notion.note_id(id) }
-        out.push(potion.tabs.Visit { id: move note, at: p.f64_or("visitedAt", 0.0)?.to_i64() * 1_000_000 })
+        out.push(potion.strip.Visit { id: move note, at: p.f64_or("visitedAt", 0.0)?.to_i64() * 1_000_000 })
     }
     s.around.visits = move out
 }
@@ -351,8 +351,8 @@ pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>)
     let more = told[std.num.min(eq + 1, told.len())..].clone()
     let was = s.open.clone()
     if what == "tabs" || what == "quick" {
-        for k in 0..3u64 { if k < s.rows.len() && s.rows[s.rows.len() - 1 - k].head == "" { let id = s.lib.notes[s.rows[s.rows.len() - 1 - k].note].id.clone(); potion.tabs.open(mut s, potion.tabs.spot(s, id), true) } }
-        potion.tabs.pick(mut s, 0)
+        for k in 0..3u64 { if k < s.rows.len() && s.rows[s.rows.len() - 1 - k].head == "" { let id = s.lib.notes[s.rows[s.rows.len() - 1 - k].note].id.clone(); potion.strip.open(mut s, potion.strip.spot(s, id), true) } }
+        potion.strip.pick(mut s, 0)
         if more == "hide" { s.side = false }
         let _ = was
     }
@@ -366,7 +366,7 @@ pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>)
         potion.bin.open(mut s, mut c)
         if s.around.bin.clone() is .Some(b) {
             b.waiting = false
-            for k in 0..std.num.min(s.lib.notes.len(), 14) { let id = s.lib.notes[k].id.clone(); b.rows.push(potion.bin.Row { hit: potion.quick.Hit { at: potion.tabs.spot(s, id), path: potion.quick.path_of(s, id) }, table: "block", can_wipe: k != 2 }) }
+            for k in 0..std.num.min(s.lib.notes.len(), 14) { let id = s.lib.notes[k].id.clone(); b.rows.push(potion.bin.Row { hit: potion.quick.Hit { at: potion.strip.spot(s, id), path: potion.quick.path_of(s, id) }, table: "block", can_wipe: k != 2 }) }
             b.over = .Some((1, potion.bin.buttons().0 + 5.0))
             s.around.bin = .Some(move b)
         }
