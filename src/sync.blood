@@ -5,11 +5,15 @@ namespace potion.sync
 /// One save, waiting its turn. Notion takes all of its operations or none. `ups` are the blocks it changes and
 /// those around them, which must still be there. `tried` says it may have arrived already.
 @derive(std.Json)
-pub struct Tx { page: str = "", space: str = "", request: str = "", id: str = "", ops: Vec<str> = [], bases: Vec<potion.live.Base> = [], ups: Vec<str> = [], tried: bool = false }
+pub struct Tx { page: str = "", space: str = "", request: str = "", id: str = "", ops: Vec<str> = [], bases: Vec<potion.live.Base> = [], ups: Vec<str> = [], tried: bool = false, seen: Vec<Seen> = [] }
+
+/// The version a record had here when a save of it arrived. A newer one has that save in it.
+@derive(std.Json)
+pub struct Seen { id: str = "", ver: i64 = 0 }
 
 /// What has to outlive the app: who we are, and edits Notion hasn't had yet.
 @derive(std.Json)
-pub struct Kept { user: str = "", spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [], done: Vec<Tx> = [], files: Vec<Upload> = [], clash: Vec<potion.clash.Clash> = [] }
+pub struct Kept { user: str = "", spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [], done: Vec<Tx> = [], files: Vec<Upload> = [], clash: Vec<potion.clash.Clash> = [], marks: Vec<Vec<str>> = [], copying: Vec<potion.page.Copying> = [] }
 
 pub struct Net {
     pub maker: potion.push.Maker = potion.push.Maker {}
@@ -77,6 +81,9 @@ pub struct Net {
     pub marks: Vec<(str, str, str)> = []
     sent: u64 = 0
     file_at: i64 = 0
+    /// Whether files left from the last run show in their pages, and copies that can be deleted.
+    files_seen: bool = false
+    gone: Vec<str> = []
 }
 
 /// Everything still to be sent, each save as a line: its workspace and its operations.
@@ -116,7 +123,8 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
 
 priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
     if s.lib.root == "" || s.net.sealed { return }
-    let k = Kept { user: s.net.user.clone(), spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone() }
+    let k = Kept { user: s.net.user.clone(), spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone(), copying: s.around.page.copying.clone() }
+    for (page, block, url) in s.net.marks { k.marks.push([page.clone(), block.clone(), url.clone()]) }
     s.net.unkept = false
     if (try write_private(file(s), std.json.encode(k))) is .Err(e) {
         s.net.unkept = true
@@ -172,6 +180,7 @@ priv fn post(name: str, body: str, tag: str) -> bool needs { potion.mac.Mac } { 
 pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
     if !on(s) { return }
     let now = s.now.ns
+    show_waiting(mut s)
     if s.around.live.off { return }
     if !s.net.busy && !s.net.out.is_empty() && now >= s.net.retry_at && potion.live.ready(mut s) {
         let t = s.net.out[0].clone()
@@ -364,6 +373,7 @@ pub fn again(mut s: potion.app.State) {
     s.net.tries = 0
     s.net.retry_at = 0
     s.net.sync_at = 0
+    s.net.file_at = 0
     potion.live.recheck(mut s)
     reload(mut s, 0)
 }
@@ -513,7 +523,8 @@ pub fn calm(s: potion.app.State) -> bool {
 
 pub fn fresh_items(mut s: potion.app.State) -> Vec<str> {
     s.net.stale = false
-    s.around.live.sent = Map.new()
+    // Pages with edits that wait stay as they are, and so does what is known of them.
+    if s.net.out.is_empty() { s.around.live.sent = Map.new() }
     let haul = gathered(mut s)
     s.net.people = haul.people.clone()
     let changed = s.lib.set_live(haul.items)

@@ -5,9 +5,10 @@
 namespace potion.live
 
 /// What an edit was made to, so that it can be put together with a change made elsewhere. `key` is empty for a
-/// block's text, or says what else of the record it is, as `Rec.value` reads it. `ver` is the version it had.
+/// block's text, or says what else of the record it is, as `Rec.value` reads it. `ver` is the version it had, and
+/// `own` says that it had changes from here on top of that, which Notion's answers may not have yet.
 @derive(std.Json)
-pub struct Base { pub id: str = "", pub was: str = "", pub next: str = "", pub table: str = "block", pub key: str = "", pub ver: i64 = 0 }
+pub struct Base { pub id: str = "", pub was: str = "", pub next: str = "", pub table: str = "block", pub key: str = "", pub ver: i64 = 0, pub own: bool = false }
 
 pub struct Live {
     /// The store is listening, and the Mac has no network at all.
@@ -30,6 +31,8 @@ pub struct Live {
     had: Map<str, Vec<u64>> = Map.new()
     /// What each block was last sent as, until the page is read back.
     pub sent: Map<str, str> = Map.new()
+    /// The same for the save that is about to go: what, what it will be, and what it was in Notion.
+    pub hopes: Vec<(str, str, str)> = []
     pub merged: u64 = 0
 }
 
@@ -173,8 +176,17 @@ pub fn read(mut s: potion.app.State, good: bool, body: str) needs { potion.mac.M
 
 /// Every value a thing is known to have had here.
 pub fn note(mut s: potion.app.State, b: Base) { had(mut s, b, b.was); had(mut s, b, b.next) }
-pub fn had(mut s: potion.app.State, b: Base, text: str) {
-    let id = b.name()
+pub fn had(mut s: potion.app.State, b: Base, text: str) { know(mut s, b.name(), text) }
+/// The save that was compared last is in Notion.
+pub fn arrived(mut s: potion.app.State) {
+    for (id, text, theirs) in std.mem.take(mut s.around.live.hopes) {
+        know(mut s, id, theirs)
+        know(mut s, id, text)
+        let _ = s.around.live.sent.put(id.clone(), text.clone())
+    }
+}
+priv fn know(mut s: potion.app.State, name: str, text: str) {
+    let id = name.clone()
     let all = s.around.live.had.lookup(id) ?? []
     let print = std.hash.xxh64(text, 5)
     if all.contains(print) { return }

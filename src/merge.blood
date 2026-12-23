@@ -154,22 +154,40 @@ pub fn clash(was: str, theirs: str, mine: str) -> bool {
     false
 }
 
-/// Whether everything one change added is still in a text, and everything it took away is gone. Then it has
-/// arrived, whatever was changed after.
-pub fn holds(was: str, next: str, now: str) -> bool {
-    let a = bits(was)
+/// Whether a change that was sent is in a text already, going by what it added.
+@derive(Eq, Copy)
+pub enum Found { No, Unsure, Yes }
+
+priv fn count(t: str, part: str) -> u64 {
+    let n: u64 = 0
+    let from: u64 = 0
+    while from <= t.len() { let .Ok(at) = (try t.find_from(part, from)) else { break }; n += 1; from = at + part.len() }
+    n
+}
+
+pub fn holds(was: str, next: str, now: str) -> Found {
+    if plain(next) == plain(now) { return .Yes }
     let n = bits(next)
-    let z = bits(now)
-    let from = went(a, n)
-    let on = went(n, z)
     let old = Vec.filled<bool>(n.len(), false)
-    let less = false
-    for f in from { if f is .Some(k) { old[k] = true } else { less = true } }
-    let more = false
-    for i in 0..n.len() { if !old[i] { more = true; if on[i] is .None { return false } } }
-    // Something only taken away can't be told from this, unless nothing else changed.
-    if !more && less { return plain(next) == plain(now) }
-    more
+    for f in went(bits(was), n) { if f is .Some(k) { old[k] = true } }
+    let (before, after) = (words(was), words(now))
+    let (some, all, sure) = (false, true, true)
+    let i: u64 = 0
+    while i < n.len() {
+        if old[i] { i += 1; continue }
+        let to = i
+        let run: str = ""
+        while to < n.len() && !old[to] { run.push(n[to].t); to += 1 }
+        some = true
+        if count(after, run) <= count(before, run) { all = false }
+        // The letters beside it tell it from the same letters elsewhere.
+        let near: str = ""
+        for k in i.saturating_sub(4)..std.num.min(to + 4, n.len()) { near.push(n[k].t) }
+        if near.len() < 5 || count(after, near) <= count(before, near) { sure = false }
+        i = to
+    }
+    // Taking the same words away twice does no harm.
+    if !some || !all { .No } else if sure { .Yes } else { .Unsure }
 }
 
 /// The things in a list of people, pages or choices. Choices are words with commas between them.

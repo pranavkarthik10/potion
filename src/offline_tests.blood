@@ -1,0 +1,452 @@
+/// Without a connection, with a bad one, and stopped at any moment: nothing anyone wrote may be lost,
+/// and nothing may arrive twice.
+namespace potion.offline_tests
+
+/// A Mac whose only working part is the line to Notion, which leads to the test.
+pub layer Wire: potion.mac.Mac needs { std.sys.Fs } {
+    fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
+    fn notion_ready() -> bool { true }
+    fn put(_file: str, _url: str, _heads: str, tag: str) -> bool { let _: Option<()> = try potion.copy_tests.leave("put", "", tag); true }
+    fn notion_post(name: str, body: str, tag: str) -> bool { let _: Option<()> = try potion.copy_tests.leave(name, body, tag); true }
+    fn start(_menus: str) -> i32 { -1 }
+    fn next() -> i32 { 0 }
+    fn dark() -> bool { false }
+    fn menu(_spec: str, _x: f32, _y: f32) -> i32 { 0 }
+    fn ask(_title: str, _note: str, _value: str, _ok: str) -> Option<str> { .None }
+    fn confirm(_title: str, _note: str, _ok: str) -> bool { true }
+    fn date(_value: str) -> potion.mac.DatePick { .Keep }
+    fn save_to(_name: str) -> Option<str> { .None }
+    fn open_url(_url: str) -> bool { false }
+    fn reveal(_path: str) {}
+    fn copy(_text: str) {}
+    fn paste() -> Option<str> { .None }
+    fn beep() {}
+    fn trace(_label: str) {}
+    fn title_bar(_clicks: u32) {}
+    fn query(_path: str, _sql: str) -> potion.mac.Rows { .Missing }
+    fn notion_sign_in() {}
+    fn notion_sign_out() {}
+    fn notion_reply() -> Option<str> { .None }
+    fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
+    fn pdf(_html: str, _path: str) -> bool { false }
+    fn live(_keys: str) {}
+    fn pick(_pictures: bool, _many: bool) -> str { "" }
+    fn paste_files() -> str { "" }
+    fn dropped() -> Option<str> { .None }
+    fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
+    fn pic_next() -> Option<potion.mac.Pic> { .None }
+}
+
+
+pub const PLAN: str = "11111111-1111-4111-8111-1111111111a1"
+pub const DB: str = "11111111-1111-4111-8111-1111111111d1"
+priv fn line_id(n: u64) -> str { "22222222-2222-4222-8222-22222222220$n" }
+
+/// A page with four lines, the last with another one in it.
+priv fn four() -> str {
+    let a = ["alpha beta gamma delta", "one two three four", "red green blue", "over"]
+    let under = [line_id(4)]
+    let all = "${potion.notion.a_page(PLAN, "Plan", "sp", [line_id(0), line_id(1), line_id(2), line_id(3)], 100)}"
+    for i in 0..4u64 { all.push(",${potion.notion.a_line(line_id(i), a[i], PLAN, under[..if i == 3 { 1u64 } else { 0u64 }])}") }
+    all.push(",${potion.notion.a_line(line_id(4), "under", line_id(3), [])}")
+    "{\"recordMap\":{\"block\":{$all}}}"
+}
+
+/// The app started anew on what an earlier run left, with the page as some copy on this Mac has it.
+pub fn boot(root: str, records: str, raw: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    // What the last run still asked is gone with it.
+    let _ = potion.copy_tests.posts()
+    let s = potion.app.State {}
+    if (try potion.store.Library.open(root)) is .Ok(l) { s.lib = l.clone() }
+    s.net.user = "me"
+    s.net.spaces = ["sp"]
+    potion.sync.wake(mut s)
+    s.net.user = "me"
+    s.net.spaces = ["sp"]
+    s.signed_in = true
+    s.focused = true
+    s.net.maker.seed = std.hash.xxh64("${potion.when.now().ns}", 9)
+    potion.around_tests.send(mut s, .Started)
+    potion.sync.heard(mut s, "find 200\n$records")
+    let id = potion.notion.note_id(raw)
+    let _ = s.net.loaded.put(id.clone(), s.now.ns)
+    potion.around_tests.send(mut s, .Tick)
+    if s.lib.index(id) is .Some(_) { s.show(id) }
+    s
+}
+
+/// Types at the end of a line, and has it saved.
+pub fn add(mut s: potion.app.State, id: str, words: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let .Some(b) = s.ed.blocks.find_index({ x => x.src == id }) else { return }
+    s.ed.go(potion.doc.Pos { b, o: s.ed.blocks[b].text.len() }, false)
+    potion.around_tests.text(mut s, words)
+    let _ = s.save()
+}
+/// Writes one word in the place of another.
+priv fn swap(mut s: potion.app.State, id: str, from: str, to: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let .Some(b) = s.ed.blocks.find_index({ x => x.src == id }) else { return }
+    let .Ok(at) = (try s.ed.blocks[b].text.find(from)) else { return }
+    s.ed.go(potion.doc.Pos { b, o: at }, false)
+    s.ed.go(potion.doc.Pos { b, o: at + from.len() }, true)
+    potion.around_tests.text(mut s, to)
+    let _ = s.save()
+}
+priv fn off(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } { potion.sync.heard(mut s, "net 200\noff") }
+priv fn on(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } { potion.sync.heard(mut s, "net 200\non") }
+pub fn told(id: str, words: str) -> str { "{\"pointer\":{\"table\":\"block\",\"id\":\"$id\"},\"path\":[],\"command\":\"replaceTextInBlock\",\"args\":{\"textValue\":[[\"$words\"]]}}" }
+priv fn shown(s: potion.app.State) -> str { let out: str = ""; for b in s.ed.blocks { if out != "" { out.push("|") }; out.push(b.text) }; out }
+
+test "edits made offline survive a restart, show, stay small, and go in order" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(four())
+        let s = boot("/a", four(), PLAN)
+        assert shown(s) == "Plan|alpha beta gamma delta|one two three four|red green blue|over|under" && s.why_frozen() == ""
+        off(mut s)
+        let _ = potion.copy_tests.posts()
+        for c in ["!", "?", "."] { add(mut s, line_id(0), c) }
+        s.ed.newline()
+        potion.around_tests.text(mut s, "New")
+        let _ = s.save()
+        for c in [" line", " here"] { let at = s.ed.blocks[2].src.clone(); add(mut s, at, c) }
+        // Text typed again and again is sent once.
+        assert s.net.out.len() == 1 && s.net.out[0].ops.filter({ o => o.contains(line_id(0)) && o.contains("replaceText") }).len() == 1
+        assert potion.copy_tests.posts().all({ p => p.1.starts_with("around links") })
+        // The app is gone without a word. Another one starts, still offline, with the old records.
+        let two = boot("/a", four(), PLAN)
+        off(mut two)
+        assert shown(two) == "Plan|alpha beta gamma delta!?.|New line here|one two three four|red green blue|over|under"
+        add(mut two, line_id(1), " five")
+        let three = boot("/a", four(), PLAN)
+        assert shown(three).contains("four five|") && three.net.out.len() == 2 && three.net.out[0].tried
+        potion.copy_tests.talk(mut three, mut w, 12)
+        assert w.lines(PLAN) == "alpha beta gamma delta!?.|New line here|one two three four five|red green blue|over(under)"
+        assert "${three.net.out.len()} ${three.net.done.len()} ${three.net.clash.len()} ${w.refused.len()} ${w.done.len()}" == "0 0 0 0 2"
+        assert three.net.out.is_empty() && three.net.done.is_empty() && three.net.clash.is_empty() && w.refused.is_empty() && w.done.len() == 2
+        assert shown(three) == "Plan|alpha beta gamma delta!?.|New line here|one two three four five|red green blue|over|under"
+    }
+}
+
+test "a save that arrived without its answer is not done again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        for how in 0..3u64 {
+            let root = "/d$how"
+            let w = potion.notion.World {}
+            w.start(four())
+            let s = boot(root, four(), PLAN)
+            add(mut s, line_id(0), " mine")
+            if how != 1 { s.ed.newline(); potion.around_tests.text(mut s, "Fresh"); let _ = s.save() }
+            // Everything reaches Notion, and nothing is heard of the saves.
+            for _ in 0..6u64 {
+                for (name, tag, body) in potion.copy_tests.posts() {
+                    let (code, said) = w.answer(name, body)
+                    if tag != "save" { potion.sync.heard(mut s, "$tag $code\n$said") }
+                    else if how == 2 { potion.sync.heard(mut s, "save 0\n") }
+                }
+                if w.done.is_empty() { potion.around_tests.send(mut s, .Tick) }
+            }
+            assert "$how ${w.done.len()} ${w.refused}" == "$how 1 []"
+            // Somebody writes on after it.
+            w.edit(told(line_id(0), "${w.text(line_id(0))} and theirs"))
+            let two = if how == 2 { s.clone() } else { boot(root, four(), PLAN) }
+            potion.copy_tests.talk(mut two, mut w, 40)
+            assert two.net.out.is_empty() && w.text(line_id(0)) == "alpha beta gamma delta mine and theirs" && two.net.clash.is_empty()
+            if how != 1 { assert times(w.lines(PLAN), "Fresh") == 1 }
+            assert shown(two).contains("mine and theirs")
+        }
+    }
+}
+
+test "changes to other places merge, and to the same words both stay" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(four())
+        let s = boot("/c", four(), PLAN)
+        off(mut s)
+        add(mut s, line_id(0), " epsilon")
+        swap(mut s, line_id(1), "two", "TWICE")
+        swap(mut s, line_id(2), "green", "lime")
+        w.edit(told(line_id(0), "zero alpha beta gamma delta"))
+        w.edit(told(line_id(1), "one double three four"))
+        w.edit(told(line_id(2), "red green navy"))
+        on(mut s)
+        potion.copy_tests.talk(mut s, mut w, 12)
+        assert w.text(line_id(0)) == "zero alpha beta gamma delta epsilon" && w.text(line_id(2)) == "red lime navy"
+        // Nobody's word goes over the other's.
+        assert w.text(line_id(1)) == "one double three four" && s.net.clash.len() == 1
+        let c = s.net.clash[0].clone()
+        assert potion.merge.words(c.mine) == "one TWICE three four" && potion.merge.words(c.theirs) == "one double three four"
+        assert s.notice.contains("Review") && shown(s).contains("one double three four")
+        // It is still there after a restart, and can be settled each way.
+        for how in [potion.clash.Pick.Mine, potion.clash.Pick.Theirs, potion.clash.Pick.Both] {
+            let w2 = potion.notion.World {}
+            w2.start("{\"recordMap\":{\"block\":{${potion.notion.a_page(PLAN, "Plan", "sp", [line_id(1), line_id(2)], 100)},${potion.notion.a_line(line_id(1), "one double three four", PLAN, [])},${potion.notion.a_line(line_id(2), "red", PLAN, [])}}}}")
+            let two = boot("/c", four(), PLAN)
+            assert two.net.clash.len() == 1
+            let (_n, now) = w2.answer("loadPageChunk", "{\"pageId\":\"$PLAN\",\"cursor\":{}}")
+            potion.sync.heard(mut two, "find 200\n${now.replace("\"version\":2", "\"version\":9").replace("\"version\":3", "\"version\":9")}")
+            potion.clash.choose(mut two, 0, how)
+            assert two.net.clash.is_empty()
+            potion.copy_tests.talk(mut two, mut w2, 12)
+            let want = match how { .Mine => "one TWICE three four|red", .Theirs => "one double three four|red", .Both => "one double three four|one TWICE three four|red" }
+            assert w2.lines(PLAN) == want
+            // For the next round it is as it was.
+            two.net.clash = [c.clone()]
+            two.net.done = []
+            two.net.out = []
+            potion.sync.keep_out(mut two)
+        }
+    }
+}
+
+test "a line deleted here that was written in there is not deleted" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(four())
+        let s = boot("/e", four(), PLAN)
+        off(mut s)
+        // One nobody touched, and one with a line in it that somebody did.
+        s.ed.remove_blocks(4, 6)
+        s.settle_now()
+        let _ = s.save()
+        s.ed.remove_blocks(3, 4)
+        s.settle_now()
+        let _ = s.save()
+        assert shown(s) == "Plan|alpha beta gamma delta|one two three four"
+        w.edit(told(line_id(4), "under and more"))
+        on(mut s)
+        potion.copy_tests.talk(mut s, mut w, 12)
+        assert w.lines(PLAN) == "alpha beta gamma delta|one two three four|over(under and more)"
+        assert s.net.clash.len() == 1 && s.net.clash[0].key == "alive" && s.net.clash[0].id == line_id(3) && shown(s).contains("under and more")
+        potion.clash.choose(mut s, 0, .Mine)
+        potion.copy_tests.talk(mut s, mut w, 12)
+        assert w.lines(PLAN) == "alpha beta gamma delta|one two three four" && s.net.clash.is_empty() && !shown(s).contains("under")
+    }
+}
+
+test "a line deleted there around one that was written in here comes back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(four())
+        let s = boot("/f", four(), PLAN)
+        off(mut s)
+        add(mut s, line_id(4), " mine")
+        w.edit("{\"pointer\":{\"table\":\"block\",\"id\":\"${line_id(3)}\"},\"path\":[],\"command\":\"update\",\"args\":{\"alive\":false}}")
+        w.edit("{\"pointer\":{\"table\":\"block\",\"id\":\"$PLAN\"},\"path\":[\"content\"],\"command\":\"removeChild\",\"args\":{\"id\":\"${line_id(3)}\"}}")
+        assert w.lines(PLAN) == "alpha beta gamma delta|one two three four|red green blue"
+        on(mut s)
+        potion.copy_tests.talk(mut s, mut w, 12)
+        assert w.lines(PLAN) == "alpha beta gamma delta|one two three four|red green blue|over(under mine)"
+    }
+}
+
+/// Everything set aside as files, in one text.
+priv fn refused(root: str) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(root)
+    for e in all ?? [] { if e.name.starts_with(".refused") { let t: Option<str> = try std.sys.Fs.read_text("$root/${e.name}"); out.push(t ?? "") } }
+    out
+}
+
+test "what Notion refuses is kept in a file, and what can't be read is put aside" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let s = boot("/g", four(), PLAN)
+        add(mut s, line_id(0), " precious")
+        potion.sync.heard(mut s, "save 400\n{\"name\":\"ValidationError\"}")
+        assert s.net.out.is_empty() && refused("/g").contains("precious") && s.notice.contains("kept")
+        let _ = try std.sys.Fs.write_atomic("/g/.notion.json", "{\"user\":\"me\",\"out\":[{\"page\":")
+        let two = boot("/g", four(), PLAN)
+        assert two.notice.contains("put aside")
+        potion.sync.keep_out(mut two)
+        let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/g")
+        assert (all ?? []).any({ e => e.name.starts_with(".notion-unread-") })
+    }
+}
+
+priv fn times(text: str, word: str) -> u64 { let n: u64 = 0; for _x in text.split(word) { n += 1 }; n - 1 }
+
+struct Dice { seed: u64, n: u64 = 0 }
+priv fn Dice.pick(mut d: Dice, of: u64) -> u64 { d.n += 1; std.hash.xxh64("${d.seed} ${d.n}", 3) % of }
+
+/// Forty things that happen by chance. Returns what went wrong, or nothing.
+priv fn history(seed: u64) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let d = Dice { seed }
+    let w = potion.notion.World {}
+    w.start(four())
+    let s = boot("/r", four(), PLAN)
+    let mine: Vec<str> = []
+    let theirs: Vec<str> = []
+    let log: str = ""
+    for n in 0..40u64 {
+        log.push("\n$n ${w.lines(PLAN)} / ${shown(s)} / ${s.net.out.len()}")
+        match d.pick(11) {
+            0 | 1 | 2 => {
+                // Words of one's own, so that each can be looked for.
+                let word = " m${seed}x$n."
+                let id = line_id(d.pick(5))
+                if s.why_frozen() == "" && s.ed.blocks.any({ b => b.src == id }) { add(mut s, id, word); mine.push(move word) }
+            }
+            3 => if s.why_frozen() == "" && s.ed.blocks.len() > 1 {
+                let word = "m${seed}x$n."
+                let at = s.ed.blocks[1 + d.pick(s.ed.blocks.len() - 1)].src.clone()
+                let .Some(b) = s.ed.blocks.find_index({ x => x.src == at }) else { continue }
+                s.ed.go(potion.doc.Pos { b, o: s.ed.blocks[b].text.len() }, false)
+                s.ed.newline()
+                potion.around_tests.text(mut s, word)
+                let _ = s.save()
+                mine.push(move word)
+            }
+            4 | 5 => {
+                let word = "t${seed}x$n."
+                let id = line_id(d.pick(5))
+                w.edit(told(id, if d.pick(2) == 0 { "$word ${w.text(id)}" } else { "${w.text(id)} $word" }))
+                theirs.push(move word)
+            }
+            6 => { off(mut s) }
+            7 => { on(mut s) }
+            8 => { s = boot("/r", four(), PLAN) }
+            _ => {}
+        }
+        // A save goes the moment it was compared, so nobody writes in between.
+        for _ in 0..20u64 {
+            let asked = potion.copy_tests.posts()
+            if asked.is_empty() { break }
+            for (name, tag, body) in asked {
+                log.push(" [$tag]")
+                match d.pick(6) {
+                    // Lost on the way there, lost on the way back, or the app is gone before the answer.
+                    0 => potion.sync.heard(mut s, "$tag 0\n")
+                    1 => { let _ = w.answer(name, body); potion.sync.heard(mut s, "$tag 0\n") }
+                    2 => { let _ = w.answer(name, body); s = boot("/r", four(), PLAN); break }
+                    _ => { let (code, said) = w.answer(name, body); potion.sync.heard(mut s, "$tag $code\n$said") }
+                }
+            }
+            potion.around_tests.send(mut s, .Wake)
+        }
+        potion.around_tests.send(mut s, .Tick)
+    }
+    on(mut s)
+    potion.copy_tests.talk(mut s, mut w, 60)
+    let all = w.lines(PLAN)
+    let kept: str = ""
+    for c in s.net.clash { kept.push(potion.merge.words(c.mine)); kept.push("|") }
+    let bad: str = ""
+    if !s.net.out.is_empty() || !w.refused.is_empty() { bad = "refused ${w.refused}" }
+    for m in mine {
+        if times(all, m) + times(kept, m) < 1 { bad = "lost$m" }
+        if times(all, m) > 1 { bad = "twice$m" }
+        // In the end the page here says what Notion does.
+        if s.ed.blocks.len() > 1 && times(shown(s), m) != times(all, m) { bad = "not shown$m" }
+    }
+    for t in theirs { if times(all, t) != 1 { bad = "lost theirs $t" } }
+    if bad == "" { "" } else { "$bad / $all / $kept / ${s.notice}\n$log" }
+}
+
+test "whatever happens to the line and the app, no word is lost or doubled" {
+    provide { std.sys.Host } {
+        for seed in 0..150u64 {
+            let bad = provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } { std.sys.Clock.Test.set_step(std.time.millis(700)); history(seed) }
+            if bad != "" { std.sys.Stdio.eprintln("history $seed: $bad"); assert false }
+        }
+    }
+}
+
+test "nor in other histories" {
+    provide { std.sys.Host } {
+        for seed in 150..300u64 {
+            let bad = provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } { std.sys.Clock.Test.set_step(std.time.millis(700)); history(seed) }
+            if bad != "" { std.sys.Stdio.eprintln("history $seed: $bad"); assert false }
+        }
+    }
+}
+
+test "nor in still others" {
+    provide { std.sys.Host } {
+        for seed in 300..450u64 {
+            let bad = provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } { std.sys.Clock.Test.set_step(std.time.millis(700)); history(seed) }
+            if bad != "" { std.sys.Stdio.eprintln("history $seed: $bad"); assert false }
+        }
+    }
+}
+
+/// One save written over the last, stopped at every step it takes, with the power going.
+layer Stopped: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } { std.sys.Fs.make_dir_all("/s")?; potion.sync.write_private("/s/.notion.json", "{\"user\":\"old\"}")? }
+    fn run() fails { std.sys.IoError } { potion.sync.write_private("/s/.notion.json", "{\"user\":\"new\"}")? }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let t: Option<str> = try std.sys.Fs.read_text("/s/.notion.json")
+        t == .Some("{\"user\":\"old\"}") || t == .Some("{\"user\":\"new\"}")
+    }
+}
+
+test "the file of what waits is the old one or the new one, whenever the power goes" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, Stopped } {
+        let r = std.sim.sim_fs_cut_sweep()?
+        assert r.passed() && r.edges() >= 4 && r.checks() > 20
+    }
+}
+
+test "a file waits through a quit, goes when it can, and is in its block" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(four())
+        let s = boot("/u", four(), PLAN)
+        off(mut s)
+        let _ = try std.sys.Fs.make_dir_all("/tmp/potion-1")
+        let _ = try std.sys.Fs.write_atomic("/tmp/potion-1/cat.png", "miaow")
+        s.hear_drop("drop ${s.side_w() + 200.0} ${s.top_h() + s.top_of(2) + 2.0}\n400 200 5\timage/png\tcat.png\t/tmp/potion-1/cat.png")
+        let _ = s.save()
+        assert s.net.files.len() == 1 && s.net.files[0].file.path.starts_with("/u/.uploads/")
+        let block = s.net.files[0].block.clone()
+        // The pasted picture goes with the app that pasted it.
+        let _ = try std.sys.Fs.remove("/tmp/potion-1/cat.png")
+        let two = boot("/u", four(), PLAN)
+        assert two.net.files.len() == 1 && two.previews.contains(block)
+        let ours = two.net.files[0].file.path.clone()
+        let there: Option<str> = try std.sys.Fs.read_text(ours)
+        assert there == .Some("miaow")
+        let sent: Vec<str> = []
+        // The first try fails, and another quit comes before the second is over.
+        for n in 0..60u64 {
+            for (name, tag, body) in potion.copy_tests.posts() {
+                if name == "put" { sent.push(tag.clone()); if sent.len() == 1 { potion.sync.heard(mut two, "$tag 503\n") } else if sent.len() == 2 { two = boot("/u", four(), PLAN); break } else { potion.sync.heard(mut two, "$tag 200\n") } ; continue }
+                let (code, said) = w.answer(name, body)
+                potion.sync.heard(mut two, "$tag $code\n$said")
+            }
+            potion.around_tests.send(mut two, .Tick)
+            if n > 40 && two.net.files.is_empty() && two.net.out.is_empty() { break }
+        }
+        assert "3 0 0 []" == "${sent.len()} ${two.net.files.len()} ${two.net.out.len()} ${w.refused}"
+        assert sent.len() == 3 && two.net.files.is_empty() && w.has(block) && w.prop(block, "source").contains("cat.png") && w.format(block).contains("display_source")
+        assert !((try std.sys.Fs.exists(ours)) is .Ok(true)) && two.net.out.is_empty() && !two.previews.contains(block)
+    }
+}
+
+test "an uploaded file finds its block when its page isn't here, and a refused one is kept" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(four())
+        let s = boot("/v", four(), PLAN)
+        let _ = try std.sys.Fs.make_dir_all("/tmp/potion-2")
+        let _ = try std.sys.Fs.write_atomic("/tmp/potion-2/a.png", "a")
+        let f = potion.sync.File { path: "/tmp/potion-2/a.png", name: "a.png", mime: "image/png", size: 1, w: 10.0, h: 10.0 }
+        potion.sync.upload(mut s, s.open.clone(), line_id(2), "art", f, .Some(potion.doc.Art { kind: "image", name: "a.png" }))
+        let two = boot("/v", "{\"recordMap\":{}}", "none")
+        potion.sync.heard(mut two, "upload 1 200\n{\"url\":\"attachment:9:a.png\",\"signedPutUrl\":\"https://x/1\"}")
+        potion.sync.heard(mut two, "put 1 200\n")
+        potion.copy_tests.talk(mut two, mut w, 8)
+        assert w.prop(line_id(2), "source").contains("attachment:9") && two.net.files.is_empty()
+        potion.sync.upload(mut two, "x", line_id(1), "art", f, .None)
+        potion.sync.heard(mut two, "upload 2 400\n{\"message\":\"too large\"}")
+        let kept: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/v/Not uploaded")
+        assert two.net.files.is_empty() && (kept ?? []).len() == 1 && two.notice.contains("Not uploaded")
+    }
+}

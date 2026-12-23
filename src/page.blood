@@ -3,6 +3,7 @@
 namespace potion.page
 
 /// A copy Notion is still filling.
+@derive(std.Json)
 pub struct Copying { pub id: str = "", pub raw: str = "", pub space: str = "", pub of: str = "", pub kids: u64 = 0, pub table: bool = false, sent: bool = false, at: i64 = 0, tries: u64 = 0 }
 
 /// Old versions of the open page. While one is picked, the page shows it and can't be changed.

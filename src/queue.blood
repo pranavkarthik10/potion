@@ -37,8 +37,18 @@ priv fn kept_in(mut s: potion.app.State) -> Option<Kept> needs { std.sys.Fs } {
 
 priv fn all_ops(txs: [Tx]) -> Vec<str> { let out: Vec<str> = []; for t in txs { for o in t.ops { out.push(o.clone()) } }; out }
 
-/// What is on its way to Notion, or there but not read back yet, in order.
-pub fn under_way(s: potion.app.State) -> Vec<str> { let out = all_ops(s.net.done); for o in all_ops(s.net.out) { out.push(o.clone()) }; out }
+/// What is on its way to Notion, or there but not read back yet, in order. Something that was read since a save
+/// of it arrived is left as it is, or what others wrote after would be hidden, and then lost.
+pub fn under_way(s: potion.app.State) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in s.net.done {
+        let newer: Vec<str> = []
+        for z in t.seen { if s.net.over.version(s.net.over.table_of(z.id), z.id) > z.ver { newer.push("\"id\":${q(z.id)},\"spaceId\"") } }
+        for o in t.ops { if !newer.any({ n => o.contains(n) }) { out.push(o.clone()) } }
+    }
+    for o in all_ops(s.net.out) { out.push(o.clone()) }
+    out
+}
 
 /// Nothing can be sent for now, so what waits is shown as if it had arrived.
 pub fn held(s: potion.app.State) -> bool { s.around.live.off || s.net.tries > 1 || s.net.woke }
@@ -50,6 +60,10 @@ priv fn take_up(mut s: potion.app.State, k: Kept) {
     s.net.done = k.done.clone()
     s.net.clash = k.clash.clone()
     s.net.files = k.files.clone()
+    for u in mut s.net.files { u.sent = false; u.url = "" }
+    for m in k.marks { if m.len() == 3 { s.net.marks.push((m[0].clone(), m[1].clone(), m[2].clone())) } }
+    s.around.page.copying = k.copying.clone()
+    for c in s.around.page.copying { if !s.net.keep.contains(c.raw) { s.net.keep.push(c.raw.clone()) } }
     for u in s.net.files { s.net.sent = std.num.max(s.net.sent, u.n) }
     if !s.net.out.is_empty() { s.net.out[0].tried = true }
     let _: Option<()> = try touched_by(all_ops(s.net.done), mut s.net.touched)
@@ -114,9 +128,15 @@ pub fn send_with(mut s: potion.app.State, page: str, space: str, move ops: Vec<s
 /// The first save in line is in Notion. It is read back before it is forgotten.
 pub fn passed(mut s: potion.app.State) needs { std.sys.Fs } {
     let .Some(t) = s.net.out.try_remove(0) else { return }
+    potion.live.arrived(mut s)
     s.net.tries = 0
     if s.notice.starts_with("Couldn’t reach Notion") { s.notice = "" }
-    let _: Option<()> = try touched_by(t.ops, mut s.net.touched)
+    let these: Vec<(str, str, str)> = []
+    let _: Option<()> = try touched_by(t.ops, mut these)
+    for (table, id, space) in these {
+        t.seen.push(Seen { id: id.clone(), ver: s.net.over.version(table, id) })
+        if !s.net.touched.any({ y => y.1 == id }) { s.net.touched.push((table.clone(), id.clone(), space.clone())) }
+    }
     for x in std.mem.take(mut s.net.also) { if !s.net.touched.any({ y => y.1 == x.1 }) { s.net.touched.push(x.clone()) } }
     s.net.checks = 0
     s.net.sync_at = 0

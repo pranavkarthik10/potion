@@ -43,7 +43,7 @@ pub layer Kept: potion.mac.Mac needs { potion.mac.Sys, std.sys.Fs } {
     fn pic_next() -> Option<potion.mac.Pic> { .None }
 }
 
-priv fn leave(name: str, body: str, tag: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn leave(name: str, body: str, tag: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let had: Option<str> = try std.sys.Fs.read_text("/net")
     std.sys.Fs.write_atomic("/net", "${had ?? ""}$name\x01$tag\x01$body\x02")?
 }

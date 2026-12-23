@@ -69,8 +69,9 @@ pub fn made_from(mut s: potion.app.State, x: potion.notion.Item, ops: [str]) -> 
         if cmd == "replaceTextInBlock" {
             let next = potion.merge.plain(potion.notion.json_of(args.at("textValue")))
             let .Some(i) = x.blocks.find_index({ b => b.src == id }) else { add(mut s, mut out, table, id, "", next, ahead); continue }
-            let ver = match shown(mut s, table, id, []) { .Some(r) => r.version_of(), .None => 0i64 }
-            let b = potion.live.Base { id: id.clone(), was: potion.merge.plain(potion.push.segments(x.blocks[i], x.links)), next: move next, ver }
+            let was = potion.merge.plain(potion.push.segments(x.blocks[i], x.links))
+            let (ver, own) = bare(mut s, table, id, "", was)
+            let b = potion.live.Base { id: id.clone(), was: move was, next: move next, ver, own }
             potion.live.note(mut s, b)
             out.push(move b)
         } else if cmd == "updateBlockPropertyValue" {
@@ -86,6 +87,12 @@ pub fn made_from(mut s: potion.app.State, x: potion.notion.Item, ops: [str]) -> 
     (move out, move ups)
 }
 
+/// The version Notion's own record has here, and whether it says something else than what is on show.
+priv fn bare(mut s: potion.app.State, table: str, id: str, key: str, was: str) -> (i64, bool) {
+    let .Some(r) = shown(mut s, table, id, []) else { return (0, true) }
+    (r.version_of(), !same(r.value(key), was))
+}
+
 priv fn valued(t: potion.tree.Tree) -> str { if t.none() { "" } else { t.write() } }
 
 priv fn add(mut s: potion.app.State, mut out: Vec<potion.live.Base>, table: str, id: str, key: str, next: str, ahead: [str]) {
@@ -93,8 +100,8 @@ priv fn add(mut s: potion.app.State, mut out: Vec<potion.live.Base>, table: str,
     let .Some(r) = shown(mut s, table, id, ahead) else { return }
     let was = r.value(key)
     if same(was, next) && key != "" { return }
-    let ver = match shown(mut s, table, id, []) { .Some(z) => z.version_of(), .None => 0i64 }
-    let b = potion.live.Base { id: id.clone(), was: move was, next: next.clone(), table: table.clone(), key: key.clone(), ver }
+    let (ver, own) = bare(mut s, table, id, key, was)
+    let b = potion.live.Base { id: id.clone(), was: move was, next: next.clone(), table: table.clone(), key: key.clone(), ver, own }
     potion.live.note(mut s, b)
     out.push(move b)
 }
@@ -141,6 +148,7 @@ pub fn settle(mut s: potion.app.State, fresh: potion.notion.Over) needs { std.sy
         let made = made_in(t.ops)
         if !made.is_empty() { if fresh.version(made[0].0, made[0].1) >= 0 { potion.sync.passed(mut s); return } }
     }
+    s.around.live.hopes = []
     let was = t.ops.clone()
     let clashes = s.net.clash.len()
     for b in t.bases.clone() { one(mut s, fresh, mut t, b) }
@@ -186,7 +194,13 @@ priv fn one(mut s: potion.app.State, fresh: potion.notion.Over, mut t: potion.sy
     let on = if gone { b.key[6..].clone() } else { b.id.clone() }
     if s.net.clash.find_index({ c => c.id == on && c.table == b.table && c.key == key }) is .Some(i) {
         // More of what already waits for a choice.
-        if !gone && s.net.clash[i].mine == b.was { s.net.clash[i].mine = b.next.clone(); t.ops = put(t.ops, b, .None); touch(mut s, b, t.space); return }
+        if !gone && s.net.clash[i].mine == b.was {
+            s.net.clash[i].mine = b.next.clone()
+            t.ops = put(t.ops, b, .None)
+            t.bases.retain({ z => !(z.id == b.id && z.table == b.table && z.key == b.key) })
+            touch(mut s, b, t.space)
+            return
+        }
     }
     let ver = fresh.version(b.table, b.id)
     if ver < 0 { return }
@@ -200,16 +214,17 @@ priv fn one(mut s: potion.app.State, fresh: potion.notion.Over, mut t: potion.sy
         return
     }
     // It can also lag behind the save before this one. Then what was sent is what Notion has.
-    if theirs != b.was && potion.live.knew(s, b, theirs) { theirs = s.around.live.sent.lookup(b.name()) ?? b.was }
-    let _ = s.around.live.sent.put(b.name(), b.next.clone())
+    if theirs != b.was && b.own && potion.live.knew(s, b, theirs) { theirs = s.around.live.sent.lookup(b.name()) ?? b.was }
+    let will = b.next.clone()
+    let n = s.around.live.hopes.len()
+    s.around.live.hopes.push((b.name(), move will, theirs.clone()))
     if same(theirs, b.was) || same(theirs, b.next) { return }
     let sort = sort_of(mut s, r, key)
     // What was sent before may have arrived, and have been written on since. It isn't sent over that again.
-    if t.tried && sort is .Words && potion.merge.holds(b.was, b.next, theirs) {
-        t.ops = put(t.ops, b, .None)
-        potion.live.had(mut s, b, theirs)
-        let _ = s.around.live.sent.put(b.name(), theirs.clone())
-        return
+    if t.tried && sort is .Words {
+        let there = potion.merge.holds(b.was, b.next, theirs)
+        if there == .Yes { t.ops = put(t.ops, b, .None); s.around.live.hopes[n].1 = theirs.clone(); return }
+        if there == .Unsure { let _ = s.around.live.hopes.try_pop(); raise(mut s, mut t, b, theirs); return }
     }
     let both = match sort {
         .Words => if potion.merge.clash(b.was, theirs, b.next) { "" } else { potion.merge.text(b.was, theirs, b.next) }
@@ -217,34 +232,40 @@ priv fn one(mut s: potion.app.State, fresh: potion.notion.Over, mut t: potion.sy
         .Choices => potion.merge.lists(b.was, theirs, b.next, true)
         .Whole => ""
     }
-    if both == "" && (sort is .Words | .Whole) { raise(mut s, mut t, b, theirs); return }
+    if both == "" && (sort is .Words | .Whole) { let _ = s.around.live.hopes.try_pop(); raise(mut s, mut t, b, theirs); return }
     if both == b.next { return }
     t.ops = put(t.ops, b, .Some(both.clone()))
-    potion.live.had(mut s, b, theirs)
-    potion.live.had(mut s, b, both)
-    let _ = s.around.live.sent.put(b.name(), move both)
+    s.around.live.hopes[n].1 = move both
     s.around.live.merged += 1
 }
 
 priv fn touch(mut s: potion.app.State, b: potion.live.Base, space: str) { potion.sync.recheck(mut s, b.table, b.id, space) }
 
+/// What was written here, with more of it. A text that was read anew in between has both.
+priv fn onto(mine: str, was: str, next: str, key: str) -> str { if mine == was || (key != "" && key != "name") { next.clone() } else { potion.merge.text(was, mine, next) } }
+
 /// Neither change goes over the other. Notion keeps its own for now, and what was written here is kept to choose from.
 priv fn raise(mut s: potion.app.State, mut t: potion.sync.Tx, b: potion.live.Base, theirs: str) {
     let c = Clash { id: b.id.clone(), table: b.table.clone(), key: b.key.clone(), page: t.page.clone(), space: t.space.clone(), was: b.was.clone(), mine: b.next.clone(), theirs: theirs.clone(), at: s.now.ns }
     t.ops = put(t.ops, b, .None)
+    // It isn't part of the save any more, so it isn't looked at again with it.
+    t.bases.retain({ z => !(z.id == b.id && z.table == b.table && z.key == b.key) })
     touch(mut s, b, t.space)
     // Later saves of the same thing are only a newer version of what was written here.
     if b.key != "alive" {
         for k in 1..s.net.out.len() {
             let x = s.net.out[k].clone()
             let .Some(i) = x.bases.find_index({ z => z.id == b.id && z.table == b.table && z.key == b.key }) else { continue }
-            c.mine = x.bases[i].next.clone()
+            c.mine = onto(c.mine, x.bases[i].was, x.bases[i].next, b.key)
             x.ops = put(x.ops, b, .None)
             let _ = x.bases.try_remove(i)
             s.net.out[k] = move x
         }
     }
-    match s.net.clash.find_index({ z => z.id == c.id && z.table == c.table && z.key == c.key }) { .Some(i) => s.net.clash[i] = move c, .None => s.net.clash.push(move c) }
+    match s.net.clash.find_index({ z => z.id == c.id && z.table == c.table && z.key == c.key }) { 
+        .Some(i) => { if c.key != "alive" { c.mine = onto(s.net.clash[i].mine, s.net.clash[i].was, c.mine, c.key) }; s.net.clash[i] = move c }
+        .None => s.net.clash.push(move c)
+    }
     s.notice = "Something you changed was also changed in Notion. Both versions are kept: click Review to choose."
 }
 
