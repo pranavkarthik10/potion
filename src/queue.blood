@@ -74,7 +74,7 @@ priv fn unseal(mut s: potion.app.State) -> bool needs { std.sys.Fs } {
 }
 
 /// Whether anything would be lost if the app went away without the disk.
-pub fn waits(s: potion.app.State) -> bool { !s.net.out.is_empty() || !s.net.files.is_empty() || !s.net.clash.is_empty() || !s.net.marks.is_empty() || !s.around.page.copying.is_empty() }
+pub fn waits(s: potion.app.State) -> bool { !s.net.out.is_empty() || !s.net.files.is_empty() || !s.net.clash.is_empty() || !s.net.marks.is_empty() || !s.around.page.copying.is_empty() || !s.around.shelf.fills.is_empty() }
 
 // ---- one person's things
 
@@ -153,7 +153,10 @@ priv fn take_up(mut s: potion.app.State, k: Kept) {
     for u in mut s.net.files { u.sent = false; u.url = "" }
     for m in k.marks { if m.len() == 3 { s.net.marks.push((m[0].clone(), m[1].clone(), m[2].clone())) } }
     s.around.page.copying = k.copying.clone()
+    for c in mut s.around.page.copying { if c.check { c.at = 0 } }
     for c in s.around.page.copying { if !s.net.keep.contains(c.raw) { s.net.keep.push(c.raw.clone()) } }
+    s.around.shelf.fills = k.fills.clone()
+    for f in mut s.around.shelf.fills { if f.step == 1 { f.step = 0; f.at = 0 } }
     for u in s.net.files { s.net.sent = std.num.max(s.net.sent, u.n) }
     if !s.net.out.is_empty() { s.net.out[0].tried = true }
     let _: Option<()> = try touched_by(all_ops(s.net.done), mut s.net.touched)

@@ -13,7 +13,7 @@ pub struct Seen { id: str = "", ver: i64 = 0 }
 
 /// What has to outlive the app: who we are, and edits Notion hasn't had yet.
 @derive(std.Json)
-pub struct Kept { user: str = "", spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [], done: Vec<Tx> = [], files: Vec<Upload> = [], clash: Vec<potion.clash.Clash> = [], marks: Vec<Vec<str>> = [], copying: Vec<potion.page.Copying> = [] }
+pub struct Kept { user: str = "", spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [], done: Vec<Tx> = [], files: Vec<Upload> = [], clash: Vec<potion.clash.Clash> = [], marks: Vec<Vec<str>> = [], copying: Vec<potion.page.Copying> = [], fills: Vec<potion.templates.Fill> = [] }
 
 pub struct Net {
     pub maker: potion.push.Maker = potion.push.Maker {}
@@ -129,7 +129,7 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
 }
 
 priv fn all_kept(s: potion.app.State) -> Kept {
-    let k = Kept { user: s.net.user.clone(), spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone(), copying: s.around.page.copying.clone() }
+    let k = Kept { user: s.net.user.clone(), spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone(), copying: s.around.page.copying.clone(), fills: s.around.shelf.fills.clone() }
     for (page, block, url) in s.net.marks { k.marks.push([page.clone(), block.clone(), url.clone()]) }
     k
 }

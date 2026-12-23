@@ -4,7 +4,7 @@ namespace potion.page
 
 /// A copy Notion is still filling.
 @derive(std.Json)
-pub struct Copying { pub id: str = "", pub raw: str = "", pub space: str = "", pub of: str = "", pub kids: u64 = 0, pub table: bool = false, sent: bool = false, at: i64 = 0, tries: u64 = 0 }
+pub struct Copying { pub id: str = "", pub raw: str = "", pub space: str = "", pub of: str = "", pub kids: u64 = 0, pub table: bool = false, pub sent: bool = false, pub check: bool = false, body: str = "", at: i64 = 0, tries: u64 = 0 }
 
 /// Old versions of the open page. While one is picked, the page shows it and can't be changed.
 pub struct Past { pub page: str = "", pub all: Vec<potion.notion.Version> = [], pub loading: bool = true, pub failed: bool = false, pub pick: str = "", pub shown: str = "" }
@@ -78,7 +78,7 @@ pub fn duplicate(mut s: potion.app.State, i: u64) needs { potion.layout.Metrics,
         if x.stencil { s.notice = "A template can be duplicated in Notion."; return }
         if !potion.sync.on(s) || x.simple || x.away || x.fresh || m.trashed { potion.mac.Mac.beep(); return }
         let (y, ops) = potion.push.copy_start(mut s.net.maker, x, name, s.net.user, s.now.ns / 1_000_000)
-        s.around.page.copying.push(Copying { id: y.id.clone(), raw: y.raw.clone(), space: y.space.clone(), of: m.id.clone(), kids: x.blocks.len(), table: !(x.table is .None) })
+        s.around.page.copying.push(Copying { id: y.id.clone(), raw: y.raw.clone(), space: y.space.clone(), of: m.id.clone(), kids: x.blocks.len(), table: !(x.table is .None), body: potion.push.copy_rest(x, y.raw) })
         let id = y.id.clone()
         let raw = y.raw.clone()
         let table = !(x.table is .None)
@@ -170,26 +170,65 @@ priv fn export(mut s: potion.app.State, i: u64, pdf: bool) needs { potion.mac.Ma
 
 /// Runs on every tick: starts copies whose page is in Notion, and looks at how far they are.
 pub fn tick(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
-    if s.around.page.copying.is_empty() || !potion.sync.on(s) { return }
-    let left: Vec<Copying> = []
+    if s.around.page.copying.is_empty() || !potion.sync.on(s) || s.net.doubt || s.net.mute { return }
+    let i: u64 = 0
     let ready: Vec<Copying> = []
-    for one in s.around.page.copying {
-        let c = one.clone()
+    let changed = false
+    while i < s.around.page.copying.len() {
+        let c = s.around.page.copying[i].clone()
+        if c.check {
+            if s.now.ns >= c.at {
+                if c.tries >= 4 {
+                    let _ = s.around.page.copying.try_remove(i)
+                    changed = true
+                    s.notice = "Notion couldn’t confirm whether the copy went through."
+                    continue
+                }
+                c.at = s.now.ns + 20 * SECOND
+                c.tries += 1
+                s.around.page.copying[i] = c.clone()
+                potion.sync.ask([("block", c.raw.clone(), c.space.clone())], "around copycheck ${c.id}")
+            }
+            i += 1
+            continue
+        }
         if !c.sent {
-            if s.net.out.any({ t => t.page == c.id }) { left.push(move c); continue }
-            if s.lib.live.lookup(c.of) is .Some(x) { let _ = potion.mac.Mac.notion_post("duplicateSubtree", potion.push.copy_rest(x, c.raw), "around copy ${c.id}") }
+            if s.net.out.any({ t => t.page == c.id }) { i += 1; continue }
+            let body = if c.body != "" { c.body.clone() } else if s.lib.live.lookup(c.of) is .Some(x) { potion.push.copy_rest(x, c.raw) } else { "" }
+            if body == "" { i += 1; continue }
+            // Persist `sent` before posting so a crash or restart never dispatches duplicateSubtree twice.
             c.sent = true
             c.at = s.now.ns + SECOND
-            left.push(move c)
+            s.around.page.copying[i] = c.clone()
+            potion.sync.keep_out(mut s)
+            if s.net.unkept {
+                c.sent = false
+                s.around.page.copying[i] = move c
+                i += 1
+                continue
+            }
+            let _ = potion.mac.Mac.notion_post("duplicateSubtree", body, "around copy ${c.id}")
+            i += 1
             continue
         }
         let kind = s.net.over.kind(c.raw)
-        if (c.table && kind != "" && kind != "page") || (!c.table && (s.net.over.kids(c.raw) > 0 || c.kids <= 1)) { ready.push(move c); continue }
-        if c.tries > 60 { s.notice = "Notion is taking long to copy the page. It will show up when it’s done."; continue }
+        if (c.table && kind != "" && kind != "page") || (!c.table && (s.net.over.kids(c.raw) > 0 || c.kids <= 1)) {
+            let _ = s.around.page.copying.try_remove(i)
+            changed = true
+            ready.push(move c)
+            continue
+        }
+        if c.tries > 60 {
+            let _ = s.around.page.copying.try_remove(i)
+            changed = true
+            s.notice = "Notion is taking long to copy the page. It will show up when it’s done."
+            continue
+        }
         if s.now.ns >= c.at { c.at = s.now.ns + SECOND * 3 / 2; c.tries += 1; potion.sync.look_up([("block", c.raw.clone(), c.space.clone())]) }
-        left.push(move c)
+        s.around.page.copying[i] = move c
+        i += 1
     }
-    s.around.page.copying = move left
+    if changed { potion.sync.keep_out(mut s) }
     for c in ready { filled(mut s, c) }
 }
 
@@ -219,13 +258,38 @@ pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { p
         let id = tag[5..].clone()
         if s.around.page.copying.find_index({ c => c.id == id }) is .Some(k) {
             let c = s.around.page.copying[k].clone()
-            let _ = s.around.page.copying.try_remove(k)
-            // Nothing of the copy is left behind.
+            // Check whether Notion left the destination empty before trashing it.
+            c.check = true
+            c.tries = 1
+            c.at = s.now.ns + 20 * SECOND
+            s.around.page.copying[k] = c.clone()
+            potion.sync.keep_out(mut s)
+            potion.sync.ask([("block", c.raw.clone(), c.space.clone())], "around copycheck $id")
+        }
+    } else if tag.starts_with("copycheck ") {
+        if !good { return }
+        let id = tag[10..].clone()
+        let .Some(k) = s.around.page.copying.find_index({ c => c.id == id }) else { return }
+        let c = s.around.page.copying[k].clone()
+        let r = potion.notion.record_in(body, "block", c.raw)
+        let _ = s.around.page.copying.try_remove(k)
+        potion.sync.keep_out(mut s)
+        if r.none() || !r.yes("alive", true) {
+            if s.open == id { s.open = ""; s.show(c.of) }
+            s.list()
+            s.notice = "Notion couldn’t copy that page."
+            return
+        }
+        let empty = r.word("type") == "page" && r.at("content").items().is_empty()
+        if empty {
             if s.lib.index(id) is .Some(i) { potion.sync.trash(mut s, i, true) }
             if s.open == id { s.open = ""; s.show(c.of) }
             s.list()
+            s.notice = "Notion couldn’t copy that page."
+        } else {
+            let _ = s.net.over.absorb(body)
+            filled(mut s, c)
         }
-        s.notice = "Notion couldn’t copy that page."
     } else if tag == "printed" { if !good { s.notice = "Couldn’t make the PDF." } else { potion.mac.Mac.reveal(body) } }
     else if tag.starts_with("links ") {
         let id = tag[6..].clone()

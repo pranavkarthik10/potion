@@ -55,14 +55,58 @@ test "a copy is made in Notion, waits for its words, and then can be changed" {
     }
 }
 
-test "a copy Notion refuses is taken away again" {
+test "a copy Notion refuses is taken away only after confirming it is still empty" {
     provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
         let s = online("/copy2")
         let was = s.open.clone()
         potion.around_tests.cmd(mut s, potion.cmd.DUPLICATE)
         let id = s.open.clone()
+        let raw = potion.notion.uuid_of(id)
         potion.sync.heard(mut s, "around copy $id 500\n")
-        assert s.open == was && s.lib.index(id) is .Some(i) && s.lib.notes[i].trashed && s.notice.contains("copy")
+        // Must not trash before verifying the destination is still empty.
+        assert s.lib.index(id) is .Some(i) && !s.lib.notes[i].trashed && s.around.page.copying.len() == 1 && s.around.page.copying[0].check
+        potion.sync.heard(mut s, "around copycheck $id 200\n{\"recordMap\":{\"block\":{${page(raw, 2, "Plan (1)", "sp", "")}}}}")
+        assert s.open == was && s.lib.index(id) is .Some(j) && s.lib.notes[j].trashed && s.notice.contains("copy") && s.around.page.copying.is_empty()
+    }
+}
+
+test "a failed copy response never trashes a destination Notion already filled" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/copy3")
+        potion.around_tests.cmd(mut s, potion.cmd.DUPLICATE)
+        let id = s.open.clone()
+        let raw = potion.notion.uuid_of(id)
+        potion.sync.heard(mut s, "around copy $id 0\n")
+        assert s.around.page.copying.len() == 1 && s.around.page.copying[0].check
+        let line = "44444444-4444-4444-8444-444444444444"
+        potion.sync.heard(mut s, "around copycheck $id 200\n{\"recordMap\":{\"block\":{${page(raw, 7, "Plan (1)", "sp", "\"$line\"")},${text_block(line, 2, "Now", raw)}}}}")
+        assert s.around.page.copying.is_empty() && s.lib.index(id) is .Some(i) && !s.lib.notes[i].trashed && s.notice == ""
+    }
+}
+
+test "copying persists sent across a restart and never sends duplicateSubtree twice" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, potion.copy_tests.Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = online("/copy4")
+        s.net.doubt = false
+        let _ = potion.copy_tests.posts()
+        potion.around_tests.cmd(mut s, potion.cmd.DUPLICATE)
+        potion.sync.heard(mut s, "save 200\n{}")
+        potion.around_tests.send(mut s, .Tick)
+        let first = potion.copy_tests.posts()
+        assert first.filter({ p => p.0 == "duplicateSubtree" }).len() == 1
+        assert s.around.page.copying.len() == 1 && s.around.page.copying[0].sent
+        // Restart from disk: sent must stay true and duplicateSubtree must not be posted again.
+        let two = potion.around_tests.begin("/copy4")
+        potion.sync.wake(mut two)
+        two.signed_in = true
+        two.net.doubt = false
+        assert two.around.page.copying.len() == 1 && two.around.page.copying[0].sent
+        let _ = potion.copy_tests.posts()
+        potion.around_tests.send(mut two, .Tick)
+        potion.around_tests.send(mut two, .Tick)
+        let again = potion.copy_tests.posts()
+        assert again.filter({ p => p.0 == "duplicateSubtree" }).is_empty()
     }
 }
 

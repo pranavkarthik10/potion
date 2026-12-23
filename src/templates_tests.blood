@@ -171,3 +171,35 @@ test "words that stand for a moment are written out, and unknown ones refuse" {
     assert told(m, "[[\"‣\",[[\"tv\",{\"type\":\"later\"}]]]]") == "no"
     assert told(m, "[[\"a\",[[\"m\",\"talk\"]]],[\"b\"]]") == "[[\"a\"],[\"b\"]]"
 }
+
+test "template and button fills survive a restart and never send duplicateSubtree twice" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, potion.copy_tests.Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = online("/t8", "")
+        potion.templates.begin_apart(mut s, "r-apart", potion.notion.note_id(potion.jobs.CC), "sp", potion.jobs.TPL)
+        potion.templates.copy_in(mut s, potion.jobs.PG, potion.jobs.PG, "sp", ["a1"], ["k1"])
+        let _ = potion.copy_tests.posts()
+        // Restart before anything is sent: both fills must come back from disk.
+        let two = potion.around_tests.begin("/t8")
+        potion.sync.wake(mut two)
+        two.signed_in = true
+        two.net.doubt = false
+        assert two.around.shelf.fills.len() == 2
+        // Tick dispatches step 0 -> 1 for the template fill and step 2 -> 3 (duplicateSubtree) for the button fill.
+        potion.around_tests.send(mut two, .Tick)
+        let first = potion.copy_tests.posts()
+        assert first.filter({ p => p.0 == "duplicateSubtree" }).len() == 1
+        assert two.around.shelf.fills[0].step == 1 && two.around.shelf.fills[1].step == 3
+        // Restart again: step 1 resets to 0 to re-fetch, while step 3 stays 3 and never posts duplicateSubtree again.
+        let three = potion.around_tests.begin("/t8")
+        potion.sync.wake(mut three)
+        three.signed_in = true
+        three.net.doubt = false
+        assert three.around.shelf.fills.len() == 2 && three.around.shelf.fills[0].step == 0 && three.around.shelf.fills[1].step == 3
+        let _ = potion.copy_tests.posts()
+        potion.around_tests.send(mut three, .Tick)
+        potion.around_tests.send(mut three, .Tick)
+        let again = potion.copy_tests.posts()
+        assert again.filter({ p => p.0 == "duplicateSubtree" }).is_empty()
+    }
+}
