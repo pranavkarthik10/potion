@@ -73,6 +73,7 @@ pub struct Face {
     /// What is worked out under each column on show, by Notion's name for it, and what it came to, by group.
     pub calcs: Vec<str> = []
     pub sums: Vec<Vec<str>> = []
+    pub plot: Option<potion.plot.Plot> = .None
 }
 
 /// What a view is laid out for.
@@ -81,6 +82,8 @@ pub struct Ask {
     pub home: str = ""
     pub tab: str = ""
     pub w: f32 = 0.0
+    /// How high a chart is.
+    pub tall: f32 = 300.0
     /// In a page, where only so many rows show until more are asked for.
     pub inset: bool = false
     pub more: u64 = 0
@@ -166,13 +169,32 @@ pub fn lay(t: potion.table.Table, ask: Ask, mut b: Broken) -> Face needs { potio
     let bare_board = k is .None && plan.shape is .Board
     let cols = plan.columns(t)
     if bare_board { cols.clear(); for c in 0..t.columns.len() { cols.push((c, 200, false)) } }
+    let chart = potion.chart.Spec {}
+    if plan.shape is .Chart {
+        chart = potion.chart.read(v.format)
+        chart.fit(t)
+        // One that can't be drawn is a table, as any other view would be.
+        if chart.why != "" { plan.shape = .Other; f.shape = .Other }
+    }
     bar(mut f, t, ask)
     let odd = plan.odd(t)
     if !odd.is_empty() {
         let names: str = ""
         for i in 0..odd.len() { names.push(if i == 0 { "" } else if i + 1 == odd.len() { " and " } else { ", " }); names.push(odd[i]) }
         f.note = "This view filters by $names in a way Potion can’t work out, so rows Notion hides may show here."
-    } else if plan.shape is .Other { f.note = "Potion can’t draw this kind of view yet, so it is shown as a table." }
+    } else if chart.why != "" { f.note = "${chart.why}, so its rows are shown as a table." }
+    else if plan.shape is .Other { f.note = "Potion can’t draw this kind of view yet, so it is shown as a table." }
+    if plan.shape is .Chart {
+        // A row kept on show after an edit would be counted though the filters leave it out.
+        let rows = v.rows(t, plan, ask.today, [])
+        let plot = potion.plot.lay(t, chart, potion.chart.work(t, chart, rows, ask.today), ask.w, ask.tall, ask.inset)
+        f.groups = [potion.views.Bucket {}]
+        f.undated = plot.data.undated
+        f.w = plot.w
+        f.h = plot.h
+        f.plot = .Some(move plot)
+        return f
+    }
     let rows = v.rows(t, plan, ask.today, ask.stay)
     let group = plan.group.clone()
     if bare_board { if t.board_column() is .Some(c) { group = .Some(potion.views.Group { prop: "" }); f.groups = lanes_of(t, c, rows) } }
@@ -216,6 +238,8 @@ priv fn bar(mut f: Face, t: potion.table.Table, ask: Ask) needs { potion.layout.
     let live = f.view is .Some(_) || !ask.frozen
     if live && !ask.frozen {
         for (what, symbol, name, on) in [(Press.Settings, "slider.horizontal.3", "View settings", false), (Press.Sort, "arrow.up.arrow.down", "Sort", !f.plan.sorts.is_empty()), (Press.Filter, "line.3.horizontal.decrease", "Filter", !f.plan.filters.is_empty())] {
+            // What order rows are in makes no difference to a chart.
+            if what is .Sort && f.shape is .Chart { continue }
             right -= 30.0
             f.bar.push(Button { what, x: right, w: 28.0, name: name.clone(), symbol: symbol.clone(), on })
         }
@@ -535,7 +559,7 @@ priv fn timeline(mut f: Face, t: potion.table.Table, rows: [u64], ask: Ask) need
 // ---- what is under a point
 
 @derive(Copy, Eq)
-pub enum Hit { None, Head(u64), Edge(u64), AddColumn, Gutter(u64), Cell { r: u64, c: u64 }, Open(u64), AddRow(u64), Sum { g: u64, c: u64 }, Fold(u64), More(u64), Card(u64), LaneAdd(u64), Unhide(u64), Day(u64), DayAdd(u64), Turn(Press) }
+pub enum Hit { None, Head(u64), Edge(u64), AddColumn, Gutter(u64), Cell { r: u64, c: u64 }, Open(u64), AddRow(u64), Sum { g: u64, c: u64 }, Fold(u64), More(u64), Card(u64), LaneAdd(u64), Unhide(u64), Day(u64), DayAdd(u64), Turn(Press), Mark { x: u64, part: u64 } }
 
 /// The line at a height, found by halving as there can be thousands.
 pub fn Face.line_at(f: Face, y: f32) -> Option<u64> {
@@ -573,6 +597,7 @@ pub fn Face.head_hit(f: Face, x: f32) -> Hit {
 }
 
 pub fn Face.hit(f: Face, x: f32, y: f32) -> Hit {
+    if f.plot is .Some(p) { return if p.hit(x, y) is .Some((i, part)) { .Mark { x: i, part } } else { .None } }
     match f.shape {
         .Board | .Gallery | .Calendar | .Timeline => {
             if y >= 0.0 && y < 34.0 { for b in f.turn { if x >= b.x && x < b.x + b.w { return .Turn(b.what) } } }

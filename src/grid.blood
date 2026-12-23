@@ -537,6 +537,7 @@ pub fn down(mut s: potion.app.State, ev: ui.InputEvent, right: bool, clicks: u32
         .More(_) => { let had = s.hub.more.lookup(s.hub.inner) ?? 0; let _ = s.hub.more.put(s.hub.inner.clone(), had + 50) }
         .Unhide(g) => if !locked { let key = if s.face() is .Some(f) { f.hidden[g].key.clone() } else { "" }; potion.tabs.hide_group(mut s, key, false) }
         .Turn(p) => turn(mut s, p)
+        .Mark { x, part } => potion.behind.open(mut s, x, part, wx, wy, mut c)
         .None => {}
     }
 }

@@ -1,0 +1,27 @@
+/// The rows behind a bar, a point or a slice of a chart: a click lists them, and picking one opens it.
+namespace potion.behind
+
+/// Most names in the list. The rest are only counted.
+priv const MOST: u64 = 40
+
+/// The list as a menu. Each line's number is its place in `rows`, counted from one.
+pub fn menu(t: potion.table.Table, rows: [u64], head: str) -> str {
+    let m: str = ""
+    potion.cmd.line(mut m, 0, "d", "", head, "")
+    m.push("-\n")
+    for i in 0..std.num.min(rows.len(), MOST) {
+        let name = t.rows[rows[i]].cells[0]
+        potion.cmd.line(mut m, i.to_i32() + 1, "", "", if name == "" { "Untitled" } else { potion.quick.cut(name, []) }, "doc.text")
+    }
+    if rows.len() > MOST { potion.cmd.line(mut m, 0, "d", "", "and ${rows.len() - MOST} more", "") }
+    m
+}
+
+pub fn open(mut s: potion.app.State, x: u64, part: u64, wx: f32, wy: f32, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let rows: Vec<u64> = []
+    let head: str = ""
+    if s.face() is .Some(f) { if f.plot is .Some(p) { rows = p.rows(x, part); head = p.name(x, part) } }
+    if rows.is_empty() { return }
+    let n = potion.mac.Mac.menu(menu(s.desk.t, rows, "$head · ${rows.len()} ${if rows.len() == 1 { "page" } else { "pages" }}"), wx, wy)
+    if n > 0 && n.to_u64() <= rows.len() { s.open_row(rows[n.to_u64() - 1], mut c) }
+}

@@ -1,0 +1,457 @@
+/// Where everything in a chart goes: its bars, lines and slices, the scale beside them and the names
+/// under them. Its top left is 0, 0, as for any other view of a database.
+namespace potion.plot
+
+/// Stands for a bar as a whole, not one part of it.
+pub const WHOLE: u64 = 9999
+priv const PT: f32 = 12.0
+/// Least width of a bar with the space around it. Past that a chart scrolls sideways.
+priv const THIN: f32 = 12.0
+priv const ROW: f32 = 34.0
+/// Most bars across the page a database inside one shows.
+priv const INSET: u64 = 60
+priv const TAU: f32 = 6.2831855
+
+/// The end of a bar that is rounded. The other sits on the line it is measured from, or on another part.
+@derive(Copy, Eq)
+pub enum End { None, Up, Down, Left, Right }
+@derive(Copy, Eq)
+pub enum Side { Left, Middle, Right }
+
+pub struct Bar { pub x: u64, pub part: u64, pub at: ui.Rect, pub tint: str, pub end: End }
+pub struct Word { pub text: str, pub at: ui.Rect, pub side: Side = .Left, pub strong: bool = false, pub pt: f32 = PT }
+pub struct Dot { pub x: u64, pub px: f32, pub py: f32 }
+/// A line, in pieces where values are missing. `dots` has every point and `runs` what is worth drawing.
+pub struct Line { pub part: u64, pub tint: str, pub dots: Vec<Dot> = [], pub runs: Vec<Vec<(f32, f32)>> = [] }
+pub struct Slice { pub x: u64, pub from: f32, pub to: f32, pub tint: str }
+/// A line of the legend.
+pub struct Key { pub at: ui.Rect, pub name: str, pub tint: str, pub x: u64, pub note: str = "", pub share: str = "" }
+
+pub struct Plot {
+    pub spec: potion.chart.Spec = potion.chart.Spec {}
+    pub data: potion.chart.Data = potion.chart.Data {}
+    pub title: str = ""
+    /// What is said in place of a chart with nothing in it.
+    pub empty: str = ""
+    pub at: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    /// How much of the chart each bar has, and where its values are measured from.
+    pub slot: f32 = 0.0
+    pub base: f32 = 0.0
+    pub grid: Vec<ui.Rect> = []
+    pub words: Vec<Word> = []
+    pub bars: Vec<Bar> = []
+    /// Where each bar's parts start in `bars`.
+    pub first: Vec<u64> = []
+    pub lines: Vec<Line> = []
+    pub slices: Vec<Slice> = []
+    pub keys: Vec<Key> = []
+    pub mx: f32 = 0.0
+    pub my: f32 = 0.0
+    pub out: f32 = 0.0
+    pub hole: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+priv fn wide(text: str, pt: f32) -> f32 needs { potion.layout.Metrics } { potion.layout.Metrics.width(text, pt, ui.FACE_REGULAR) }
+
+/// As much of a name as there is room for.
+pub fn short(text: str, room: f32, pt: f32) -> str needs { potion.layout.Metrics } {
+    if text.len() < 400 && wide(text, pt) <= room { return text.clone() }
+    let most = room - wide("…", pt)
+    if most < 4.0 { return "" }
+    let lo: u64 = 0
+    let hi = text.floor_char_boundary(std.num.min(text.len(), 400u64))
+    while lo < hi {
+        let mid = text.floor_char_boundary((lo + hi + 1) / 2)
+        if mid <= lo { break }
+        if wide(text[..mid], pt) <= most { lo = mid } else { hi = text.floor_char_boundary(mid - 1) }
+    }
+    "${text[..lo].trim()}…"
+}
+
+/// A group's name as there is room for it on the scale.
+priv fn axis_name(n: potion.chart.Name, by: str) -> str {
+    if n.key.len() != 10 || potion.views.day_in(n.key) is .None { return n.name.clone() }
+    if by == "week" { return potion.when.pretty(n.key) }
+    if by != "month" { return n.name.clone() }
+    let d = potion.views.date_of(potion.views.day_in(n.key) ?? 0)
+    "${std.time.month_short(d.month)} ${d.year}"
+}
+
+/// `tall` is how high it should be, which bars across the page and long legends can go past.
+pub fn lay(t: potion.table.Table, s: potion.chart.Spec, move d: potion.chart.Data, w: f32, tall: f32, inset: bool) -> Plot needs { potion.layout.Metrics } {
+    let p = Plot { spec: s.clone(), title: s.title(t), w, h: tall }
+    let any = d.whole.any({ x => !x.rows.is_empty() && x.v is .Some(_) })
+    if d.all.rows.is_empty() { p.empty = "No pages to show" }
+    else if s.form is .Number { if d.all.v is .None { p.empty = "Nothing to work out yet" } }
+    else if d.xs.is_empty() { p.empty = if d.undated > 0 { "None of these pages has a date" } else { "Every group is hidden" } }
+    else if !any { p.empty = "Nothing to work out yet" }
+    p.data = move d
+    if p.empty != "" { p.h = std.num.min(tall, 260.0); return p }
+    match s.form {
+        .Number => number(mut p, t, inset)
+        .Donut => donut(mut p, t)
+        .Bar => across(mut p, t, inset)
+        _ => upright(mut p, t)
+    }
+    p
+}
+
+/// The names of the parts, under the title. Gives where the chart itself can start.
+priv fn legend(mut p: Plot, w: f32) -> f32 needs { potion.layout.Metrics } {
+    if p.data.parts.is_empty() { return 34.0 }
+    let x: f32 = 0.0
+    let y: f32 = 30.0
+    for i in 0..p.data.parts.len() {
+        let n = p.data.parts[i].clone()
+        let name = short(n.name, 160.0, PT)
+        let need = wide(name, PT) + 32.0
+        if x > 0.0 && x + need > w { x = 0.0; y += 22.0 }
+        p.keys.push(Key { at: ui.Rect.new(x, y, need, 20.0), name: move name, tint: n.tint.clone(), x: i })
+        x += need
+    }
+    y + 32.0
+}
+
+/// Whether the parts of a bar are put on top of each other.
+pub fn Plot.stacked(p: Plot) -> bool { !p.data.parts.is_empty() && p.spec.adds() && !(p.spec.form is .Line) }
+
+/// The least and most the scale has to reach.
+priv fn reach(p: Plot) -> (f64, f64) {
+    let lo: f64 = 0.0
+    let hi: f64 = 0.0
+    let stacked = p.stacked()
+    for i in 0..p.data.xs.len() {
+        if p.data.parts.is_empty() { let v = p.data.whole[i].v ?? 0.0; lo = std.num.min(lo, v); hi = std.num.max(hi, v); continue }
+        let up: f64 = 0.0
+        let down: f64 = 0.0
+        for c in p.data.cells[i] {
+            let v = c.v ?? 0.0
+            if !stacked { lo = std.num.min(lo, v); hi = std.num.max(hi, v) } else if v > 0.0 { up += v } else { down += v }
+        }
+        lo = std.num.min(lo, down)
+        hi = std.num.max(hi, up)
+    }
+    (lo, hi)
+}
+
+/// Where the parts of a bar start and end, as `(part, from, to)`, and how many stand side by side.
+priv fn split(p: Plot, i: u64) -> (Vec<(u64, f64, f64)>, u64) {
+    if p.data.parts.is_empty() { let v = p.data.whole[i].v; return (if v is .Some(x) { [(WHOLE, 0.0, x)] } else { [] }, 1) }
+    let out: Vec<(u64, f64, f64)> = []
+    let stacked = p.stacked()
+    let up: f64 = 0.0
+    let down: f64 = 0.0
+    for k in 0..p.data.parts.len() {
+        let .Some(v) = p.data.cells[i][k].v else { continue }
+        if !stacked { out.push((k, 0.0, v)); continue }
+        if v > 0.0 { out.push((k, up, up + v)); up += v }
+        if v < 0.0 { out.push((k, down, down + v)); down += v }
+    }
+    (out, if stacked { 1 } else { p.data.parts.len() })
+}
+
+priv fn put_bars(mut p: Plot, lo: f64, hi: f64) {
+    let flat = p.spec.form is .Bar
+    let long = (if flat { p.at.w } else { p.at.h }).to_f64()
+    let span = hi - lo
+    let thick = std.num.min(p.slot * (if p.slot < 20.0 { 0.75 } else { 0.62 }), if flat { 26.0 } else { 52.0 })
+    for i in 0..p.data.xs.len() {
+        p.first.push(p.bars.len())
+        let (each, side) = split(p, i)
+        // Bars side by side have a little space between them.
+        let one = if side == 1 { thick } else { std.num.max((p.slot * 0.8 - (side - 1).to_f32() * 2.0) / side.to_f32(), 2.0) }
+        let all = if side == 1 { one } else { one * side.to_f32() + (side - 1).to_f32() * 2.0 }
+        let start = i.to_f32() * p.slot + (p.slot - all) / 2.0
+        for j in 0..each.len() {
+            let (k, from, to) = each[j]
+            let a = ((from - lo) / span * long).to_f32()
+            let z = ((to - lo) / span * long).to_f32()
+            let last = side > 1 || !each[j + 1..].any({ o => (o.2 > 0.0) == (to > 0.0) })
+            let far = std.num.max(a, z)
+            let near = std.num.min(a, z)
+            // Something is always there to see, and parts have a line of space between them.
+            if far - near < 1.5 && from != to { if to > from { far = near + 1.5 } else { near = far - 1.5 } }
+            if !last && far - near > 4.0 { if to > from { far -= 2.0 } else { near += 2.0 } }
+            let across = start + (if side == 1 { 0.0 } else { k.to_f32() * (one + 2.0) })
+            let up = to >= from
+            let at = if flat { ui.Rect.new(p.at.x + near, p.at.y + across, far - near, one) } else { ui.Rect.new(p.at.x + across, p.at.y + p.at.h - far, one, far - near) }
+            let end = if !last { End.None } else if flat { if up { End.Right } else { End.Left } } else if up { End.Up } else { End.Down }
+            let tint = if k == WHOLE { p.data.xs[i].tint.clone() } else { p.data.parts[k].tint.clone() }
+            p.bars.push(Bar { x: i, part: k, at, tint: move tint, end })
+        }
+    }
+    p.first.push(p.bars.len())
+}
+
+/// The value written at the end of a bar.
+priv fn total(p: Plot, t: potion.table.Table, i: u64) -> str { if p.data.whole[i].v is .None { "" } else { potion.chart.told(p.spec, t, p.data.whole[i].v, 2) } }
+
+/// Bars that stand up, and lines.
+priv fn upright(mut p: Plot, t: potion.table.Table) needs { potion.layout.Metrics } {
+    let n = p.data.xs.len()
+    let line = p.spec.form is .Line
+    let top = legend(mut p, p.w) + 12.0
+    let h = std.num.max(p.h - top - 30.0, 120.0)
+    p.h = top + h + 30.0
+    let (lo, hi) = reach(p)
+    let ticks = potion.chart.scale(lo, hi, std.num.min(std.num.max((h / 52.0).to_u64(), 2), 7), p.spec.counts())
+    let bottom = ticks[0]
+    let span = ticks[ticks.len() - 1] - bottom
+    let names: Vec<str> = []
+    let left: f32 = 0.0
+    for x in ticks { let one = potion.chart.brief(p.spec, t, x); left = std.num.max(left, wide(one, PT)); names.push(move one) }
+    left += 12.0
+    // The names of a few lines go at their ends, where there is room.
+    let ends = line && p.data.parts.len() > 1 && p.data.parts.len() < 6 && p.w >= 520.0
+    let right: f32 = 0.0
+    if ends { for x in p.data.parts { right = std.num.max(right, std.num.min(wide(x.name, PT), 110.0) + 14.0) } }
+    let room = std.num.max(p.w - left - right, 40.0)
+    let side = if p.data.parts.is_empty() || p.stacked() { 1u64 } else { p.data.parts.len() }
+    let least = if line { 0.0 } else if side == 1 { THIN } else { side.to_f32() * 8.0 + 6.0 }
+    p.slot = std.num.max(room / n.to_f32(), least)
+    p.at = ui.Rect.new(left, top, p.slot * n.to_f32(), h)
+    p.w = std.num.max(p.w, left + p.at.w + right)
+    p.base = top + h - ((0.0 - bottom) / span * h.to_f64()).to_f32()
+    for i in 0..ticks.len() {
+        let y = top + h - ((ticks[i] - bottom) / span * h.to_f64()).to_f32()
+        p.grid.push(ui.Rect.new(left, y, p.at.w, 1.0))
+        p.words.push(Word { text: names[i].clone(), at: ui.Rect.new(0.0, y - 9.0, left - 10.0, 18.0), side: .Right })
+    }
+    under(mut p, t)
+    if line { put_lines(mut p, bottom, span, ends); return }
+    put_bars(mut p, bottom, bottom + span)
+    if side > 1 { return }
+    // Values over the bars, when every one of them fits.
+    let said: Vec<str> = []
+    for i in 0..n { if n > 60 { return }; let one = total(p, t, i); if wide(one, PT) > p.slot - 4.0 { return }; said.push(move one) }
+    for i in 0..n {
+        let y = p.base
+        let v = p.data.whole[i].v ?? 0.0
+        for k in p.first[i]..p.first[i + 1] { y = if v < 0.0 { std.num.max(y, p.bars[k].at.y + p.bars[k].at.h) } else { std.num.min(y, p.bars[k].at.y) } }
+        if p.first[i] == p.first[i + 1] { continue }
+        p.words.push(Word { text: said[i].clone(), at: ui.Rect.new(left + i.to_f32() * p.slot, if v < 0.0 { y + 2.0 } else { y - 19.0 }, p.slot, 18.0), side: .Middle, strong: true })
+    }
+}
+
+/// The names under the bars: all of them, or every few when they would run into each other.
+priv fn under(mut p: Plot, t: potion.table.Table) needs { potion.layout.Metrics } {
+    let n = p.data.xs.len()
+    let by = if p.spec.x is .Some(g) { g.by.clone() } else { "" }
+    let c = if p.spec.x is .Some(g) { t.columns.find_index({ c => c.id == g.prop }) } else { Option<u64>.None }
+    let lined = if c is .Some(i) { potion.views.dated(t.columns[i]) || t.columns[i].kind is .Number } else { false }
+    let names: Vec<str> = []
+    let most: f32 = 0.0
+    for i in 0..n { let name = axis_name(p.data.xs[i], by); if i < 400 { most = std.num.max(most, wide(name, PT)) }; names.push(move name) }
+    // Names in a row can be told from their neighbours, so they are left out before they are cut.
+    let need = if lined { std.num.min(most, 120.0) + 14.0 } else { std.num.min(most + 8.0, 46.0) }
+    let step: u64 = 1
+    while step.to_f32() * p.slot < need && step < n { step += 1 }
+    let i: u64 = 0
+    while i < n {
+        let room = step.to_f32() * p.slot - 8.0
+        let mid = p.at.x + (i.to_f32() + 0.5) * p.slot
+        // The first keeps inside the chart, and one that would hang over the end is left out.
+        let name = short(names[i], room, PT)
+        let across = wide(name, PT) + 2.0
+        if step == 1 || mid + need / 2.0 <= p.w + 8.0 { p.words.push(Word { text: move name, at: ui.Rect.new(std.num.max(mid - across / 2.0, 0.0), p.at.y + p.at.h + 7.0, across, 18.0), side: .Middle }) }
+        i += step
+    }
+}
+
+priv fn put_lines(mut p: Plot, bottom: f64, span: f64, ends: bool) needs { potion.layout.Metrics } {
+    let each = if p.data.parts.is_empty() { 1u64 } else { p.data.parts.len() }
+    let last: Vec<(f32, u64)> = []
+    for k in 0..each {
+        let whole = p.data.parts.is_empty()
+        let l = Line { part: if whole { WHOLE } else { k }, tint: if whole { "blue" } else { p.data.parts[k].tint.clone() } }
+        let run: Vec<(f32, f32)> = []
+        for i in 0..p.data.xs.len() {
+            let c = if whole { p.data.whole[i].v } else { p.data.cells[i][k].v }
+            // Nothing counted is none, but nothing to average is a gap.
+            let v = if c is .None && p.spec.adds() { Option<f64>.Some(0.0) } else { c }
+            let .Some(x) = v else { if !run.is_empty() { l.runs.push(thinned(run)); run = [] }; continue }
+            let px = p.at.x + (i.to_f32() + 0.5) * p.slot
+            let py = p.at.y + p.at.h - ((x - bottom) / span * p.at.h.to_f64()).to_f32()
+            run.push((px, py))
+            l.dots.push(Dot { x: i, px, py })
+        }
+        if !run.is_empty() { l.runs.push(thinned(run)) }
+        if !l.dots.is_empty() { last.push((l.dots[l.dots.len() - 1].py, k)) }
+        p.lines.push(move l)
+    }
+    if !ends { return }
+    // Names at the ends are moved apart until none covers another.
+    last.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    let y: f32 = -100.0
+    let ys: Vec<f32> = []
+    for (at, _k) in last { y = std.num.max(at, y + 16.0); ys.push(y) }
+    let over = if ys.is_empty() { 0.0 } else { std.num.max(ys[ys.len() - 1] - (p.at.y + p.at.h), 0.0) }
+    for i in 0..last.len() {
+        let name = p.data.parts[last[i].1].name.clone()
+        p.words.push(Word { text: short(name, 110.0, PT), at: ui.Rect.new(p.at.x + p.at.w + 6.0, ys[i] - over - 9.0, 124.0, 18.0) })
+    }
+}
+
+/// Points closer together than can be seen come down to the highest and lowest of each place.
+priv fn thinned(run: [(f32, f32)]) -> Vec<(f32, f32)> {
+    if run.len() < 3 || run[1].0 - run[0].0 >= 1.5 { return run.to_vec() }
+    let out: Vec<(f32, f32)> = []
+    let i: u64 = 0
+    while i < run.len() {
+        let x = run[i].0
+        let lo = i
+        let hi = i
+        while i < run.len() && run[i].0 < x + 2.0 { if run[i].1 < run[lo].1 { lo = i }; if run[i].1 > run[hi].1 { hi = i }; i += 1 }
+        out.push(run[std.num.min(lo, hi)])
+        if lo != hi { out.push(run[std.num.max(lo, hi)]) }
+    }
+    out
+}
+
+/// Bars that lie across the page, each with its name at the left.
+priv fn across(mut p: Plot, t: potion.table.Table, inset: bool) needs { potion.layout.Metrics } {
+    let n = p.data.xs.len()
+    let more: u64 = 0
+    if inset && n > INSET { more = n - INSET; n = INSET; p.data.xs.truncate(n); p.data.whole.truncate(n); if !p.data.cells.is_empty() { p.data.cells.truncate(n) } }
+    let top = legend(mut p, p.w)
+    let side = if p.data.parts.is_empty() || p.stacked() { 1u64 } else { p.data.parts.len() }
+    let foot = 28.0 + (if more > 0 { 24.0 } else { 0.0 })
+    p.slot = std.num.max(std.num.min((p.h - top - foot) / n.to_f32(), 46.0), if side == 1 { ROW } else { side.to_f32() * 10.0 + 8.0 })
+    let by = if p.spec.x is .Some(g) { g.by.clone() } else { "" }
+    let left: f32 = 0.0
+    for i in 0..std.num.min(n, 400u64) { left = std.num.max(left, wide(axis_name(p.data.xs[i], by), PT + 0.5)) }
+    left = std.num.min(std.num.min(left, p.w * 0.32), 200.0) + 12.0
+    let (lo, hi) = reach(p)
+    // Room at the end for the longest value.
+    let right: f32 = 0.0
+    if side == 1 { for i in 0..std.num.min(n, 400u64) { right = std.num.max(right, wide(total(p, t, i), PT) + 8.0) } }
+    let room = std.num.max(p.w - left - right, 40.0)
+    let ticks = potion.chart.scale(lo, hi, std.num.min(std.num.max((room / 90.0).to_u64(), 2), 8), p.spec.counts())
+    let bottom = ticks[0]
+    let span = ticks[ticks.len() - 1] - bottom
+    p.at = ui.Rect.new(left, top, room, p.slot * n.to_f32())
+    p.h = top + p.at.h + foot
+    p.base = left + ((0.0 - bottom) / span * room.to_f64()).to_f32()
+    for x in ticks {
+        let px = left + ((x - bottom) / span * room.to_f64()).to_f32()
+        p.grid.push(ui.Rect.new(px, top, 1.0, p.at.h))
+        p.words.push(Word { text: potion.chart.brief(p.spec, t, x), at: ui.Rect.new(std.num.max(px - 40.0, 0.0), top + p.at.h + 4.0, 80.0 + std.num.min(px - 40.0, 0.0) * 2.0, 18.0), side: .Middle })
+    }
+    put_bars(mut p, bottom, bottom + span)
+    for i in 0..n {
+        let y = top + i.to_f32() * p.slot + p.slot / 2.0 - 9.0
+        p.words.push(Word { text: short(axis_name(p.data.xs[i], by), left - 12.0, PT + 0.5), at: ui.Rect.new(0.0, y, left - 10.0, 18.0), side: .Right, pt: PT + 0.5 })
+        if side > 1 || p.first[i] == p.first[i + 1] { continue }
+        let end = p.base
+        for k in p.first[i]..p.first[i + 1] { end = std.num.max(end, p.bars[k].at.x + p.bars[k].at.w) }
+        p.words.push(Word { text: total(p, t, i), at: ui.Rect.new(end + 6.0, y, 140.0, 18.0), strong: true })
+    }
+    if more > 0 { p.words.push(Word { text: "$more more when the database is open on its own", at: ui.Rect.new(0.0, p.h - 22.0, p.w, 18.0) }) }
+}
+
+/// A ring, with its slices named beside it, or under it where there is little room.
+priv fn donut(mut p: Plot, t: potion.table.Table) needs { potion.layout.Metrics } {
+    let sum: f64 = 0.0
+    for x in p.data.whole { sum += std.num.max(x.v ?? 0.0, 0.0) }
+    if !(sum > 0.0) { p.empty = "Nothing to work out yet"; p.h = std.num.min(p.h, 260.0); return }
+    let n = p.data.xs.len()
+    let beside = p.w >= 440.0
+    let top: f32 = 34.0
+    let size = std.num.min(std.num.min(if beside { p.h - top - 12.0 } else { 220.0 }, 360.0), if beside { p.w * 0.46 } else { p.w - 20.0 })
+    p.out = size / 2.0
+    p.hole = p.out * 0.64
+    let list = std.num.min(if beside { p.w - size - 60.0 } else { p.w }, 380.0)
+    let used = if beside { size + 44.0 + list } else { size }
+    let left = std.num.max((p.w - used) / 2.0, 0.0)
+    let rows = n.to_f32() * 28.0
+    let tall = std.num.max(if beside { std.num.max(size, rows) } else { size + 16.0 + rows }, if beside { p.h - top - 12.0 } else { 0.0 })
+    p.mx = left + p.out
+    p.my = if beside { top + tall / 2.0 } else { top + p.out }
+    p.h = top + tall + 12.0
+    let at: f32 = -TAU / 4.0
+    let lx = if beside { left + size + 44.0 } else { std.num.max((p.w - list) / 2.0, 0.0) }
+    let ly = if beside { top + (tall - rows) / 2.0 } else { top + size + 16.0 }
+    for i in 0..n {
+        let v = p.data.whole[i].v
+        let part = (std.num.max(v ?? 0.0, 0.0) / sum).to_f32()
+        if part > 0.0 { p.slices.push(Slice { x: i, from: at, to: at + part * TAU, tint: p.data.xs[i].tint.clone() }) }
+        at += part * TAU
+        let share = "${potion.props.fixed((part * 100.0).to_f64(), 1, true, false)}%"
+        let note = potion.chart.told(p.spec, t, v, 2)
+        p.keys.push(Key { at: ui.Rect.new(lx, ly + i.to_f32() * 28.0, list, 26.0), name: short(p.data.xs[i].name, list - wide(note, 13.0) - 100.0, 13.0), tint: p.data.xs[i].tint.clone(), x: i, note: move note, share: move share })
+    }
+    if !p.spec.adds() { return }
+    let mx = p.mx
+    let my = p.my
+    let said = potion.chart.told(p.spec, t, .Some(sum), 2)
+    let pt = std.num.min(28.0, 28.0 * p.hole * 1.5 / std.num.max(wide(said, 28.0), 1.0))
+    p.words.push(Word { text: move said, at: ui.Rect.new(mx - p.hole, my - 22.0, p.hole * 2.0, 32.0), side: .Middle, strong: true, pt })
+    p.words.push(Word { text: "Total", at: ui.Rect.new(mx - p.hole, my + 10.0, p.hole * 2.0, 18.0), side: .Middle })
+}
+
+priv fn number(mut p: Plot, t: potion.table.Table, inset: bool) needs { potion.layout.Metrics } {
+    p.h = if inset { 170.0 } else { p.h }
+    let said = potion.chart.told(p.spec, t, p.data.all.v, 2)
+    let big: f32 = if inset { 48.0 } else { 72.0 }
+    let pt = std.num.min(big, big * p.w * 0.9 / std.num.max(wide(said, big), 1.0))
+    let w = std.num.min(wide(said, pt) + 60.0, p.w)
+    let y = if inset { 44.0 } else { p.h * 0.36 }
+    p.at = ui.Rect.new((p.w - w) / 2.0, y, w, big * 1.3 + 30.0)
+    p.words.push(Word { text: move said, at: ui.Rect.new(p.at.x, y + 4.0, w, big * 1.2), side: .Middle, strong: true, pt })
+    p.words.push(Word { text: p.title.clone(), at: ui.Rect.new(0.0, y + big * 1.2 + 6.0, p.w, 20.0), side: .Middle, pt: 13.5 })
+}
+
+// ---- what is under a point
+
+/// The bar, point or slice under a point, and the part of it, or `WHOLE`.
+pub fn Plot.hit(p: Plot, x: f32, y: f32) -> Option<(u64, u64)> {
+    if p.empty != "" { return .None }
+    match p.spec.form {
+        .Number => return if p.at.contains(x, y) { .Some((0, WHOLE)) } else { .None }
+        .Donut => {
+            for k in p.keys { if k.at.contains(x, y) { return .Some((k.x, WHOLE)) } }
+            let far = std.f32.hypot(x - p.mx, y - p.my)
+            if far < p.hole - 2.0 || far > p.out + 4.0 { return .None }
+            let turn = std.f32.atan2(y - p.my, x - p.mx)
+            if turn < -TAU / 4.0 { turn += TAU }
+            for s in p.slices { if turn >= s.from && turn < s.to { return .Some((s.x, WHOLE)) } }
+            return .None
+        }
+        _ => {}
+    }
+    let flat = p.spec.form is .Bar
+    // The names beside and under the bars belong to them.
+    if flat { if y < p.at.y || y >= p.at.y + p.at.h || x < 0.0 || x > p.w { return .None } } else if x < p.at.x || x >= p.at.x + p.at.w || y < p.at.y - 14.0 || y > p.at.y + p.at.h + 26.0 { return .None }
+    let i = std.num.min(((if flat { y - p.at.y } else { x - p.at.x }) / p.slot).to_u64(), p.data.xs.len() - 1)
+    let part = WHOLE
+    if p.spec.form is .Line {
+        let near: f32 = 16.0
+        if p.lines.len() > 1 { for l in p.lines { if l.at(i) is .Some(d) { let off = std.f32.abs(d.py - y); if off < near { near = off; part = l.part } } } }
+    } else {
+        for k in p.first[i]..p.first[i + 1] { let r = p.bars[k].at; if if flat { x >= r.x - 1.0 && x <= r.x + r.w + 1.0 && (p.stacked() || (y >= r.y && y <= r.y + r.h)) } else { y >= r.y - 1.0 && y <= r.y + r.h + 1.0 && (p.stacked() || (x >= r.x && x <= r.x + r.w)) } { part = p.bars[k].part } }
+    }
+    .Some((i, part))
+}
+
+/// A line's point at a place along it.
+pub fn Line.at(l: Line, x: u64) -> Option<Dot> {
+    let lo: u64 = 0
+    let hi = l.dots.len()
+    while lo < hi { let m = (lo + hi) / 2; if l.dots[m].x < x { lo = m + 1 } else { hi = m } }
+    if lo < l.dots.len() && l.dots[lo].x == x { .Some(l.dots[lo].clone()) } else { .None }
+}
+
+/// The rows behind a bar or one part of it.
+pub fn Plot.rows(p: Plot, x: u64, part: u64) -> Vec<u64> {
+    if p.spec.form is .Number { return p.data.all.rows.clone() }
+    if x >= p.data.whole.len() { return [] }
+    if part == WHOLE || p.data.cells.is_empty() { p.data.whole[x].rows.clone() } else { p.data.cells[x][part].rows.clone() }
+}
+
+/// What a bar or one part of it is called, in words.
+pub fn Plot.name(p: Plot, x: u64, part: u64) -> str {
+    if x >= p.data.xs.len() { return p.title.clone() }
+    if part == WHOLE || part >= p.data.parts.len() { p.data.xs[x].name.clone() } else { "${p.data.xs[x].name}, ${p.data.parts[part].name}" }
+}

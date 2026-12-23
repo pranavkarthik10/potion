@@ -1,0 +1,211 @@
+/// Draws a chart: paint and text first, then lines and slices, then what is said about the place under
+/// the pointer.
+namespace potion.view
+
+/// A series's colour, and the same while the pointer is on it.
+priv fn series(p: Pen, tint: str) -> ui.Color { potion.theme.named(p.dark, tint) ?? p.ink.soft }
+priv fn vivid(p: Pen, tint: str, on: bool) -> ui.Color { let c = series(p, tint); if on { c.mix_srgb(if p.dark { p.ink.on_accent } else { p.ink.text }, 0.16) } else { c } }
+
+/// A bar with its far end rounded.
+priv fn stick(mut v: ui.View<potion.app.Msg>, b: potion.plot.Bar, x: f32, y: f32, color: ui.Color) {
+    // On the pixels of the screen, so that the two pieces of it have the same edges.
+    let r = ui.Rect.new(std.f32.round((x + b.at.x) * 2.0) / 2.0 - x, std.f32.round((y + b.at.y) * 2.0) / 2.0 - y, std.f32.round(b.at.w * 2.0) / 2.0, std.f32.round(b.at.h * 2.0) / 2.0)
+    let long = if b.end is .Left | .Right { r.w } else { r.h }
+    let wide = if b.end is .Left | .Right { r.h } else { r.w }
+    let round = std.num.min(std.num.min(4.0, wide / 2.0), long / 2.0)
+    if b.end is .None || round < 1.0 { fill(mut v, x + r.x, y + r.y, r.w, r.h, color, 0.0); return }
+    fill(mut v, x + r.x, y + r.y, r.w, r.h, color, round)
+    // The end it stands on is square.
+    match b.end {
+        .Up => fill(mut v, x + r.x, y + r.y + r.h - round, r.w, round, color, 0.0)
+        .Down => fill(mut v, x + r.x, y + r.y, r.w, round, color, 0.0)
+        .Right => fill(mut v, x + r.x, y + r.y, round, r.h, color, 0.0)
+        _ => fill(mut v, x + r.x + r.w - round, y + r.y, round, r.h, color, 0.0)
+    }
+}
+
+priv fn chart(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32, tall: f32) {
+    let .Some(c) = f.plot else { return }
+    let hot: Option<(u64, u64)> = if s.drag is .None { if potion.grid.hit_in(s, at, s.x, s.y) is .Mark { x: i, part } { .Some((i, part)) } else { .None } } else { .None }
+    if c.empty != "" {
+        write(mut v, c.title, x, y + 4.0, c.w, 22.0, p.ink.soft, 13.0, ui.FACE_REGULAR)
+        write_mid(mut v, c.empty, x, y + c.h / 2.0 + 8.0, c.w, 24.0, p.ink.soft, 14.0, ui.FACE_REGULAR)
+        mark(mut v, "chart.bar", .Symbol, x + c.w / 2.0 - 14.0, y + c.h / 2.0 - 26.0, 28.0, p.ink.faint)
+        return
+    }
+    let form = c.spec.form
+    if !(form is .Number) {
+        let left = if c.data.undated > 0 { "${c.title} · ${c.data.undated} without a date" } else { c.title.clone() }
+        write(mut v, left, x, y + 4.0, 600.0, 22.0, p.ink.soft, 13.0, ui.FACE_REGULAR)
+    }
+    if hot is .Some((i, _)) { if form is .Column | .Bar {
+        if form is .Bar { fill(mut v, x, y + c.at.y + i.to_f32() * c.slot, c.w, c.slot, p.ink.hover.with_alpha(0.7), 4.0) } else { fill(mut v, x + c.at.x + i.to_f32() * c.slot, y + c.at.y - 4.0, c.slot, c.at.h + 4.0, p.ink.hover.with_alpha(0.7), 4.0) }
+    } }
+    if form is .Number && hot is .Some(_) { fill(mut v, x + c.at.x, y + c.at.y, c.at.w, c.at.h, p.ink.hover, 8.0) }
+    for g in c.grid { fill(mut v, x + g.x, y + g.y, g.w, g.h, p.ink.rule, 0.0) }
+    for b in c.bars {
+        if x + b.at.x > 3000.0 || x + b.at.x + b.at.w < 0.0 || y + b.at.y > tall || y + b.at.y + b.at.h < 0.0 { continue }
+        let on = if hot is .Some((i, part)) { i == b.x && (part == b.part || part == potion.plot.WHOLE) } else { false }
+        stick(mut v, b, x, y, vivid(p, b.tint, on))
+    }
+    // The line values are measured from, over the bars that stand on it.
+    if form is .Column | .Line { fill(mut v, x + c.at.x, y + c.base, c.at.w, 1.0, p.ink.faint, 0.0) }
+    if form is .Bar { fill(mut v, x + c.base, y + c.at.y, 1.0, c.at.h, p.ink.faint, 0.0) }
+    if form is .Line && hot is .Some((i, _)) { fill(mut v, x + c.at.x + (i.to_f32() + 0.5) * c.slot - 0.5, y + c.at.y - 6.0, 1.0, c.at.h + 6.0, p.ink.faint, 0.0) }
+    keys(p, mut v, c, x, y, hot)
+    for w in c.words {
+        if x + w.at.x > 3000.0 || x + w.at.x + w.at.w < 0.0 || y + w.at.y > tall || y + w.at.y + w.at.h < 0.0 { continue }
+        if w.strong && w.pt < 20.0 && !(form is .Donut) {
+            // No line of the grid runs through a value.
+            let wide = v.measure_text(w.text, ui.Font.sized(w.pt, ui.FACE_REGULAR)) + 6.0
+            let left = x + w.at.x + (if w.side is .Middle { (w.at.w - wide) / 2.0 } else { -3.0 })
+            fill(mut v, left, y + w.at.y + 2.0, wide, w.at.h - 4.0, p.ink.paper, 0.0)
+            if hot is .Some((i, _)) { let mid = (if form is .Bar { w.at.y + 9.0 - c.at.y } else { w.at.x + w.at.w / 2.0 - c.at.x }) / c.slot; if mid >= i.to_f32() && mid < i.to_f32() + 1.0 { fill(mut v, left, y + w.at.y + 2.0, wide, w.at.h - 4.0, p.ink.hover.with_alpha(0.7), 0.0) } }
+        }
+        let ink = if w.strong { p.ink.text } else { p.ink.soft }
+        let face = if w.pt > 20.0 { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+        match w.side {
+            .Left => write(mut v, w.text, x + w.at.x, y + w.at.y, w.at.w, w.at.h, ink, w.pt, face)
+            .Middle => write_mid(mut v, w.text, x + w.at.x, y + w.at.y, w.at.w, w.at.h, ink, w.pt, face)
+            .Right => write_right(mut v, w.text, x + w.at.x, y + w.at.y, w.at.w, w.at.h, ink, w.pt, face)
+        }
+    }
+    if form is .Line { curves(p, mut v, c, x, y, hot) }
+    if form is .Donut { ring(p, mut v, c, x, y, hot) }
+    if hot is .Some((i, part)) { if !(form is .Number) { said(s, p, mut v, at, c, t, i, part, x, y, tall) } }
+}
+
+/// The names of the parts, or of the slices with what each is worth.
+priv fn keys(p: Pen, mut v: ui.View<potion.app.Msg>, c: potion.plot.Plot, x: f32, y: f32, hot: Option<(u64, u64)>) {
+    let ring = c.spec.form is .Donut
+    for k in c.keys {
+        let kx = x + k.at.x
+        let ky = y + k.at.y
+        if ring && hot is .Some((i, _)) { if i == k.x { fill(mut v, kx - 8.0, ky, k.at.w + 16.0, k.at.h, p.ink.hover, 5.0) } }
+        fill(mut v, kx, ky + k.at.h / 2.0 - 5.0, 10.0, 10.0, series(p, k.tint), 3.0)
+        write(mut v, k.name, kx + 17.0, ky, k.at.w - 17.0, k.at.h, p.ink.text, if ring { 13.0 } else { 12.0 }, ui.FACE_REGULAR)
+        if !ring { continue }
+        write_right(mut v, k.share, kx, ky, k.at.w, k.at.h, p.ink.soft, 13.0, ui.FACE_REGULAR)
+        write_right(mut v, k.note, kx, ky, k.at.w - 60.0, k.at.h, p.ink.text, 13.0, ui.FACE_REGULAR)
+    }
+}
+
+/// Most pieces of line in one canvas, which has room for twice as many triangles under them.
+priv const PIECES: u64 = 60
+
+/// Every line, over as many canvases as it takes.
+priv fn strokes(p: Pen, mut v: ui.View<potion.app.Msg>, c: potion.plot.Plot, w: f32, h: f32, hot: Option<(u64, u64)>) {
+    v.stack("lines", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let n: u64 = 0
+        for l in c.lines {
+            let on = if hot is .Some((_, part)) { part == l.part && l.part != potion.plot.WHOLE } else { false }
+            for run in l.runs {
+                let from: u64 = 0
+                while from + 1 < run.len() {
+                    let to = std.num.min(from + PIECES, run.len() - 1)
+                    piece_of(mut v, n, w, h, c, run[from..to + 1], series(p, l.tint), on)
+                    n += 1
+                    from = to
+                }
+            }
+        }
+    }
+}
+
+priv fn piece_of(mut v: ui.View<potion.app.Msg>, n: u64, w: f32, h: f32, c: potion.plot.Plot, run: [(f32, f32)], ink: ui.Color, on: bool) {
+    let wash = ink.with_alpha(if c.lines.len() > 1 { 0.10 } else { 0.16 })
+    v.canvas_static("c$n", ui.Size { w, h }) { mut g =>
+        for i in 0..run.len() - 1 {
+            let a = ui.canvas.Pt.new(run[i].0, run[i].1)
+            let b = ui.canvas.Pt.new(run[i + 1].0, run[i + 1].1)
+            if c.spec.area {
+                let low = ui.canvas.Pt.new(b.x, c.base)
+                g.tri_solid(a, b, low, wash, 0)
+                g.tri_solid(a, low, ui.canvas.Pt.new(a.x, c.base), wash, 0)
+            }
+            g.line(a, b, ui.canvas.StrokeStyle { width: if on { 3.0 } else { 2.0 }, ink, caps: ui.CAP_ROUND })
+        }
+    }
+}
+
+priv fn curves(p: Pen, mut v: ui.View<potion.app.Msg>, c: potion.plot.Plot, x: f32, y: f32, hot: Option<(u64, u64)>) {
+    let w = c.at.x + c.at.w + 8.0
+    let h = c.at.y + c.at.h + 8.0
+    let dots = c.data.xs.len() <= 40
+    at_point(mut v, x, y, w, h) { mut v => strokes(p, mut v, c, w, h, hot) }
+    for l in c.lines {
+        let ink = series(p, l.tint)
+        // A point on its own has no line to show it.
+        if dots { for d in l.dots { fill(mut v, x + d.px - 3.0, y + d.py - 3.0, 6.0, 6.0, ink, 3.0) } }
+        else { for run in l.runs { if run.len() == 1 { fill(mut v, x + run[0].0 - 2.0, y + run[0].1 - 2.0, 4.0, 4.0, ink, 2.0) } } }
+        if hot is .Some((i, _)) { if l.at(i) is .Some(d) { outline(mut v, x + d.px - 5.0, y + d.py - 5.0, 10.0, 10.0, ink, p.ink.paper, 2.0, 5.0) } }
+    }
+}
+
+priv fn ring(p: Pen, mut v: ui.View<potion.app.Msg>, c: potion.plot.Plot, x: f32, y: f32, hot: Option<(u64, u64)>) {
+    let room = c.out + 6.0
+    let size = room * 2.0
+    at_point(mut v, x + c.mx - room, y + c.my - room, size, size) { mut v => slices(p, mut v, c, room, hot) }
+}
+
+priv fn slices(p: Pen, mut v: ui.View<potion.app.Msg>, c: potion.plot.Plot, room: f32, hot: Option<(u64, u64)>) {
+    v.canvas_static("ring", ui.Size { w: room * 2.0, h: room * 2.0 }) { mut g =>
+        let thick = c.out - c.hole
+        let mid = c.hole + thick / 2.0
+        // A line of space between slices, unless there is only one.
+        let gap = if c.slices.len() > 1 { 1.0 / mid } else { 0.0 }
+        for k in c.slices {
+            let on = if hot is .Some((i, _)) { i == k.x } else { false }
+            let thin = k.to - k.from < gap * 3.0
+            g.arc(ui.canvas.Pt.new(room, room), mid, if thin { k.from } else { k.from + gap }, if thin { k.to } else { k.to - gap }, ui.canvas.StrokeStyle { width: if on { thick + 6.0 } else { thick }, ink: vivid(p, k.tint, on) })
+        }
+    }
+}
+
+/// The exact values at the pointer, in a small box beside it.
+priv fn said(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, c: potion.plot.Plot, t: potion.table.Table, i: u64, part: u64, x: f32, y: f32, tall: f32) {
+    let port = potion.grid.port(s, at)
+    // The pointer, told from the same corner as the chart.
+    let px = x + s.x - port.x
+    let py = y + s.y - port.y
+    let lines: Vec<(str, str, str, bool)> = []
+    let d = c.data
+    if d.parts.is_empty() { lines.push((c.spec.measure(t), potion.chart.told(c.spec, t, d.whole[i].v, 6), d.xs[i].tint.clone(), false)) }
+    else {
+        for k in 0..d.parts.len() {
+            let v = d.cells[i][k].v
+            if v is .None && part != k { continue }
+            lines.push((d.parts[k].name.clone(), potion.chart.told(c.spec, t, if v is .None && c.spec.adds() { Option<f64>.Some(0.0) } else { v }, 6), d.parts[k].tint.clone(), part == k))
+        }
+        if c.spec.adds() { lines.push((c.spec.measure(t), potion.chart.told(c.spec, t, d.whole[i].v, 6), "", false)) }
+    }
+    let n = d.whole[i].rows.len()
+    let foot = if c.spec.how == "count" { "" } else { "$n ${if n == 1 { "page" } else { "pages" }}" }
+    let w: f32 = std.num.min(v.measure_text(d.xs[i].name, ui.Font.sized(12.5, ui.FACE_MEDIUM)), 260.0)
+    for (name, value, _, _) in lines { w = std.num.max(w, std.num.min(v.measure_text(name, ui.Font.sized(12.5, ui.FACE_REGULAR)), 180.0) + v.measure_text(value, ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 40.0) }
+    w += 24.0
+    let h = 34.0 + lines.len().to_f32() * 21.0 + (if foot != "" { 21.0 } else { 0.0 })
+    // Whichever side of the pointer has room, and never off the bottom.
+    let edge = x + port.left - port.x + port.w
+    let bx = std.num.max(if px + 16.0 + w > edge - 8.0 { px - 14.0 - w } else { px + 16.0 }, 0.0)
+    let by = std.num.max(std.num.min(py - h / 2.0, std.num.min(tall, y + c.h) - h - 4.0), 0.0)
+    let name = cut(mut v, d.xs[i].name, w - 20.0, 12.5, ui.FACE_MEDIUM)
+    let texts: Vec<str> = []
+    for (one, _, _, _) in lines { texts.push(cut(mut v, one, 180.0, 12.5, ui.FACE_REGULAR)) }
+    v.col("said", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: bx, top: by, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.ink.card), radius: 8.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.16 })
+        v.stack("box", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+            write(mut v, name, 12.0, 6.0, w - 16.0, 21.0, p.ink.text, 12.5, ui.FACE_MEDIUM)
+            for k in 0..lines.len() {
+                let ly = 28.0 + k.to_f32() * 21.0
+                let (_, value, tint, on) = lines[k].clone()
+                if on { fill(mut v, 5.0, ly, w - 10.0, 21.0, p.ink.hover, 4.0) }
+                if tint != "" { fill(mut v, 12.0, ly + 6.5, 8.0, 8.0, series(p, tint), 2.5) }
+                write(mut v, texts[k], 27.0, ly, 190.0, 21.0, p.ink.soft, 12.5, ui.FACE_REGULAR)
+                write_right(mut v, value, 0.0, ly, w - 12.0, 21.0, p.ink.text, 12.5, ui.FACE_MEDIUM)
+            }
+            if foot != "" { write(mut v, foot, 27.0, 28.0 + lines.len().to_f32() * 21.0, w - 30.0, 21.0, p.ink.soft, 12.5, ui.FACE_REGULAR) }
+            v.spacer("sp", .Fill, .Fill)
+        }
+    }
+}

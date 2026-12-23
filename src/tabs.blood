@@ -46,7 +46,10 @@ pub fn settings(t: potion.table.Table, k: u64) -> Menu {
     m.add(.Rename, "Rename…", "pencil", false)
     m.open("Layout")
     for w in potion.views.shapes() { m.add(.Layout(w.clone()), potion.views.shape_name(w), potion.views.symbol(w), v.wire == w) }
+    // Only one that Notion made has what a chart needs.
+    if potion.chart.kept(v) { m.add(.Layout("chart"), "Chart", potion.views.symbol("chart"), v.wire == "chart") }
     m.close()
+    if p.shape is .Chart { chart_lines(mut m, t, v); return m }
     m.open("Properties")
     let on: Vec<u64> = []
     for (c, _w, _r) in p.columns(t) { on.push(c) }
@@ -82,11 +85,29 @@ pub fn settings(t: potion.table.Table, k: u64) -> Menu {
     m.open("Filter"); filter_lines(mut m, t, v); m.close()
     m.open("Sort"); sort_lines(mut m, t, p); m.close()
     m.rule()
+    view_lines(mut m)
+    m
+}
+
+/// What a chart shows, and what can be changed about it here.
+priv fn chart_lines(mut m: Menu, t: potion.table.Table, v: potion.views.View) {
+    let s = potion.chart.read(v.format)
+    s.fit(t)
+    m.open("Chart")
+    if s.why != "" { m.off(s.why) } else { m.off(potion.chart.form_name(s.form)); m.off(s.title(t)) }
+    if !s.odd.is_empty() { let names: str = ""; for k in s.odd { if names != "" { names.push(", ") }; names.push(k) }; m.off("Not drawn here: $names") }
+    m.off("Its chart settings are changed in Notion")
+    m.close()
+    m.open("Filter"); filter_lines(mut m, t, v); m.close()
+    m.rule()
+    view_lines(mut m)
+}
+
+priv fn view_lines(mut m: Menu) {
     m.add(.Move(false), "Move Tab Left", "arrow.left", false)
     m.add(.Move(true), "Move Tab Right", "arrow.right", false)
     m.add(.Copy, "Duplicate View", "plus.square.on.square", false)
     m.add(.Delete, "Delete View…", "trash", false)
-    m
 }
 
 pub fn filters(t: potion.table.Table, k: u64) -> Menu { let m = Menu {}; filter_lines(mut m, t, t.views[k]); m }

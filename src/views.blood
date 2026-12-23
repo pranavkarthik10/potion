@@ -3,7 +3,7 @@
 namespace potion.views
 
 @derive(Copy, Eq)
-pub enum Shape { Table, Board, Gallery, List, Calendar, Timeline, Other }
+pub enum Shape { Table, Board, Gallery, List, Calendar, Timeline, Chart, Other }
 
 @derive(Eq, std.Json)
 pub struct View {
@@ -53,17 +53,18 @@ pub struct Plan {
 pub fn Plan.sum_of(p: Plan, id: str) -> str { if p.sums.find_index({ x => x.0 == id }) is .Some(i) { p.sums[i].1.clone() } else { "" } }
 
 pub fn shape_of(wire: str) -> Shape {
-    match wire { "table" => .Table, "board" => .Board, "gallery" => .Gallery, "list" => .List, "calendar" => .Calendar, "timeline" => .Timeline, _ => .Other }
+    match wire { "table" => .Table, "board" => .Board, "gallery" => .Gallery, "list" => .List, "calendar" => .Calendar, "timeline" => .Timeline, "chart" => .Chart, _ => .Other }
 }
 
+/// The layouts a view can be given here. A chart can be shown, but only Notion can make one.
 pub fn shapes() -> Vec<str> { ["table", "board", "gallery", "list", "calendar", "timeline"] }
 
 pub fn shape_name(wire: str) -> str {
-    match wire { "table" => "Table", "board" => "Board", "gallery" => "Gallery", "list" => "List", "calendar" => "Calendar", "timeline" => "Timeline", _ => "View" }
+    match wire { "table" => "Table", "board" => "Board", "gallery" => "Gallery", "list" => "List", "calendar" => "Calendar", "timeline" => "Timeline", "chart" => "Chart", _ => "View" }
 }
 
 pub fn symbol(wire: str) -> str {
-    match wire { "table" => "tablecells", "board" => "rectangle.split.3x1", "gallery" => "square.grid.2x2", "list" => "list.bullet", "calendar" => "calendar", "timeline" => "chart.bar.xaxis", _ => "square.dashed" }
+    match wire { "table" => "tablecells", "board" => "rectangle.split.3x1", "gallery" => "square.grid.2x2", "list" => "list.bullet", "calendar" => "calendar", "timeline" => "chart.bar.xaxis", "chart" => "chart.bar", _ => "square.dashed" }
 }
 
 pub fn View.title(v: View) -> str { if v.name.trim() != "" { v.name.clone() } else { shape_name(v.wire) } }
@@ -97,7 +98,8 @@ pub fn node(t: potion.tree.Tree) -> Node {
     Node { prop: t.word("property"), ask: f.word("operator"), want: wants(f.at("value")) }
 }
 
-priv fn group(f: potion.tree.Tree, by: str, slots: str, old: str) -> Option<Group> {
+/// What rows are grouped by: the setting under `by`, with the groups listed under `slots`.
+pub fn group(f: potion.tree.Tree, by: str, slots: str, old: str) -> Option<Group> {
     let g = f.at(by)
     let prop = if g.word("property") != "" { g.word("property") } else { old.clone() }
     if prop == "" { return .None }
@@ -128,7 +130,7 @@ pub fn View.plan(v: View) -> Plan {
     let main = q.at("filter")
     if !main.none() { p.filters.push(node(main)) }
     for x in f.at("property_filters").items() { p.filters.push(node(x.at("filter"))) }
-    p.group = if p.shape is .Board { group(f, "board_columns_by", "board_columns", q.word("group_by")) } else if p.shape is .Calendar | .Timeline { .None } else { group(f, "collection_group_by", "collection_groups", "") }
+    p.group = if p.shape is .Board { group(f, "board_columns_by", "board_columns", q.word("group_by")) } else if p.shape is .Calendar | .Timeline | .Chart { .None } else { group(f, "collection_group_by", "collection_groups", "") }
     p.cover = f.at("gallery_cover").word("type")
     if p.cover == "property" { p.cover = "property:${f.at("gallery_cover").word("property")}" }
     if p.shape is .Board { let c = f.at("board_cover").word("type"); p.cover = if c == "property" { "property:${f.at("board_cover").word("property")}" } else { move c } }
@@ -473,6 +475,19 @@ pub fn View.rows(v: View, t: potion.table.Table, p: Plan, now: i64, stay: [str])
 
 pub struct Bucket { pub key: str = "", pub name: str = "", pub color: u64 = 0, pub hidden: bool = false, pub rows: Vec<u64> = [], pub choice: bool = false, pub tint: str = "", pub dot: bool = false }
 
+/// The day, week, month, quarter or year a day is in, as `(key, name)`. The key is its first day.
+pub fn dated_group(d: i64, by: str) -> (str, str) {
+    let day = date_of(d)
+    let first = std.time.add_days(day, 1 - day.day.to_i64())
+    match by {
+        "day" => (iso(d), potion.when.pretty(iso(d)))
+        "week" => { let w = d - weekday(d).to_i64(); (iso(w), "${potion.when.pretty(iso(w))} – ${potion.when.pretty(iso(w + 6))}") }
+        "year" => ("${day.year}", "${day.year}")
+        "quarter" => { let q = (day.month.to_u64() - 1) / 3; (std.time.format_date(std.time.add_months(first, (q * 3).to_i64() + 1 - day.month.to_i64())), "Q${q + 1} ${day.year}") }
+        _ => (std.time.format_date(first), "${std.time.month_long(day.month)} ${day.year}")
+    }
+}
+
 /// The group a row is in, as `(key, name)`. A row with several choices is in several.
 priv fn keys_of(t: potion.table.Table, r: u64, c: u64, by: str, now: i64) -> Vec<(str, str)> {
     let col = t.columns[c]
@@ -487,20 +502,11 @@ priv fn keys_of(t: potion.table.Table, r: u64, c: u64, by: str, now: i64) -> Vec
     }
     if dated(col) {
         let .Some(d) = day_in(cell) else { return [("", "")] }
-        let day = date_of(d)
-        let first = std.time.days_from_civil(std.time.add_days(day, 1 - day.day.to_i64()))
-        return [match by {
-            "day" => (iso(d), potion.when.pretty(iso(d)))
-            "week" => { let w = d - weekday(d).to_i64(); (iso(w), "${potion.when.pretty(iso(w))} – ${potion.when.pretty(iso(w + 6))}") }
-            "year" => ("${day.year}", "${day.year}")
-            "month" => (iso(first), "${std.time.month_long(day.month)} ${day.year}")
-            _ => {
-                let gap = d - now
-                if gap == 0 { ("0", "Today") } else if gap == -1 { ("-1", "Yesterday") } else if gap == 1 { ("1", "Tomorrow") } else if gap < 0 && gap >= -7 { ("-7", "Last 7 days") }
-                else if gap > 0 && gap <= 7 { ("7", "Next 7 days") } else if gap < 0 && gap >= -30 { ("-30", "Last 30 days") } else if gap > 0 && gap <= 30 { ("30", "Next 30 days") }
-                else { (iso(first), "${std.time.month_long(day.month)} ${day.year}") }
-            }
-        }]
+        if one_of(by, ["day", "week", "month", "quarter", "year"]) { return [dated_group(d, by)] }
+        let gap = d - now
+        return [if gap == 0 { ("0", "Today") } else if gap == -1 { ("-1", "Yesterday") } else if gap == 1 { ("1", "Tomorrow") } else if gap < 0 && gap >= -7 { ("-7", "Last 7 days") }
+            else if gap > 0 && gap <= 7 { ("7", "Next 7 days") } else if gap < 0 && gap >= -30 { ("-30", "Last 30 days") } else if gap > 0 && gap <= 30 { ("30", "Next 30 days") }
+            else { dated_group(d, "month") }]
     }
     if by == "alphabet_prefix" { let a = std.text.upper(cell[0..cell.next_grapheme(0)].clone()); return [(a.clone(), a.clone())] }
     [(cell.clone(), cell.clone())]

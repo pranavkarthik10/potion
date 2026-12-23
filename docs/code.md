@@ -13,11 +13,15 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/around.blood` | Everything around a page. |
 | `src/around_view.blood` | The part of the view around a page. |
 | `src/base.blood` | The databases behind what is open. |
+| `src/behind.blood` | The rows behind a bar, a point or a slice of a chart. |
 | `src/bench.blood` | Times this app's own steps on your real pages. |
 | `src/bin.blood` | The Trash. |
 | `src/bin_view.blood` | How the Trash looks. |
 | `src/blocks.blood` | What the pointer, keys and menus do to blocks. |
 | `src/buttons.blood` | Buttons in pages and in databases. |
+| `src/chart.blood` | What a chart view asks for, and the numbers that answer it. |
+| `src/chart_view.blood` | Draws a chart. |
+| `src/charted.blood` | A made-up database with charts of every kind, to look at and to test with. |
 | `src/clash.blood` | Changes made to the same thing both here and in Notion. |
 | `src/cmd.blood` | Everything a menu, shortcut or button can ask for, by number, and the menus that list them. |
 | `src/code.blood` | Finds the words, strings, numbers and comments in code, to colour them. |
@@ -64,6 +68,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/pattern.blood` | The part of regular expressions people use in formulas. |
 | `src/people.blood` | Who is in a workspace, only to be looked at. |
 | `src/picker.blood` | The panel that asks for one thing. |
+| `src/plot.blood` | Where everything in a chart goes. |
 | `src/pop.blood` | The list that opens over a page to pick or set something of a database. |
 | `src/poplines.blood` | What each list of the popover has in it. |
 | `src/popview.blood` | Draws the lists and the calendar of `pop.blood`. |

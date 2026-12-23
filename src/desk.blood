@@ -101,6 +101,8 @@ pub fn State.reface(mut s: State) -> bool needs { potion.layout.Metrics } {
     if s.is_table() {
         let simple = if s.lib.live.get_view(s.open) is .Some(x) { x.simple } else { false }
         let ask = s.frame_ask("", 0, s.body_w() - potion.grid.GUT * 2.0, simple)
+        // Only a chart is as high as the window.
+        if potion.alter.current(s.desk.t, ask.home, ask.tab) is .Some(k) { if s.desk.t.views[k].wire == "chart" { ask.tall = std.num.max(s.body_h() - 72.0, 260.0); ask.key.push(" ${ask.tall}") } }
         if s.hub.faces.get_view("") is .Some(f) && f.key == ask.key { return false }
         let b = std.mem.take(mut s.hub.broken)
         let f = potion.face.lay(s.desk.t, ask, mut b)

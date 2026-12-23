@@ -30,7 +30,8 @@ Shorter is better. Measured on one Mac, an M5 Pro, on December 23, 2026, against
 - **Pages:** text and its styles, headings, lists, to-dos, toggles, callouts, columns, code, equations,
   simple tables, pictures, files, embeds and bookmarks. `/` and `@` menus, and blocks you can drag.
 - **Databases:** table, board, gallery, list, calendar and timeline, with filters, sorting, groups,
-  calculations, templates, rollups and formulas.
+  calculations, templates, rollups and formulas. Charts made in Notion are drawn too, but are made and set up
+  there.
 - **Around them:** tabs, quick find (⌘K) that looks inside pages, macOS Spotlight indexing (with a switch in
   Settings) and `potion://page/<id>` links, find in page, comments, page history, backlinks, the Trash, and
   export to HTML, Markdown and PDF.

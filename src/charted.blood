@@ -1,0 +1,101 @@
+/// A made-up database with charts of every kind, to look at and to test with.
+namespace potion.charted
+
+priv fn group(prop: str, kind: str, by: str) -> str { "{\"property\":\"$prop\",\"type\":\"$kind\"${if by == "" { "" } else { ",\"groupBy\":\"$by\"" }},\"sort\":{\"type\":\"${if kind == "select" { "manual" } else { "ascending" }}\"}}" }
+
+/// A chart's settings, with the names `chart.blood` looks for. `by` and `more` can be empty.
+pub fn format(kind: str, x: str, by: str, sum: str, more: str) -> str {
+    "{\"chart_config\":{\"type\":\"$kind\",\"dataConfig\":{\"type\":\"groups_reducer\"${if x == "" { "" } else { ",\"groupBy\":$x" }}${if by == "" { "" } else { ",\"stackBy\":$by" }},\"aggregationConfig\":{\"aggregation\":$sum}},\"chartFormat\":{${more}}}}"
+}
+
+pub fn count() -> str { "{\"aggregator\":\"count\"}" }
+pub fn of(how: str, prop: str) -> str { "{\"aggregator\":\"$how\",\"property\":\"$prop\"}" }
+pub fn status() -> str { group("st", "select", "") }
+pub fn kind() -> str { group("ki", "select", "") }
+pub fn time(by: str) -> str { group("da", "date", by) }
+pub fn city() -> str { group("ci", "text", "") }
+
+priv fn choice(name: str, tint: str) -> potion.table.Choice { potion.table.Choice { name: name.clone(), id: name.clone(), tint: tint.clone() } }
+
+/// `n` orders over a year and a half, the same every time.
+pub fn table(n: u64) -> potion.table.Table {
+    let t = potion.table.Table { title: "Orders", columns: [
+        potion.table.Column { name: "Name", id: "title", wire: "title", kind: .Text }
+        potion.table.Column { name: "Status", id: "st", wire: "select", kind: .Select, options: [choice("Not started", "default"), choice("In progress", "blue"), choice("Waiting for an answer from the supplier", "yellow"), choice("Done", "green")] }
+        potion.table.Column { name: "Kind", id: "ki", wire: "select", kind: .Select, options: [choice("Materials", "orange"), choice("Tools", "purple"), choice("Help", "pink")] }
+        potion.table.Column { name: "Cost", id: "nu", wire: "number", kind: .Number, face: potion.table.Face { format: "euro" } }
+        potion.table.Column { name: "Ordered", id: "da", wire: "date", kind: .Date }
+        potion.table.Column { name: "City", id: "ci", wire: "text", kind: .Text }
+    ] }
+    let st: [str; 7] = ["Done", "In progress", "Done", "Not started", "Waiting for an answer from the supplier", "Done", "In progress"]
+    let ki: [str; 5] = ["Materials", "Tools", "Materials", "Help", "Materials"]
+    let ci: [str; 11] = ["Lisbon", "Porto", "Braga", "Faro", "Évora", "Coimbra", "Aveiro", "Setúbal", "Lisbon", "Porto", "Llanfairpwllgwyngyllgogerychwyrndrobwll"]
+    let from = potion.views.day_in("2025-07-03") ?? 0
+    for i in 0..n {
+        let k = std.hash.xxh64("order $i", 7)
+        let wave = if i * 9 / std.num.max(n, 1) % 3 == 1 { 3u64 } else { 1 }
+        t.rows.push(potion.table.Row { id: "r$i", made: 1000 + i.to_i64(), cells: [
+            "Order ${i + 1}", st[k % 7].clone(), ki[k / 7 % 5].clone(), if k % 13 == 0 { "" } else { "${(k / 35 % 90 + 10) * wave}" }
+            if k % 17 == 0 { "" } else { potion.views.iso(from + (i * 540 / std.num.max(n, 1)).to_i64()) }, ci[k / 131 % 11].clone()
+        ] })
+    }
+    t
+}
+
+/// One chart by name: its settings.
+pub fn told(name: str) -> str {
+    match name {
+        "column" => format("column", status(), "", count(), "")
+        "stack" => format("column", time("month"), kind(), of("sum", "nu"), "")
+        "side" => format("column", status(), kind(), of("average", "nu"), "")
+        "bar" => format("bar", city(), "", of("sum", "nu"), "\"mainSort\":\"y-descending\"")
+        "bars" => format("bar", status(), kind(), count(), "")
+        "line" => format("line", time("month"), "", of("sum", "nu"), "")
+        "area" => format("line", time("week"), "", count(), "\"showArea\":true")
+        "lines" => format("line", time("quarter"), status(), count(), "")
+        "days" => format("column", time("day"), "", count(), "")
+        "daily" => format("line", time("day"), "", count(), "\"showArea\":true")
+        "donut" => format("donut", status(), "", count(), "")
+        "cities" => format("donut", city(), "", of("sum", "nu"), "")
+        "number" => format("number", "", "", of("sum", "nu"), "")
+        _ => format("radar", status(), "", count(), "")
+    }
+}
+
+/// `chart column` and so on, `chart column 5000` with that many orders, and `chart in column` in a page.
+pub fn stage(mut s: potion.app.State, scene: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let words: Vec<str> = []
+    for w in scene.split(" ") { words.push(w.clone()) }
+    let inside = words.contains("in")
+    let name: str = "column"
+    let n: u64 = 140
+    for w in words[1..] {
+        let many: Option<u64> = try std.num.parse_u64(w)
+        if many is .Some(k) { n = k } else if w != "in" { name = w.clone() }
+    }
+    let t = table(n)
+    t.views = [potion.views.View { id: "v1", wire: "chart", name: "Chart", format: told(name) }, potion.views.View { id: "v2", wire: "table", name: "All" }]
+    if !inside {
+        let note = s.lib.create(true, "", s.now.ns)
+        s.show(note)
+        s.desk.t = move t
+        s.desk.edits += 1
+        s.arrange()
+        return
+    }
+    potion.tour.stage(mut s, "tour")
+    // The page's own database gets the orders in place of its tasks.
+    for b in s.ed.blocks {
+        let .Some(d) = s.lib.live.get_view(b.target) else { continue }
+        if d.table is .None { continue }
+        for v in mut t.views { v.home = b.src.clone() }
+        let item: potion.notion.Item = d.to_owned()
+        item.table = .Some(t.clone())
+        item.print = 77
+        s.lib.put_live(move item)
+        break
+    }
+    s.arrange()
+    s.scroll = 330.0
+    s.arrange()
+}

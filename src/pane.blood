@@ -121,6 +121,7 @@ priv fn shape(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: s
         .Gallery => gallery(s, p, mut v, at, f, t, x, y, tall)
         .Calendar => calendar(s, p, mut v, at, f, t, x, y, tall)
         .Timeline => timeline(s, p, mut v, at, f, t, x, y, tall)
+        .Chart => chart(s, p, mut v, at, f, t, x, y, tall)
         .List => lines(s, p, mut v, at, f, t, x, y, tall)
         _ => { lines(s, p, mut v, at, f, t, x, y, tall); heads(s, p, mut v, at, f, t, x, y) }
     }

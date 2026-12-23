@@ -1,0 +1,315 @@
+/// Charts: what their settings mean, what they come to, where everything goes, and that nothing done
+/// here changes a setting of theirs.
+namespace potion.chart_tests
+
+priv fn told(name: str) -> potion.chart.Spec { potion.chart.read(potion.charted.told(name)) }
+priv fn made(kind: str, x: str, by: str, sum: str, more: str) -> potion.chart.Spec { potion.chart.read(potion.charted.format(kind, x, by, sum, more)) }
+priv fn day(s: str) -> i64 { potion.views.day_in(s) ?? 0 }
+
+/// Six orders small enough to add up by hand.
+priv fn few() -> potion.table.Table {
+    let t = potion.charted.table(0)
+    let i: u64 = 0
+    for (st, ki, cost, when, city) in [("Done", "Tools", "10", "2026-01-31", "Porto"), ("Done", "Help", "20", "2026-02-01", "Lisbon"), ("In progress", "Tools", "4", "2026-04-01", "Lisbon"), ("", "Tools", "", "2026-04-30", ""), ("Done", "", "60", "", "Braga"), ("In progress", "Help", "-6", "2026-12-28", "Porto")] {
+        i += 1
+        t.rows.push(potion.table.Row { id: "r$i", cells: ["Order $i", st.clone(), ki.clone(), cost.clone(), when.clone(), city.clone()] })
+    }
+    t
+}
+
+priv fn work(t: potion.table.Table, s: potion.chart.Spec) -> potion.chart.Data {
+    let rows: Vec<u64> = []
+    for r in 0..t.rows.len() { rows.push(r) }
+    potion.chart.work(t, s, rows, day("2026-12-23"))
+}
+priv fn number(v: Option<f64>) -> str { if v is .Some(x) { potion.props.bare(x) } else { "-" } }
+/// Every bar and its value.
+priv fn bars(d: potion.chart.Data) -> str {
+    let out: str = ""
+    for i in 0..d.xs.len() { if i > 0 { out.push(", ") }; out.push("${d.xs[i].name} ${number(d.whole[i].v)}") }
+    out
+}
+priv fn come(kind: str, x: str, sum: str, more: str) -> str { bars(work(few(), made(kind, x, "", sum, more))) }
+
+test "each kind of chart is understood" {
+    for (name, form) in [("column", potion.chart.Form.Column), ("bar", potion.chart.Form.Bar), ("line", potion.chart.Form.Line), ("donut", potion.chart.Form.Donut), ("number", potion.chart.Form.Number)] {
+        let s = told(name)
+        assert s.why == "" && s.form == form && s.odd.is_empty()
+    }
+    let s = told("stack")
+    assert s.how == "sum" && s.of == "nu"
+    assert s.x is .Some(x) && x.prop == "da" && x.by == "month"
+    assert s.by is .Some(b) && b.prop == "ki"
+    assert told("bar").order is .Large && told("area").area && !told("line").area
+    assert told("stack").title(few()) == "Sum of Cost by Ordered and Kind" && told("column").title(few()) == "Count by Status"
+}
+
+test "a chart that isn't understood says so and isn't drawn" {
+    let two = "{\"a\":{\"aggregator\":\"sum\",\"property\":\"nu\"},\"b\":{\"aggregator\":\"count\"}}"
+    for f in [
+        "", "{}", "{\"chart_config\":{}}"
+        potion.charted.told("radar")
+        potion.charted.format("column", "", "", potion.charted.count(), "")
+        potion.charted.format("column", potion.charted.status(), "", two, "")
+        // Two groupings with nothing to say which of them names the bars.
+        "{\"chart_config\":{\"type\":\"column\",\"a\":${potion.charted.status()},\"b\":${potion.charted.kind()}}}"
+        "{\"chart_config\":{\"type\":\"column\",\"a\":${potion.charted.status()},\"stackBy\":${potion.charted.kind()},\"b\":${potion.charted.city()}}}"
+    ] { assert potion.chart.read(f).why != "" }
+    // Settings that are fine, for a table without what they are about.
+    for s in [made("column", "{\"property\":\"gone\",\"type\":\"select\"}", "", potion.charted.count(), ""), made("column", potion.charted.status(), "", potion.charted.of("sum", "gone"), ""), made("column", potion.charted.status(), "", potion.charted.of("sum", "ci"), ""), made("column", potion.charted.status(), "", potion.charted.of("sideways", "nu"), "")] {
+        let k = s.clone()
+        assert k.why == ""
+        k.fit(few())
+        assert k.why != ""
+    }
+    // What isn't known is listed, unless it is off.
+    let s = made("column", potion.charted.status(), "", potion.charted.count(), "\"goalLine\":40,\"smooth\":false")
+    assert s.why == "" && s.odd.len() == 1 && s.odd[0] == "goalLine"
+}
+
+test "bars count and work out" {
+    let st = potion.charted.status()
+    assert come("column", st, potion.charted.count(), "") == "No Status 1, Not started 0, In progress 2, Waiting for an answer from the supplier 0, Done 3"
+    for (how, want) in [("sum", "No Status 0, Not started 0, In progress -2, Waiting for an answer from the supplier 0, Done 90"), ("average", "No Status -, Not started -, In progress -1, Waiting for an answer from the supplier -, Done 30"), ("median", "No Status -, Not started -, In progress -1, Waiting for an answer from the supplier -, Done 20"), ("min", "No Status -, Not started -, In progress -6, Waiting for an answer from the supplier -, Done 10"), ("max", "No Status -, Not started -, In progress 4, Waiting for an answer from the supplier -, Done 60")] {
+        assert come("column", st, potion.charted.of(how, "nu"), "") == want
+    }
+    let all = work(few(), told("number"))
+    assert all.xs.is_empty() && number(all.all.v) == "88" && all.all.rows.len() == 6
+}
+
+test "days are put in months, quarters and years, and quiet ones are kept" {
+    let n = potion.charted.count()
+    assert come("column", potion.charted.time("quarter"), n, "") == "Q1 2026 2, Q2 2026 2, Q3 2026 0, Q4 2026 1, No Ordered 1"
+    assert come("column", potion.charted.time("year"), n, "") == "2026 5, No Ordered 1"
+    let months = work(few(), made("column", potion.charted.time("month"), "", n, ""))
+    assert months.xs.len() == 13 && months.xs[2].name == "March 2026" && number(months.whole[2].v) == "0" && months.whole[3].rows.len() == 2
+    let days = work(few(), made("column", potion.charted.time("day"), "", n, ""))
+    assert days.xs.len() == 333 && days.xs[1].key == "2026-02-01"
+    let weeks = work(few(), made("column", potion.charted.time("week"), "", n, ""))
+    // The first of February was a Sunday, which starts a week.
+    assert weeks.whole[0].rows.len() == 1 && weeks.xs[1].key == "2026-02-01" && weeks.xs.len() == 50
+    // A line has no place for what has no date.
+    let line = work(few(), made("line", potion.charted.time("quarter"), "", n, ""))
+    assert bars(line) == "Q1 2026 2, Q2 2026 2, Q3 2026 0, Q4 2026 1" && line.undated == 1
+    let bare = "{\"property\":\"da\",\"type\":\"date\",\"groupBy\":\"quarter\",\"hideEmptyGroups\":true}"
+    assert come("line", bare, n, "") == "Q1 2026 2, Q2 2026 2, Q4 2026 1"
+}
+
+priv fn by(w: str) -> str { "\"mainSort\":\"$w\"" }
+
+test "bars go in the order asked for" {
+    let sum = potion.charted.of("sum", "nu")
+    let ci = potion.charted.city()
+    assert come("bar", ci, sum, by("x-ascending")) == "Braga 60, Lisbon 24, Porto 4, No City 0"
+    assert come("bar", ci, sum, by("x-descending")) == "Porto 4, Lisbon 24, Braga 60, No City 0"
+    assert come("bar", ci, sum, by("y-ascending")) == "No City 0, Porto 4, Lisbon 24, Braga 60"
+    assert come("bar", ci, sum, by("y-descending")) == "Braga 60, Lisbon 24, Porto 4, No City 0"
+    // Quarters by name are quarters in order.
+    assert come("bar", potion.charted.time("quarter"), sum, by("x-descending")) == "Q4 2026 -6, Q3 2026 0, Q2 2026 4, Q1 2026 30, No Ordered 60"
+}
+
+test "hidden groups are left out" {
+    let slots = "\"chart_groups\":[{\"property\":\"st\",\"value\":{\"type\":\"select\",\"value\":\"Done\"}},{\"property\":\"st\",\"hidden\":true,\"value\":{\"type\":\"select\",\"value\":\"In progress\"}},{\"property\":\"st\",\"hidden\":true,\"value\":{\"type\":\"select\"}}]"
+    let d = work(few(), made("column", potion.charted.status(), "", potion.charted.count(), slots))
+    assert d.xs[0].name == "Done" && !d.xs.any({ x => x.name == "In progress" || x.key == "" })
+}
+
+test "parts add up to their bar" {
+    let t = potion.charted.table(500)
+    let d = work(t, told("stack"))
+    assert d.parts.len() == 3 && d.xs.len() > 12
+    for i in 0..d.xs.len() {
+        let sum: f64 = 0.0
+        let rows: u64 = 0
+        for c in d.cells[i] { sum += c.v ?? 0.0; rows += c.rows.len() }
+        assert number(.Some(sum)) == number(d.whole[i].v) && rows == d.whole[i].rows.len()
+    }
+}
+
+test "more slices than colours are gathered, and nothing is lost" {
+    let t = potion.charted.table(500)
+    for i in 0..500u64 { t.rows[i].cells[5] = "Town ${i % 23}" }
+    let d = work(t, told("cities"))
+    assert d.xs.len() == potion.chart.MOST + 1 && d.xs[7].key == potion.chart.REST && d.xs[7].name == "16 others"
+    let sum: f64 = 0.0
+    for w in d.whole { sum += w.v ?? 0.0 }
+    assert number(.Some(sum)) == number(d.all.v)
+    // Every one of them has a colour of its own.
+    for i in 0..d.xs.len() { for j in 0..i { assert d.xs[i].tint != d.xs[j].tint } }
+}
+
+priv fn said(lo: f64, hi: f64, n: u64, whole: bool) -> str {
+    let out: str = ""
+    for x in potion.chart.scale(lo, hi, n, whole) { if out != "" { out.push(" ") }; out.push(potion.props.bare(x)) }
+    out
+}
+
+test "the scale has round numbers around what it shows" {
+    assert said(0.0, 61.0, 7, true) == "0 10 20 30 40 50 60 70"
+    assert said(0.0, 2.0, 7, true) == "0 1 2"
+    assert said(0.0, 0.3, 3, false) == "0 0.1 0.2 0.3"
+    assert said(-30.0, 90.0, 4, false) == "-50 0 50 100"
+    assert said(0.0, 0.0, 5, true) == "0 1"
+    let t = few()
+    let s = told("bar")
+    assert potion.chart.told(s, t, .Some(1234.5), 2) == "€1,234.50" && potion.chart.told(s, t, .None, 2) == "No value"
+    assert potion.chart.brief(s, t, 1500.0) == "€1,500" && potion.chart.brief(s, t, 1.5e6) == "€1.5M" && potion.chart.brief(told("column"), t, 12000.0) == "12K"
+}
+
+test "a point on a chart gives its bar and the rows behind it" {
+    provide { potion.layout.Metrics.Fixed } {
+        let t = potion.charted.table(140)
+        for name in ["column", "stack", "side", "bar", "bars"] {
+            let p = potion.plot.lay(t, told(name), work(t, told(name)), 700.0, 400.0, false)
+            assert p.empty == "" && !p.bars.is_empty()
+            for b in p.bars {
+                // Every bar is inside the chart and is found by its middle.
+                assert b.at.x >= p.at.x - 0.5 && b.at.y >= p.at.y - 0.5 && b.at.x + b.at.w <= p.at.x + p.at.w + 0.5 && b.at.y + b.at.h <= p.at.y + p.at.h + 0.5
+                assert p.hit(b.at.x + b.at.w / 2.0, b.at.y + b.at.h / 2.0) == .Some((b.x, b.part))
+                assert !p.rows(b.x, b.part).is_empty()
+            }
+            assert p.hit(-50.0, 10.0) is .None && p.hit(300.0, 5000.0) is .None
+        }
+        let ring = potion.plot.lay(t, told("donut"), work(t, told("donut")), 700.0, 400.0, false)
+        let n: u64 = 0
+        for s in ring.slices {
+            let mid = (s.from + s.to) / 2.0
+            let r = (ring.out + ring.hole) / 2.0
+            assert ring.hit(ring.mx + r * std.f32.cos(mid), ring.my + r * std.f32.sin(mid)) == .Some((s.x, potion.plot.WHOLE))
+            n += ring.rows(s.x, potion.plot.WHOLE).len()
+        }
+        assert n == 140 && ring.hit(ring.mx, ring.my) is .None
+        let line = potion.plot.lay(t, told("lines"), work(t, told("lines")), 700.0, 400.0, false)
+        for l in line.lines { for d in l.dots { assert line.hit(d.px, d.py) is .Some((i, _)) && i == d.x } }
+        let one = potion.plot.lay(t, told("number"), work(t, told("number")), 700.0, 400.0, true)
+        assert one.rows(0, potion.plot.WHOLE).len() == 140
+    }
+}
+
+test "charts with nothing in them say why" {
+    provide { potion.layout.Metrics.Fixed } {
+        let none = potion.charted.table(0)
+        for name in ["column", "bar", "line", "donut", "number", "stack"] { assert potion.plot.lay(none, told(name), work(none, told(name)), 700.0, 400.0, false).empty == "No pages to show" }
+        let t = few()
+        for r in mut t.rows { r.cells[3] = ""; r.cells[4] = "" }
+        assert potion.plot.lay(t, told("line"), work(t, told("line")), 700.0, 400.0, false).empty != ""
+        assert potion.plot.lay(t, told("side"), work(t, told("side")), 700.0, 400.0, false).empty == "Nothing to work out yet"
+        assert potion.plot.lay(t, told("cities"), work(t, told("cities")), 200.0, 200.0, true).empty != ""
+    }
+}
+
+test "thousands of rows are charted whole" {
+    provide { potion.layout.Metrics.Fixed } {
+        let t = potion.charted.table(8000)
+        for name in ["stack", "lines", "daily", "cities"] {
+            let p = potion.plot.lay(t, told(name), work(t, told(name)), 900.0, 500.0, false)
+            assert p.empty == "" && p.data.all.rows.len() == 8000
+            let n = p.data.undated
+            for w in p.data.whole { n += w.rows.len() }
+            assert n == 8000
+        }
+    }
+}
+
+// ---- in the app
+
+priv fn q(s: str) -> str { std.json.encode(s.clone()) }
+
+/// A chart's settings with things in them this app knows nothing about.
+priv fn odd() -> str { "{\"collection_pointer\":{\"id\":\"cc\"},\"chart_config\":{\"type\":\"column\",\"dataConfig\":{\"type\":\"groups_reducer\",\"groupBy\":{\"property\":\"st\",\"type\":\"select\",\"sort\":{\"type\":\"manual\"}},\"aggregationConfig\":{\"aggregation\":{\"aggregator\":\"count\"},\"seriesFormat\":{\"later\":[1,2.50,null]}}},\"chartFormat\":{\"mystery\":{\"deep\":[true,1e3]}}},\"unknown_setting\":{\"keep\":[1,2.50]}}" }
+
+priv fn sample(format: str) -> str {
+    let l: str = ""
+    l.push("{\"t\":\"b\",\"id\":\"pp\",\"space\":\"s\",\"kind\":\"page\",\"up\":\"s\",\"within\":\"space\",\"kids\":\"[\\\"db\\\"]\",\"props\":\"{\\\"title\\\":[[\\\"Home\\\"]]}\",\"made\":5,\"edited\":6}\n")
+    l.push("{\"t\":\"b\",\"id\":\"db\",\"space\":\"s\",\"kind\":\"collection_view\",\"up\":\"pp\",\"within\":\"block\",\"coll\":\"cc\",\"views\":\"[\\\"v1\\\",\\\"v2\\\"]\",\"format\":\"{\\\"collection_pointer\\\":{\\\"id\\\":\\\"cc\\\"}}\",\"made\":5,\"edited\":6}\n")
+    let schema = "{\"title\":{\"name\":\"Chore\",\"type\":\"title\"},\"st\":{\"name\":\"State\",\"type\":\"select\",\"options\":[{\"id\":\"o1\",\"value\":\"Todo\",\"color\":\"red\"},{\"id\":\"o2\",\"value\":\"Done\",\"color\":\"green\"}]}}"
+    l.push("{\"t\":\"c\",\"id\":\"cc\",\"space\":\"s\",\"up\":\"db\",\"name\":\"[[\\\"Chores\\\"]]\",\"schema\":${q(schema)},\"made\":5,\"edited\":6}\n")
+    l.push("{\"t\":\"v\",\"id\":\"v1\",\"space\":\"s\",\"kind\":\"chart\",\"up\":\"db\",\"name\":\"\",\"format\":${q(format)},\"query\":\"\",\"kids\":\"[]\"}\n")
+    l.push("{\"t\":\"v\",\"id\":\"v2\",\"space\":\"s\",\"kind\":\"table\",\"up\":\"db\",\"name\":\"All\",\"format\":\"{}\",\"query\":\"\",\"kids\":\"[]\"}\n")
+    for i in 1..10u64 {
+        let props = "{\"title\":[[\"Chore $i\"]],\"st\":[[\"${if i % 3 == 0 { "Todo" } else { "Done" }}\"]]}"
+        l.push("{\"t\":\"b\",\"id\":\"r$i\",\"space\":\"s\",\"kind\":\"page\",\"up\":\"cc\",\"within\":\"collection\",\"props\":${q(props)},\"made\":${100 + i},\"edited\":6}\n")
+    }
+    l
+}
+
+priv fn send(mut s: potion.app.State, move m: potion.app.Msg) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.app.on(mut s, move m, mut c)
+}
+priv fn begin(format: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.app.State {}
+    if (try potion.store.Library.open("/n")) is .Ok(l) { s.lib = l.clone() }
+    send(mut s, .Started)
+    potion.sync.wake(mut s)
+    let _ = s.lib.set_live(potion.notion.gather(sample(format), potion.notion.Over {}, []).items)
+    s.signed_in = true
+    s.net.user = "u"
+    send(mut s, .Body { ev: ui.InputEvent { kind: .Focus, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 832.0, 668.0), mods: ui.Mods {}, time_ns: 0 } })
+    s.show("ncc")
+    send(mut s, .Dismiss)
+    s
+}
+priv fn sent(s: potion.app.State) -> Vec<str> { let out: Vec<str> = []; for t in s.net.out { for o in t.ops { out.push(o.clone()) } }; out }
+/// The bars on show.
+priv fn drawn(s: potion.app.State) -> str { if s.face() is .Some(f) { if f.plot is .Some(p) { return bars(p.data) } }; "none" }
+
+test "a chart is drawn, follows its rows, and showing it sends nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin(odd())
+        assert drawn(s) == "Todo 3, Done 6"
+        let _ = s.save()
+        assert sent(s).is_empty()
+        s.desk.t.rows[2].cells[1] = "Done"
+        s.desk.edits += 1
+        send(mut s, .Dismiss)
+        assert drawn(s) == "Todo 2, Done 7"
+        assert s.save()
+        assert sent(s).len() == 1 && !sent(s)[0].contains("collection_view")
+    }
+}
+
+test "a chart that can't be read is a table with a note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let k = begin(potion.charted.told("radar"))
+        assert drawn(k) == "none" && k.face() is .Some(f) && f.note.contains("table") && f.rows.len() == 9
+        let _ = k.save()
+        assert sent(k).is_empty()
+    }
+}
+
+test "nothing done to a chart changes its settings" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin(odd())
+        let was = potion.tree.parse(s.desk.t.views[0].format).at("chart_config").write()
+        assert was.contains("2.50") && was.contains("1e3")
+        for a in [potion.tabs.Act.Filter { id: "st", ask: "enum_is", kind: "exact", text: "Done" }, potion.tabs.Act.Layout("table"), potion.tabs.Act.Layout("chart"), potion.tabs.Act.Layout("board"), potion.tabs.Act.Layout("chart"), potion.tabs.Act.Move(true)] {
+            s.net.out = []
+            potion.tabs.act(mut s, a.clone(), 0.0, 0.0)
+            send(mut s, .Dismiss)
+            assert s.save()
+            let ops = sent(s)
+            assert !ops.is_empty()
+            for o in ops { assert !o.contains("chart_config") && !o.contains("unknown_setting") }
+            let v = s.desk.t.views.find_index({ v => v.id == "v1" }) ?? 9
+            let f = potion.tree.parse(s.desk.t.views[v].format)
+            assert f.at("chart_config").write() == was && f.at("unknown_setting").write() == "{\"keep\":[1,2.50]}"
+        }
+        assert drawn(s) == "Todo 0, Done 6"
+        // A copy has all of them.
+        s.net.out = []
+        potion.tabs.act(mut s, .Copy, 0.0, 0.0)
+        send(mut s, .Dismiss)
+        assert s.save()
+        assert sent(s).any({ o => o.contains(was) })
+    }
+}
+
+priv fn offers(t: potion.table.Table, k: u64) -> bool { potion.tabs.settings(t, k).acts.any({ a => a is .Layout(w) && w == "chart" }) }
+
+test "a chart is offered only where Notion made one" {
+    let t = potion.charted.table(3)
+    t.views = [potion.views.View { id: "a", wire: "chart", format: potion.charted.told("stack") }, potion.views.View { id: "b", wire: "table", format: "{}" }, potion.views.View { id: "c", wire: "table", format: potion.charted.told("radar") }]
+    assert offers(t, 0) && !offers(t, 1) && !offers(t, 2)
+    assert !potion.tabs.makes().acts.any({ a => a is .Make(w) && w == "chart" })
+}
