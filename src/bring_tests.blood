@@ -275,3 +275,19 @@ test "letters are read in the ways files have them" {
     assert potion.letters.read(bom) == .Some("hi") && potion.letters.read(little) == .Some("hé") && potion.letters.read(bare) == .Some("hi")
     assert potion.letters.read(old) is .None && potion.letters.western(old) == "café"
 }
+
+test "the caption Notion's export writes twice comes in once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let text = "# Pier\n\n![A boat](pics/a.png)\n\nA boat\n\nA boat\n\nThe end"
+        put("/in/Pier fcfce72e8dc342a4be03bca328a90ed0.md", text)
+        put("/in/Mine.md", text.replace("Pier", "Mine"))
+        put("/in/pics/a.png", "not really a picture")
+        let w = potion.notion.World {}
+        let s = begin("/a", mut w)
+        all(mut s, mut w, ["/in/Pier fcfce72e8dc342a4be03bca328a90ed0.md", "/in/Mine.md"], into())
+        // Only the first line after it is Notion's. In a page from elsewhere every line is meant.
+        assert w.kids(kid(w, HOME, "Pier")).len() == 3
+        assert w.kids(kid(w, HOME, "Mine")).len() == 4
+    }
+}

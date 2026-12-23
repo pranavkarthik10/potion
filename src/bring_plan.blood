@@ -201,6 +201,8 @@ fn Plan.look(mut p: Plan) needs { std.sys.Fs, potion.mac.Mac } {
     for (name, dir) in names {
         if p.found.len() >= MOST { p.todo = []; p.lost.push("Only the first $MOST files were looked at"); return }
         let n = p.add("$at/$name", name, dir)
+        // What Notion puts around pages that are in no teamspace.
+        if dir && name == "Private & Shared" && p.found[k].loose { p.found[n].loose = true }
         p.found[k].kids.push(n)
     }
 }
@@ -223,7 +225,7 @@ fn Plan.read(mut p: Plan, k: u64, now: i64) needs { std.sys.Fs, potion.mac.Mac }
     let text = match words_in(f.path) { .Ok(t) => t, .Err(why) => { p.lost.push("${f.name} $why"); p.found[k].sort = .Other; p.found[k].told = true; return } }
     if text.trim() == "" && (f.sort == .Csv || f.sort == .Tsv) { p.lost.push("${f.name} is empty"); p.found[k].sort = .Other; p.found[k].told = true; return }
     match f.sort {
-        .Md => p.found[k].draft = .Some(potion.md.file(text))
+        .Md => { let d = potion.md.file(text); if f.id != "" { once(mut d) }; p.found[k].draft = .Some(move d) }
         .Html => p.found[k].draft = .Some(potion.md.html(text))
         .Words => p.found[k].draft = .Some(potion.md.words(text))
         _ => {
@@ -232,6 +234,16 @@ fn Plan.read(mut p: Plan, k: u64, now: i64) needs { std.sys.Fs, potion.mac.Mac }
         }
     }
     let _ = now
+}
+
+/// Notion writes what is said under a picture a second time, as a line after it.
+priv fn once(mut d: potion.md.Draft) {
+    let i: u64 = 1
+    while i < d.blocks.len() {
+        let said: str = if d.blocks[i - 1].art is .Some(a) { a.note.clone() } else { "" }
+        if said != "" && d.blocks[i].kind is .Body && d.blocks[i].text.trim() == said.trim() { let _ = try d.blocks.remove(i) }
+        i += 1
+    }
 }
 
 priv fn titled(f: Found) -> str { if f.stem == "" { "Untitled" } else { f.stem.clone() } }
