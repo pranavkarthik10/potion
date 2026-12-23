@@ -178,17 +178,19 @@ static void thin_pics(void) {
 // For shell.m: a picture kept earlier, or nil, and one to keep.
 NSData *rn_copy_pic(NSString *url) { return g_dir ? [NSData dataWithContentsOfFile:pic_file(url)] : nil; }
 void rn_copy_keep(NSString *url, NSData *data) {
-    if (!g_dir || !g_line || (long long)data.length > PIC_MOST) return;
-    dispatch_async(g_line, ^{
-        if (!g_dir || !g_write || room_left() < KEEP_FREE) return;
-        NSString *file = pic_file(url);
-        if (access(file.fileSystemRepresentation, F_OK) == 0) return;
-        count_pics();
-        if (![data writeToFile:file options:NSDataWritingAtomic error:nil]) return;
-        chmod(file.fileSystemRepresentation, 0600);
-        g_pics += (long long)data.length;
-        thin_pics();
-    });
+    @autoreleasepool {
+        if (!g_dir || !g_line || (long long)data.length > PIC_MOST) return;
+        dispatch_async(g_line, ^{
+            if (!g_dir || !g_write || room_left() < KEEP_FREE) return;
+            NSString *file = pic_file(url);
+            if (access(file.fileSystemRepresentation, F_OK) == 0) return;
+            count_pics();
+            if (![data writeToFile:file options:NSDataWritingAtomic error:nil]) return;
+            chmod(file.fileSystemRepresentation, 0600);
+            g_pics += (long long)data.length;
+            thin_pics();
+        });
+    }
 }
 BOOL rn_copy_has(NSString *url) { return g_dir && access(pic_file(url).fileSystemRepresentation, F_OK) == 0; }
 
@@ -220,55 +222,57 @@ static void put(NSString *tag, NSString *script, NSArray<NSString *> *with, BOOL
 // `what` is `open`, `put TAG`, `ask TAG`, `get`, `reply`, `wait`, `room`, `has`, `clear` or `shut`. Returns 1
 // with a result, 0 with none, or -1 with what went wrong.
 int32_t rn_store(const uint8_t *w, uint64_t wn, const uint8_t *q, uint64_t qn, const uint8_t *a, uint64_t an, const uint8_t *b, uint64_t bn, const uint8_t *c, uint64_t cn) {
-    NSString *what = text_of(w, wn), *sql = text_of(q, qn);
-    NSArray<NSString *> *with = @[text_of(a, an), text_of(b, bn), text_of(c, cn)];
-    if (!g_line) { g_line = dispatch_queue_create("potion.copy", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); g_said = [NSMutableArray array]; }
-    if ([what isEqualToString:@"reply"]) {
-        @synchronized(g_said) {
-            if (!g_said.count) return 0;
-            rn_give(g_said.firstObject);
-            [g_said removeObjectAtIndex:0];
+    @autoreleasepool {
+        NSString *what = text_of(w, wn), *sql = text_of(q, qn);
+        NSArray<NSString *> *with = @[text_of(a, an), text_of(b, bn), text_of(c, cn)];
+        if (!g_line) { g_line = dispatch_queue_create("potion.copy", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); g_said = [NSMutableArray array]; }
+        if ([what isEqualToString:@"reply"]) {
+            @synchronized(g_said) {
+                if (!g_said.count) return 0;
+                rn_give(g_said.firstObject);
+                [g_said removeObjectAtIndex:0];
+            }
+            return 1;
         }
+        if ([what isEqualToString:@"wait"]) { dispatch_sync(g_line, ^{}); return 1; }
+        if ([what isEqualToString:@"open"]) {
+            __block int32_t ok = 0;
+            __block BOOL made = NO;
+            dispatch_sync(g_line, ^{ shut(); g_dir = with[0]; g_schema = sql; g_most = with[1].longLongValue * 1000 * 1000; g_pics = -1; ok = open_copy(&made); });
+            give_text(made ? @"new" : @"old");
+            return ok;
+        }
+        if (!g_dir) return 0;
+        // An `ask` is the same as a `put`, but not all or nothing, which joining another file can't be.
+        if ([what hasPrefix:@"put"] || [what hasPrefix:@"ask"]) { put(what.length > 4 ? [what substringFromIndex:4] : @"", sql, with, [what hasPrefix:@"put"]); return 1; }
+        if ([what isEqualToString:@"has"]) return rn_copy_has(with[0]);
+        if ([what isEqualToString:@"room"]) {
+            // Counted behind the scenes, as this must not wait for what is being written.
+            if (g_pics < 0) dispatch_async(g_line, ^{ count_pics(); });
+            long long pics = MAX(g_pics, 0);
+            give_text([NSString stringWithFormat:@"%lld %lld %lld", db_size(), pics, room_left()]);
+            return 1;
+        }
+        if ([what isEqualToString:@"clear"] || [what isEqualToString:@"shut"]) {
+            BOOL again = [what isEqualToString:@"clear"];
+            __block int32_t ok = 1;
+            dispatch_sync(g_line, ^{
+                shut();
+                if (!again) { g_dir = nil; return; }
+                drop_files();
+                [NSFileManager.defaultManager removeItemAtPath:pic_dir() error:nil];
+                g_pics = -1;
+                BOOL made = NO;
+                ok = open_copy(&made);
+            });
+            @synchronized(g_said) { [g_said removeAllObjects]; }
+            return ok;
+        }
+        if (!g_read) return 0;
+        NSMutableData *out = [NSMutableData data];
+        int rc = run(g_read, sql, with, out);
+        if (rc != SQLITE_OK) { give_text(@(sqlite3_errmsg(g_read))); return -1; }
+        rn_give(out);
         return 1;
     }
-    if ([what isEqualToString:@"wait"]) { dispatch_sync(g_line, ^{}); return 1; }
-    if ([what isEqualToString:@"open"]) {
-        __block int32_t ok = 0;
-        __block BOOL made = NO;
-        dispatch_sync(g_line, ^{ shut(); g_dir = with[0]; g_schema = sql; g_most = with[1].longLongValue * 1000 * 1000; g_pics = -1; ok = open_copy(&made); });
-        give_text(made ? @"new" : @"old");
-        return ok;
-    }
-    if (!g_dir) return 0;
-    // An `ask` is the same as a `put`, but not all or nothing, which joining another file can't be.
-    if ([what hasPrefix:@"put"] || [what hasPrefix:@"ask"]) { put(what.length > 4 ? [what substringFromIndex:4] : @"", sql, with, [what hasPrefix:@"put"]); return 1; }
-    if ([what isEqualToString:@"has"]) return rn_copy_has(with[0]);
-    if ([what isEqualToString:@"room"]) {
-        // Counted behind the scenes, as this must not wait for what is being written.
-        if (g_pics < 0) dispatch_async(g_line, ^{ count_pics(); });
-        long long pics = MAX(g_pics, 0);
-        give_text([NSString stringWithFormat:@"%lld %lld %lld", db_size(), pics, room_left()]);
-        return 1;
-    }
-    if ([what isEqualToString:@"clear"] || [what isEqualToString:@"shut"]) {
-        BOOL again = [what isEqualToString:@"clear"];
-        __block int32_t ok = 1;
-        dispatch_sync(g_line, ^{
-            shut();
-            if (!again) { g_dir = nil; return; }
-            drop_files();
-            [NSFileManager.defaultManager removeItemAtPath:pic_dir() error:nil];
-            g_pics = -1;
-            BOOL made = NO;
-            ok = open_copy(&made);
-        });
-        @synchronized(g_said) { [g_said removeAllObjects]; }
-        return ok;
-    }
-    if (!g_read) return 0;
-    NSMutableData *out = [NSMutableData data];
-    int rc = run(g_read, sql, with, out);
-    if (rc != SQLITE_OK) { give_text(@(sqlite3_errmsg(g_read))); return -1; }
-    rn_give(out);
-    return 1;
 }

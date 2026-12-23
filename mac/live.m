@@ -13,6 +13,8 @@ NSString *rn_notion_cookie(NSString *host);
 void rn_notion_tell(NSString *text);
 static NSString *const STORE = @"msgstore.www.notion.so";
 
+// The toolkit runs the event loop itself and never empties the main thread's pool of temporary objects, so
+// everything here that runs on that thread has a pool of its own. Without one no socket is ever freed.
 @interface RNLive : NSObject
 @property(strong) NSURLSession *session;
 @property(strong) NSURLSessionWebSocketTask *task;
@@ -43,15 +45,15 @@ static RNLive *g_live;
             if (now == self.online) return;
             self.online = now;
             rn_notion_tell(now ? @"net 200\non" : @"net 200\noff");
-            if (now) { self.tries = 0; [self connect]; } else [self drop];
+            @autoreleasepool { if (now) { self.tries = 0; [self connect]; } else [self drop]; }
         });
         nw_path_monitor_start(_path);
         _beat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         dispatch_source_set_timer(_beat, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC), 15 * NSEC_PER_SEC, 2 * NSEC_PER_SEC);
-        // After a sleep the socket can look alive and be dead.
+        // After a sleep the socket can look alive and be dead. The store says `2` every so often and closes on
+        // anyone else who does, so silence is all there is to go by.
         dispatch_source_set_event_handler(_beat, ^{
-            if (self.task && NSDate.timeIntervalSinceReferenceDate - self.heard > 75) [self lost:self.task];
-            else if (self.open) [self put:@"2"];
+            @autoreleasepool { if (self.task && NSDate.timeIntervalSinceReferenceDate - self.heard > 75) [self lost:self.task]; }
         });
         dispatch_resume(_beat);
     }
@@ -91,16 +93,18 @@ static RNLive *g_live;
     [self drop];
     int wait = MIN(60, 1 << MIN(self.tries, 6));
     self.tries++;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self connect]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, wait * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ @autoreleasepool { [self connect]; } });
 }
 - (void)listen:(NSURLSessionWebSocketTask *)t {
     [t receiveMessageWithCompletionHandler:^(NSURLSessionWebSocketMessage *m, NSError *e) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (t != self.task) return;
-            if (e || !m) { [self lost:t]; return; }
-            self.heard = NSDate.timeIntervalSinceReferenceDate;
-            if (m.string.length) [self take:m.string];
-            if (t == self.task) [self listen:t];
+            @autoreleasepool {
+                if (t != self.task) return;
+                if (e || !m) { [self lost:t]; return; }
+                self.heard = NSDate.timeIntervalSinceReferenceDate;
+                if (m.string.length) [self take:m.string];
+                if (t == self.task) [self listen:t];
+            }
         });
     }];
 }
@@ -138,14 +142,16 @@ static RNLive *g_live;
 // What to listen for, one a line: a record's key, a space, and the version already here. Replaces
 // what was asked before. News comes through rn_notion_reply as `live 200`, a new line, key and version.
 void rn_live(const uint8_t *p, uint64_t n) {
-    if (!g_live) g_live = [RNLive new];
-    NSMutableDictionary *want = [NSMutableDictionary dictionary];
-    NSString *all = n ? [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] : @"";
-    for (NSString *line in [all componentsSeparatedByString:@"\n"]) {
-        NSRange gap = [line rangeOfString:@" "];
-        if (gap.location != NSNotFound) want[[line substringToIndex:gap.location]] = @([line substringFromIndex:gap.location + 1].longLongValue);
+    @autoreleasepool {
+        if (!g_live) g_live = [RNLive new];
+        NSMutableDictionary *want = [NSMutableDictionary dictionary];
+        NSString *all = n ? [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] : @"";
+        for (NSString *line in [all componentsSeparatedByString:@"\n"]) {
+            NSRange gap = [line rangeOfString:@" "];
+            if (gap.location != NSNotFound) want[[line substringToIndex:gap.location]] = @([line substringFromIndex:gap.location + 1].longLongValue);
+        }
+        g_live.want = want;
+        if (!want.count) { [g_live drop]; return; }
+        if (g_live.open) [g_live register]; else [g_live connect];
     }
-    g_live.want = want;
-    if (!want.count) { [g_live drop]; return; }
-    if (g_live.open) [g_live register]; else [g_live connect];
 }

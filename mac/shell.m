@@ -24,6 +24,10 @@ static NSString *str(const uint8_t *p, uint64_t n) {
     return [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] ?: @"";
 }
 
+// Runs a block on the main thread. The toolkit runs the event loop itself and never empties that thread's pool
+// of temporary objects, so blocks here, and every function Blood calls, have a pool of their own.
+static void on_main(dispatch_block_t work) { dispatch_async(dispatch_get_main_queue(), ^{ @autoreleasepool { work(); } }); }
+
 static void wake(void) {
     if (g_pipe[1] >= 0) (void)!write(g_pipe[1], "x", 1);
 }
@@ -128,68 +132,72 @@ static void fill(NSMenu *root, NSArray<NSString *> *lines, SEL action) {
 // toolkit already sends Edit shortcuts to the focused view, so these only queue a command.
 // Returns the pipe to watch, or -1.
 int32_t rn_start(const uint8_t *spec, uint64_t len) {
-    if (!NSApp || g_target) return g_pipe[0];
-    if (pipe(g_pipe) != 0) return -1;
-    for (int i = 0; i < 2; i++) {
-        fcntl(g_pipe[i], F_SETFL, O_NONBLOCK);
-        fcntl(g_pipe[i], F_SETFD, FD_CLOEXEC);
-    }
-    g_queue = [NSMutableArray array];
-    g_target = [RNTarget new];
-    put_look();
-    [NSApp addObserver:g_target forKeyPath:@"effectiveAppearance" options:0 context:NULL];
-
-    NSMenu *bar = NSApp.mainMenu;
-    NSMenu *app = bar.itemArray.firstObject.submenu;
-    NSMenuItem *about = [app insertItemWithTitle:@"About Potion" action:@selector(about:) keyEquivalent:@"" atIndex:0];
-    about.target = g_target;
-    [app insertItem:NSMenuItem.separatorItem atIndex:1];
-
-    NSMenu *made = [NSMenu new];
-    fill(made, [str(spec, len) componentsSeparatedByString:@"\n"], @selector(queued:));
-    for (NSMenuItem *top in made.itemArray.copy) {
-        [made removeItem:top];
-        if ([top.title isEqualToString:@"Potion"]) {
-            // What belongs in the app's own menu goes under "About".
-            NSInteger at = 2;
-            for (NSMenuItem *it in top.submenu.itemArray.copy) { [top.submenu removeItem:it]; [app insertItem:it atIndex:at++]; }
-            [app insertItem:NSMenuItem.separatorItem atIndex:at];
-            continue;
+    @autoreleasepool {
+        if (!NSApp || g_target) return g_pipe[0];
+        if (pipe(g_pipe) != 0) return -1;
+        for (int i = 0; i < 2; i++) {
+            fcntl(g_pipe[i], F_SETFL, O_NONBLOCK);
+            fcntl(g_pipe[i], F_SETFD, FD_CLOEXEC);
         }
-        NSInteger have = -1;
-        for (NSInteger i = 1; i < bar.numberOfItems; i++)
-            if ([[bar itemAtIndex:i].submenu.title isEqualToString:top.title]) have = i;
-        if (have >= 0 && [top.title isEqualToString:@"Edit"]) {
-            // Keep the toolkit's own Edit menu object, which it treats specially.
-            NSMenu *edit = [bar itemAtIndex:have].submenu;
-            [edit removeAllItems];
-            edit.autoenablesItems = NO;
-            for (NSMenuItem *it in top.submenu.itemArray.copy) { [top.submenu removeItem:it]; [edit addItem:it]; }
-        } else if (have >= 0) {
-            NSMenu *old = [bar itemAtIndex:have].submenu;
-            NSInteger at = 0;
-            for (NSMenuItem *it in top.submenu.itemArray.copy) { [top.submenu removeItem:it]; [old insertItem:it atIndex:at++]; }
-        } else {
-            BOOL file = [top.title isEqualToString:@"File"];
-            NSInteger view = bar.numberOfItems;
+        g_queue = [NSMutableArray array];
+        g_target = [RNTarget new];
+        put_look();
+        [NSApp addObserver:g_target forKeyPath:@"effectiveAppearance" options:0 context:NULL];
+
+        NSMenu *bar = NSApp.mainMenu;
+        NSMenu *app = bar.itemArray.firstObject.submenu;
+        NSMenuItem *about = [app insertItemWithTitle:@"About Potion" action:@selector(about:) keyEquivalent:@"" atIndex:0];
+        about.target = g_target;
+        [app insertItem:NSMenuItem.separatorItem atIndex:1];
+
+        NSMenu *made = [NSMenu new];
+        fill(made, [str(spec, len) componentsSeparatedByString:@"\n"], @selector(queued:));
+        for (NSMenuItem *top in made.itemArray.copy) {
+            [made removeItem:top];
+            if ([top.title isEqualToString:@"Potion"]) {
+                // What belongs in the app's own menu goes under "About".
+                NSInteger at = 2;
+                for (NSMenuItem *it in top.submenu.itemArray.copy) { [top.submenu removeItem:it]; [app insertItem:it atIndex:at++]; }
+                [app insertItem:NSMenuItem.separatorItem atIndex:at];
+                continue;
+            }
+            NSInteger have = -1;
             for (NSInteger i = 1; i < bar.numberOfItems; i++)
-                if ([[bar itemAtIndex:i].submenu.title isEqualToString:@"View"]) view = i;
-            [bar insertItem:top atIndex:file ? 1 : view];
+                if ([[bar itemAtIndex:i].submenu.title isEqualToString:top.title]) have = i;
+            if (have >= 0 && [top.title isEqualToString:@"Edit"]) {
+                // Keep the toolkit's own Edit menu object, which it treats specially.
+                NSMenu *edit = [bar itemAtIndex:have].submenu;
+                [edit removeAllItems];
+                edit.autoenablesItems = NO;
+                for (NSMenuItem *it in top.submenu.itemArray.copy) { [top.submenu removeItem:it]; [edit addItem:it]; }
+            } else if (have >= 0) {
+                NSMenu *old = [bar itemAtIndex:have].submenu;
+                NSInteger at = 0;
+                for (NSMenuItem *it in top.submenu.itemArray.copy) { [top.submenu removeItem:it]; [old insertItem:it atIndex:at++]; }
+            } else {
+                BOOL file = [top.title isEqualToString:@"File"];
+                NSInteger view = bar.numberOfItems;
+                for (NSInteger i = 1; i < bar.numberOfItems; i++)
+                    if ([[bar itemAtIndex:i].submenu.title isEqualToString:@"View"]) view = i;
+                [bar insertItem:top atIndex:file ? 1 : view];
+            }
         }
+        [NSApp activateIgnoringOtherApps:YES];
+        rn_take_drops();
+        return g_pipe[0];
     }
-    [NSApp activateIgnoringOtherApps:YES];
-    rn_take_drops();
-    return g_pipe[0];
 }
 
 // The next queued menu choice, or 0. Also empties the pipe.
 int32_t rn_next(void) {
-    char junk[64];
-    while (g_pipe[0] >= 0 && read(g_pipe[0], junk, sizeof junk) > 0) {}
-    if (g_queue.count == 0) return 0;
-    int32_t id = g_queue.firstObject.intValue;
-    [g_queue removeObjectAtIndex:0];
-    return id;
+    @autoreleasepool {
+        char junk[64];
+        while (g_pipe[0] >= 0 && read(g_pipe[0], junk, sizeof junk) > 0) {}
+        if (g_queue.count == 0) return 0;
+        int32_t id = g_queue.firstObject.intValue;
+        [g_queue removeObjectAtIndex:0];
+        return id;
+    }
 }
 
 // Finds a command wherever it is in the menus.
@@ -202,35 +210,39 @@ static void rekey(NSMenu *menu, NSDictionary<NSNumber *, NSString *> *keys) {
 
 // Changes the keys of the menu bar to those in `spec`, which is written as for rn_start.
 void rn_keys(const uint8_t *spec, uint64_t len) {
-    NSMutableDictionary *keys = [NSMutableDictionary dictionary];
-    for (NSString *line in [str(spec, len) componentsSeparatedByString:@"\n"]) {
-        NSArray<NSString *> *f = [line componentsSeparatedByString:@"|"];
-        if (f.count >= 5) keys[@(f[0].integerValue)] = f[2];
+    @autoreleasepool {
+        NSMutableDictionary *keys = [NSMutableDictionary dictionary];
+        for (NSString *line in [str(spec, len) componentsSeparatedByString:@"\n"]) {
+            NSArray<NSString *> *f = [line componentsSeparatedByString:@"|"];
+            if (f.count >= 5) keys[@(f[0].integerValue)] = f[2];
+        }
+        // One command's old key can be another's new one, so all are let go first.
+        NSMutableDictionary *none = [NSMutableDictionary dictionary];
+        for (NSNumber *k in keys) none[k] = @"";
+        rekey(NSApp.mainMenu, none);
+        rekey(NSApp.mainMenu, keys);
     }
-    // One command's old key can be another's new one, so all are let go first.
-    NSMutableDictionary *none = [NSMutableDictionary dictionary];
-    for (NSNumber *k in keys) none[k] = @"";
-    rekey(NSApp.mainMenu, none);
-    rekey(NSApp.mainMenu, keys);
 }
 
 // While on, the next key pressed is told as `around key` and does nothing else.
 void rn_listen(int32_t on) {
-    if (g_listener) { [NSEvent removeMonitor:g_listener]; g_listener = nil; }
-    if (!on) return;
-    (void)rn_notion_ready();
-    g_listener = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
-        if (e.isARepeat) return nil;
-        NSEventModifierFlags m = e.modifierFlags;
-        NSString *ch = [e charactersByApplyingModifiers:0].lowercaseString ?: @"";
-        // Keyboards in other scripts have the plain letters behind ⌘.
-        if (ch.length && [ch characterAtIndex:0] > 126 && [ch characterAtIndex:0] < 0xF700)
-            ch = [e charactersByApplyingModifiers:NSEventModifierFlagCommand].lowercaseString ?: ch;
-        NSString *mods = [NSString stringWithFormat:@"%@%@%@%@", m & NSEventModifierFlagCommand ? @"c" : @"", m & NSEventModifierFlagShift ? @"s" : @"",
-            m & NSEventModifierFlagOption ? @"o" : @"", m & NSEventModifierFlagControl ? @"^" : @""];
-        rn_notion_tell([NSString stringWithFormat:@"around key 200\n%@:%@", mods, ch]);
-        return nil;
-    }];
+    @autoreleasepool {
+        if (g_listener) { [NSEvent removeMonitor:g_listener]; g_listener = nil; }
+        if (!on) return;
+        (void)rn_notion_ready();
+        g_listener = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
+            if (e.isARepeat) return nil;
+            NSEventModifierFlags m = e.modifierFlags;
+            NSString *ch = [e charactersByApplyingModifiers:0].lowercaseString ?: @"";
+            // Keyboards in other scripts have the plain letters behind ⌘.
+            if (ch.length && [ch characterAtIndex:0] > 126 && [ch characterAtIndex:0] < 0xF700)
+                ch = [e charactersByApplyingModifiers:NSEventModifierFlagCommand].lowercaseString ?: ch;
+            NSString *mods = [NSString stringWithFormat:@"%@%@%@%@", m & NSEventModifierFlagCommand ? @"c" : @"", m & NSEventModifierFlagShift ? @"s" : @"",
+                m & NSEventModifierFlagOption ? @"o" : @"", m & NSEventModifierFlagControl ? @"^" : @""];
+            rn_notion_tell([NSString stringWithFormat:@"around key 200\n%@:%@", mods, ch]);
+            return nil;
+        }];
+    }
 }
 
 // Light, dark, or as the Mac is.
@@ -238,15 +250,17 @@ static void put_look(void) {
     if (!NSApp) return;
     NSApp.appearance = g_look == 1 ? [NSAppearance appearanceNamed:NSAppearanceNameAqua] : g_look == 2 ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua] : nil;
 }
-void rn_look(int32_t how) { g_look = how; put_look(); }
+void rn_look(int32_t how) { @autoreleasepool { g_look = how; put_look(); } }
 
 int32_t rn_dark(void) {
-    if (g_look) return g_look == 2;
-    // Before there is an app to ask, the setting itself says.
-    if (!NSApp) return [[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"];
-    NSAppearance *a = NSApp.effectiveAppearance;
-    return [[a bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]]
-        isEqualToString:NSAppearanceNameDarkAqua];
+    @autoreleasepool {
+        if (g_look) return g_look == 2;
+        // Before there is an app to ask, the setting itself says.
+        if (!NSApp) return [[NSUserDefaults.standardUserDefaults stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"];
+        NSAppearance *a = NSApp.effectiveAppearance;
+        return [[a bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]]
+            isEqualToString:NSAppearanceNameDarkAqua];
+    }
 }
 
 // A menu or dialog swallows the mouse-up that ends the click which opened it. Send one, so the view
@@ -263,17 +277,19 @@ static void release_mouse(NSWindow *w) {
 
 // Shows a menu at a point measured from the window's top left. Returns the chosen id, or 0.
 int32_t rn_menu(const uint8_t *spec, uint64_t len, float x, float y) {
-    NSWindow *w = front();
-    if (!w) return 0;
-    NSMenu *menu = [NSMenu new];
-    menu.autoenablesItems = NO;
-    fill(menu, [str(spec, len) componentsSeparatedByString:@"\n"], @selector(picked:));
-    g_picked = 0;
-    NSView *v = w.contentView;
-    NSPoint at = NSMakePoint(x, v.isFlipped ? y : v.bounds.size.height - y);
-    [menu popUpMenuPositioningItem:nil atLocation:at inView:v];
-    release_mouse(w);
-    return g_picked;
+    @autoreleasepool {
+        NSWindow *w = front();
+        if (!w) return 0;
+        NSMenu *menu = [NSMenu new];
+        menu.autoenablesItems = NO;
+        fill(menu, [str(spec, len) componentsSeparatedByString:@"\n"], @selector(picked:));
+        g_picked = 0;
+        NSView *v = w.contentView;
+        NSPoint at = NSMakePoint(x, v.isFlipped ? y : v.bounds.size.height - y);
+        [menu popUpMenuPositioningItem:nil atLocation:at inView:v];
+        release_mouse(w);
+        return g_picked;
+    }
 }
 
 static NSModalResponse run(NSAlert *a) {
@@ -283,136 +299,158 @@ static NSModalResponse run(NSAlert *a) {
     return r;
 }
 
-int32_t rn_zone(void) { set_result(NSTimeZone.localTimeZone.name); return 1; }
+int32_t rn_zone(void) { @autoreleasepool { set_result(NSTimeZone.localTimeZone.name); return 1; } }
 
 // Asks for one line of text. Returns 1 when accepted; read it with rn_result.
 int32_t rn_ask(const uint8_t *t, uint64_t tn, const uint8_t *n, uint64_t nn, const uint8_t *v, uint64_t vn, const uint8_t *o, uint64_t on) {
-    NSAlert *a = [NSAlert new];
-    a.messageText = str(t, tn);
-    a.informativeText = str(n, nn);
-    [a addButtonWithTitle:str(o, on)];
-    [a addButtonWithTitle:@"Cancel"];
-    NSTextField *f = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
-    f.stringValue = str(v, vn);
-    a.accessoryView = f;
-    a.window.initialFirstResponder = f;
-    if (run(a) != NSAlertFirstButtonReturn) return 0;
-    set_result(f.stringValue);
-    return 1;
+    @autoreleasepool {
+        NSAlert *a = [NSAlert new];
+        a.messageText = str(t, tn);
+        a.informativeText = str(n, nn);
+        [a addButtonWithTitle:str(o, on)];
+        [a addButtonWithTitle:@"Cancel"];
+        NSTextField *f = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
+        f.stringValue = str(v, vn);
+        a.accessoryView = f;
+        a.window.initialFirstResponder = f;
+        if (run(a) != NSAlertFirstButtonReturn) return 0;
+        set_result(f.stringValue);
+        return 1;
+    }
 }
 
 int32_t rn_confirm(const uint8_t *t, uint64_t tn, const uint8_t *n, uint64_t nn, const uint8_t *o, uint64_t on) {
-    NSAlert *a = [NSAlert new];
-    a.messageText = str(t, tn);
-    a.informativeText = str(n, nn);
-    NSButton *ok = [a addButtonWithTitle:str(o, on)];
-    ok.hasDestructiveAction = YES;
-    [a addButtonWithTitle:@"Cancel"];
-    return run(a) == NSAlertFirstButtonReturn;
+    @autoreleasepool {
+        NSAlert *a = [NSAlert new];
+        a.messageText = str(t, tn);
+        a.informativeText = str(n, nn);
+        NSButton *ok = [a addButtonWithTitle:str(o, on)];
+        ok.hasDestructiveAction = YES;
+        [a addButtonWithTitle:@"Cancel"];
+        return run(a) == NSAlertFirstButtonReturn;
+    }
 }
 
 // Picks a date. Returns 1 when chosen (`2026-12-22` in rn_result), 2 to clear it, 0 to leave it.
 int32_t rn_date(const uint8_t *v, uint64_t vn) {
-    NSDateFormatter *iso = [NSDateFormatter new];
-    iso.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-    iso.calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
-    iso.dateFormat = @"yyyy-MM-dd";
-    NSAlert *a = [NSAlert new];
-    a.messageText = @"Choose a Date";
-    [a addButtonWithTitle:@"Set Date"];
-    [a addButtonWithTitle:@"Cancel"];
-    [a addButtonWithTitle:@"Clear"];
-    NSDatePicker *p = [NSDatePicker new];
-    p.datePickerStyle = NSDatePickerStyleClockAndCalendar;
-    p.datePickerElements = NSDatePickerElementFlagYearMonthDay;
-    p.dateValue = [iso dateFromString:str(v, vn)] ?: NSDate.date;
-    [p sizeToFit];
-    a.accessoryView = p;
-    NSModalResponse r = run(a);
-    if (r == NSAlertThirdButtonReturn) return 2;
-    if (r != NSAlertFirstButtonReturn) return 0;
-    set_result([iso stringFromDate:p.dateValue]);
-    return 1;
+    @autoreleasepool {
+        NSDateFormatter *iso = [NSDateFormatter new];
+        iso.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        iso.calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+        iso.dateFormat = @"yyyy-MM-dd";
+        NSAlert *a = [NSAlert new];
+        a.messageText = @"Choose a Date";
+        [a addButtonWithTitle:@"Set Date"];
+        [a addButtonWithTitle:@"Cancel"];
+        [a addButtonWithTitle:@"Clear"];
+        NSDatePicker *p = [NSDatePicker new];
+        p.datePickerStyle = NSDatePickerStyleClockAndCalendar;
+        p.datePickerElements = NSDatePickerElementFlagYearMonthDay;
+        p.dateValue = [iso dateFromString:str(v, vn)] ?: NSDate.date;
+        [p sizeToFit];
+        a.accessoryView = p;
+        NSModalResponse r = run(a);
+        if (r == NSAlertThirdButtonReturn) return 2;
+        if (r != NSAlertFirstButtonReturn) return 0;
+        set_result([iso stringFromDate:p.dateValue]);
+        return 1;
+    }
 }
 
 int32_t rn_save_to(const uint8_t *name, uint64_t n) {
-    NSSavePanel *p = [NSSavePanel savePanel];
-    p.nameFieldStringValue = str(name, n);
-    p.canCreateDirectories = YES;
-    NSWindow *w = front();
-    NSModalResponse r = [p runModal];
-    if (w) { [w makeKeyAndOrderFront:nil]; release_mouse(w); }
-    if (r != NSModalResponseOK || !p.URL.path) return 0;
-    set_result(p.URL.path);
-    return 1;
+    @autoreleasepool {
+        NSSavePanel *p = [NSSavePanel savePanel];
+        p.nameFieldStringValue = str(name, n);
+        p.canCreateDirectories = YES;
+        NSWindow *w = front();
+        NSModalResponse r = [p runModal];
+        if (w) { [w makeKeyAndOrderFront:nil]; release_mouse(w); }
+        if (r != NSModalResponseOK || !p.URL.path) return 0;
+        set_result(p.URL.path);
+        return 1;
+    }
 }
 
 uint64_t rn_result(uint8_t *out, uint64_t cap) {
-    uint64_t n = g_result.length;
-    if (out && n <= cap) [g_result getBytes:out length:n];
-    return n;
+    @autoreleasepool {
+        uint64_t n = g_result.length;
+        if (out && n <= cap) [g_result getBytes:out length:n];
+        return n;
+    }
 }
 
 // Web and mail links only, so a note cannot start a program or open a file.
 int32_t rn_open_url(const uint8_t *p, uint64_t n) {
-    NSURL *u = [NSURL URLWithString:str(p, n)];
-    NSString *s = u.scheme.lowercaseString;
-    if (![@[@"http", @"https", @"mailto"] containsObject:s ?: @""]) return 0;
-    return [NSWorkspace.sharedWorkspace openURL:u];
+    @autoreleasepool {
+        NSURL *u = [NSURL URLWithString:str(p, n)];
+        NSString *s = u.scheme.lowercaseString;
+        if (![@[@"http", @"https", @"mailto"] containsObject:s ?: @""]) return 0;
+        return [NSWorkspace.sharedWorkspace openURL:u];
+    }
 }
 
 void rn_reveal(const uint8_t *p, uint64_t n) {
-    NSURL *u = [NSURL fileURLWithPath:str(p, n)];
-    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[u]];
+    @autoreleasepool {
+        NSURL *u = [NSURL fileURLWithPath:str(p, n)];
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[u]];
+    }
 }
 
 int32_t rn_copy(const uint8_t *p, uint64_t n) {
-    NSPasteboard *b = NSPasteboard.generalPasteboard;
-    [b clearContents];
-    return [b setString:str(p, n) forType:NSPasteboardTypeString];
+    @autoreleasepool {
+        NSPasteboard *b = NSPasteboard.generalPasteboard;
+        [b clearContents];
+        return [b setString:str(p, n) forType:NSPasteboardTypeString];
+    }
 }
 
 int32_t rn_paste(void) {
-    NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
-    if (!s) return 0;
-    set_result(s);
-    return 1;
+    @autoreleasepool {
+        NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        if (!s) return 0;
+        set_result(s);
+        return 1;
+    }
 }
 
 void rn_beep(void) { NSBeep(); }
 
 // Dragging and double-clicking the empty part of the toolbar, as on any Mac window.
 void rn_title_bar(int32_t clicks) {
-    NSWindow *w = front();
-    if (!w) return;
-    if (clicks >= 2) {
-        NSString *does = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
-        if ([does isEqualToString:@"Minimize"]) [w performMiniaturize:nil];
-        else if (![does isEqualToString:@"None"]) [w performZoom:nil];
-        return;
+    @autoreleasepool {
+        NSWindow *w = front();
+        if (!w) return;
+        if (clicks >= 2) {
+            NSString *does = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+            if ([does isEqualToString:@"Minimize"]) [w performMiniaturize:nil];
+            else if (![does isEqualToString:@"None"]) [w performZoom:nil];
+            return;
+        }
+        NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:w.mouseLocationOutsideOfEventStream
+            modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber
+            context:nil eventNumber:0 clickCount:1 pressure:1];
+        if (e) [w performWindowDragWithEvent:e];
+        release_mouse(w);
     }
-    NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:w.mouseLocationOutsideOfEventStream
-        modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber
-        context:nil eventNumber:0 clickCount:1 pressure:1];
-    if (e) [w performWindowDragWithEvent:e];
-    release_mouse(w);
 }
 
 // With POTION_TRACE set, prints how long after the program started it got here.
 void rn_trace(const uint8_t *label, uint64_t n) {
-    static int on = -1;
-    static double born = 0;
-    if (on < 0) {
-        on = getenv("POTION_TRACE") != NULL;
-        struct kinfo_proc me;
-        size_t size = sizeof me;
-        int name[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
-        if (sysctl(name, 4, &me, &size, NULL, 0) == 0) born = me.kp_proc.p_starttime.tv_sec + me.kp_proc.p_starttime.tv_usec / 1e6;
+    @autoreleasepool {
+        static int on = -1;
+        static double born = 0;
+        if (on < 0) {
+            on = getenv("POTION_TRACE") != NULL;
+            struct kinfo_proc me;
+            size_t size = sizeof me;
+            int name[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+            if (sysctl(name, 4, &me, &size, NULL, 0) == 0) born = me.kp_proc.p_starttime.tv_sec + me.kp_proc.p_starttime.tv_usec / 1e6;
+        }
+        if (!on) return;
+        struct timeval now;
+        gettimeofday(&now, NULL);
+        fprintf(stderr, "%9.2f ms  %.*s\n", (now.tv_sec + now.tv_usec / 1e6 - born) * 1000, (int)n, label);
     }
-    if (!on) return;
-    struct timeval now;
-    gettimeofday(&now, NULL);
-    fprintf(stderr, "%9.2f ms  %.*s\n", (now.tv_sec + now.tv_usec / 1e6 - born) * 1000, (int)n, label);
 }
 
 // Runs one query on a database it can only read, and leaves the first column of every row, one a
@@ -420,11 +458,13 @@ void rn_trace(const uint8_t *label, uint64_t n) {
 static int32_t run_sql(NSString *file, NSString *query, NSData **got);
 
 int32_t rn_sql(const uint8_t *path, uint64_t pn, const uint8_t *query, uint64_t qn) {
-    NSString *file = str(path, pn);
-    NSData *got = nil;
-    int32_t rc = run_sql(file, str(query, qn), &got);
-    if (got) g_result = got;
-    return rc;
+    @autoreleasepool {
+        NSString *file = str(path, pn);
+        NSData *got = nil;
+        int32_t rc = run_sql(file, str(query, qn), &got);
+        if (got) g_result = got;
+        return rc;
+    }
 }
 
 static int32_t run_sql(NSString *file, NSString *query, NSData **got) {
@@ -544,7 +584,7 @@ static BOOL notion_host(NSString *h) {
     [[self.session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
         NSString *text = err ? err.localizedDescription : ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"");
-        dispatch_async(dispatch_get_main_queue(), ^{
+        on_main(^{
             [self.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, text]];
             wake();
         });
@@ -562,34 +602,44 @@ NSString *rn_notion_cookie(NSString *host) {
     }
     return [NSHTTPCookie requestHeaderFieldsWithCookies:send][@"Cookie"];
 }
-void rn_notion_tell(NSString *text) { [g_notion.replies addObject:text]; wake(); }
+void rn_notion_tell(NSString *text) { @autoreleasepool { [g_notion.replies addObject:text]; wake(); } }
 
 // Whether there is a session: 1 or 0. The first call starts looking for one.
 int32_t rn_notion_ready(void) {
-    if (!g_notion) g_notion = [RNNotion new];
-    return g_notion.host != nil;
+    @autoreleasepool {
+        if (!g_notion) g_notion = [RNNotion new];
+        return g_notion.host != nil;
+    }
 }
 void rn_notion_sign_in(void) {
-    (void)rn_notion_ready();
-    [g_notion open];
+    @autoreleasepool {
+        (void)rn_notion_ready();
+        [g_notion open];
+    }
 }
 void rn_notion_sign_out(void) {
-    (void)rn_notion_ready();
-    WKHTTPCookieStore *store = WKWebsiteDataStore.defaultDataStore.httpCookieStore;
-    for (NSHTTPCookie *k in g_notion.cookies) [store deleteCookie:k completionHandler:nil];
+    @autoreleasepool {
+        (void)rn_notion_ready();
+        WKHTTPCookieStore *store = WKWebsiteDataStore.defaultDataStore.httpCookieStore;
+        for (NSHTTPCookie *k in g_notion.cookies) [store deleteCookie:k completionHandler:nil];
+    }
 }
 // Sends a request to one of Notion's own endpoints. The answer comes back through rn_notion_reply.
 int32_t rn_notion_post(const uint8_t *n, uint64_t nn, const uint8_t *b, uint64_t bn, const uint8_t *t, uint64_t tn) {
-    if (!rn_notion_ready()) return 0;
-    [g_notion post:str(n, nn) body:[NSData dataWithBytes:b length:bn] tag:str(t, tn)];
-    return 1;
+    @autoreleasepool {
+        if (!rn_notion_ready()) return 0;
+        [g_notion post:str(n, nn) body:[NSData dataWithBytes:b length:bn] tag:str(t, tn)];
+        return 1;
+    }
 }
 // Takes the next answer, as `tag status`, a new line, and the body.
 int32_t rn_notion_reply(void) {
-    if (!g_notion.replies.count) return 0;
-    set_result(g_notion.replies.firstObject);
-    [g_notion.replies removeObjectAtIndex:0];
-    return 1;
+    @autoreleasepool {
+        if (!g_notion.replies.count) return 0;
+        set_result(g_notion.replies.firstObject);
+        [g_notion.replies removeObjectAtIndex:0];
+        return 1;
+    }
 }
 
 // ---- pictures
@@ -653,7 +703,7 @@ static void show_pic(NSData *data, NSString *key, float max, float crop, float a
         if (image) { px = pixels_of(image, max, crop, at, &w, &h); CGImageRelease(image); }
         CFRelease(src);
     }
-    dispatch_async(dispatch_get_main_queue(), ^{
+    on_main(^{
         NSData *got = px;
         int gw = w, gh = h;
         if (!got) {
@@ -672,60 +722,66 @@ static void show_pic(NSData *data, NSString *key, float max, float crop, float a
 // One without a key is only kept for later, on this Mac.
 // Fetches a picture. An address starting with / is Notion's own. `crop` is height over width, or 0.
 void rn_pic(const uint8_t *u, uint64_t un, const uint8_t *k, uint64_t kn, float max, float crop, float at) {
-    static NSURLSession *session;
-    static RNRedirect *redirect;
-    if (!session) {
-        NSURLSessionConfiguration *c = NSURLSessionConfiguration.defaultSessionConfiguration;
-        c.HTTPShouldSetCookies = NO;
-        c.HTTPCookieStorage = nil;
-        c.timeoutIntervalForRequest = 30;
-        session = [NSURLSession sessionWithConfiguration:c];
-        redirect = [RNRedirect new];
-        if (!g_pics) g_pics = [NSMutableArray array];
-    }
-    NSString *where = str(u, un), *key = str(k, kn);
-    BOOL own = [where hasPrefix:@"/"];
-    NSString *kept = where;
-    if (own && rn_copy_has(kept)) {
-        if (key.length) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ NSData *d = rn_copy_pic(kept); if (d) show_pic(d, key, max, crop, at); });
-        return;
-    }
-    if (own) {
-        if (!rn_notion_ready()) return;
-        where = [NSString stringWithFormat:@"https://%@%@", g_notion.host, where];
-    }
-    NSURL *url = [NSURL URLWithString:where];
-    if (![url.scheme isEqualToString:@"https"]) return;
-    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url];
-    if (own) {
-        NSMutableArray *send = [NSMutableArray array];
-        for (NSHTTPCookie *c in g_notion.cookies) {
-            NSString *d = [c.domain hasPrefix:@"."] ? [c.domain substringFromIndex:1] : c.domain;
-            if ([g_notion.host isEqualToString:d] || [g_notion.host hasSuffix:[@"." stringByAppendingString:d]]) [send addObject:c];
+    @autoreleasepool {
+        static NSURLSession *session;
+        static RNRedirect *redirect;
+        if (!session) {
+            NSURLSessionConfiguration *c = NSURLSessionConfiguration.defaultSessionConfiguration;
+            c.HTTPShouldSetCookies = NO;
+            c.HTTPCookieStorage = nil;
+            c.timeoutIntervalForRequest = 30;
+            session = [NSURLSession sessionWithConfiguration:c];
+            redirect = [RNRedirect new];
+            if (!g_pics) g_pics = [NSMutableArray array];
         }
-        [r setValue:[NSHTTPCookie requestHeaderFieldsWithCookies:send][@"Cookie"] forHTTPHeaderField:@"Cookie"];
+        NSString *where = str(u, un), *key = str(k, kn);
+        BOOL own = [where hasPrefix:@"/"];
+        NSString *kept = where;
+        if (own && rn_copy_has(kept)) {
+            if (key.length) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ NSData *d = rn_copy_pic(kept); if (d) show_pic(d, key, max, crop, at); });
+            return;
+        }
+        if (own) {
+            if (!rn_notion_ready()) return;
+            where = [NSString stringWithFormat:@"https://%@%@", g_notion.host, where];
+        }
+        NSURL *url = [NSURL URLWithString:where];
+        if (![url.scheme isEqualToString:@"https"]) return;
+        NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url];
+        if (own) {
+            NSMutableArray *send = [NSMutableArray array];
+            for (NSHTTPCookie *c in g_notion.cookies) {
+                NSString *d = [c.domain hasPrefix:@"."] ? [c.domain substringFromIndex:1] : c.domain;
+                if ([g_notion.host isEqualToString:d] || [g_notion.host hasSuffix:[@"." stringByAppendingString:d]]) [send addObject:c];
+            }
+            [r setValue:[NSHTTPCookie requestHeaderFieldsWithCookies:send][@"Cookie"] forHTTPHeaderField:@"Cookie"];
+        }
+        NSURLSessionDataTask *task = [session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+            if (err || code != 200 || !data.length) return;
+            if (own) rn_copy_keep(kept, data);
+            if (key.length) show_pic(data, key, max, crop, at);
+        }];
+        task.delegate = redirect;
+        [task resume];
     }
-    NSURLSessionDataTask *task = [session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-        if (err || code != 200 || !data.length) return;
-        if (own) rn_copy_keep(kept, data);
-        if (key.length) show_pic(data, key, max, crop, at);
-    }];
-    task.delegate = redirect;
-    [task resume];
 }
 // Describes the next finished picture as `width height key`. Its pixels come from rn_pic_take.
 int32_t rn_pic_next(void) {
-    if (!g_pics.count) return 0;
-    NSDictionary *p = g_pics.firstObject;
-    set_result([NSString stringWithFormat:@"%@ %@ %@", p[@"w"], p[@"h"], p[@"key"]]);
-    return 1;
+    @autoreleasepool {
+        if (!g_pics.count) return 0;
+        NSDictionary *p = g_pics.firstObject;
+        set_result([NSString stringWithFormat:@"%@ %@ %@", p[@"w"], p[@"h"], p[@"key"]]);
+        return 1;
+    }
 }
 int32_t rn_pic_take(void) {
-    if (!g_pics.count) return 0;
-    g_result = g_pics.firstObject[@"px"];
-    [g_pics removeObjectAtIndex:0];
-    return 1;
+    @autoreleasepool {
+        if (!g_pics.count) return 0;
+        g_result = g_pics.firstObject[@"px"];
+        [g_pics removeObjectAtIndex:0];
+        return 1;
+    }
 }
 
 // ---- files
@@ -765,15 +821,17 @@ static NSString *told_files(NSArray<NSURL *> *urls) {
 
 // Asks for files. `pictures` keeps it to those. Returns 1, with the files in rn_result.
 int32_t rn_pick(int32_t pictures, int32_t many) {
-    NSOpenPanel *p = [NSOpenPanel openPanel];
-    p.allowsMultipleSelection = many != 0;
-    if (pictures) p.allowedContentTypes = @[UTTypeImage];
-    NSWindow *w = front();
-    NSModalResponse r = [p runModal];
-    if (w) { [w makeKeyAndOrderFront:nil]; release_mouse(w); }
-    if (r != NSModalResponseOK) return 0;
-    set_result(told_files(p.URLs));
-    return g_result.length > 0;
+    @autoreleasepool {
+        NSOpenPanel *p = [NSOpenPanel openPanel];
+        p.allowsMultipleSelection = many != 0;
+        if (pictures) p.allowedContentTypes = @[UTTypeImage];
+        NSWindow *w = front();
+        NSModalResponse r = [p runModal];
+        if (w) { [w makeKeyAndOrderFront:nil]; release_mouse(w); }
+        if (r != NSModalResponseOK) return 0;
+        set_result(told_files(p.URLs));
+        return g_result.length > 0;
+    }
 }
 
 // Files or a picture on a pasteboard. A picture that isn't a file yet becomes one.
@@ -795,8 +853,10 @@ static NSString *files_on(NSPasteboard *b) {
 }
 
 int32_t rn_paste_files(void) {
-    set_result(files_on(NSPasteboard.generalPasteboard));
-    return g_result.length > 0;
+    @autoreleasepool {
+        set_result(files_on(NSPasteboard.generalPasteboard));
+        return g_result.length > 0;
+    }
 }
 
 // Lies over the window and only takes drops: the mouse goes through it.
@@ -825,72 +885,80 @@ static NSMutableArray<NSString *> *g_drops;
 
 // Starts taking files dropped on the window.
 void rn_take_drops(void) {
-    NSView *root = front().contentView;
-    if (!root || g_drops) return;
-    g_drops = [NSMutableArray array];
-    RNDrop *v = [[RNDrop alloc] initWithFrame:root.bounds];
-    v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    [v registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
-    [root addSubview:v];
+    @autoreleasepool {
+        NSView *root = front().contentView;
+        if (!root || g_drops) return;
+        g_drops = [NSMutableArray array];
+        RNDrop *v = [[RNDrop alloc] initWithFrame:root.bounds];
+        v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [v registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
+        [root addSubview:v];
+    }
 }
 
 // The next thing that happened to a drag: `over`, `away` or `drop`, with where, then the files.
 int32_t rn_dropped(void) {
-    if (!g_drops.count) return 0;
-    set_result(g_drops.firstObject);
-    [g_drops removeObjectAtIndex:0];
-    return 1;
+    @autoreleasepool {
+        if (!g_drops.count) return 0;
+        set_result(g_drops.firstObject);
+        [g_drops removeObjectAtIndex:0];
+        return 1;
+    }
 }
 
 // Sends a file to the address Notion gave for it. `heads` has one `name: value` a line. The answer
 // comes back through rn_notion_reply.
 int32_t rn_put(const uint8_t *f, uint64_t fn, const uint8_t *u, uint64_t un, const uint8_t *h, uint64_t hn, const uint8_t *t, uint64_t tn) {
-    NSURL *url = [NSURL URLWithString:str(u, un)];
-    NSURL *file = [NSURL fileURLWithPath:str(f, fn)];
-    if (!g_notion || ![url.scheme isEqualToString:@"https"]) return 0;
-    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url];
-    r.HTTPMethod = @"PUT";
-    // A big file on a slow line is not a failure.
-    r.timeoutInterval = 600;
-    for (NSString *line in [str(h, hn) componentsSeparatedByString:@"\n"]) {
-        NSRange at = [line rangeOfString:@": "];
-        if (at.location == NSNotFound) continue;
-        NSString *name = [line substringToIndex:at.location];
-        // The session works this one out from the file.
-        if ([name caseInsensitiveCompare:@"Content-Length"] == NSOrderedSame) continue;
-        [r setValue:[line substringFromIndex:NSMaxRange(at)] forHTTPHeaderField:name];
+    @autoreleasepool {
+        NSURL *url = [NSURL URLWithString:str(u, un)];
+        NSURL *file = [NSURL fileURLWithPath:str(f, fn)];
+        if (!g_notion || ![url.scheme isEqualToString:@"https"]) return 0;
+        NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url];
+        r.HTTPMethod = @"PUT";
+        // A big file on a slow line is not a failure.
+        r.timeoutInterval = 600;
+        for (NSString *line in [str(h, hn) componentsSeparatedByString:@"\n"]) {
+            NSRange at = [line rangeOfString:@": "];
+            if (at.location == NSNotFound) continue;
+            NSString *name = [line substringToIndex:at.location];
+            // The session works this one out from the file.
+            if ([name caseInsensitiveCompare:@"Content-Length"] == NSOrderedSame) continue;
+            [r setValue:[line substringFromIndex:NSMaxRange(at)] forHTTPHeaderField:name];
+        }
+        NSString *tag = str(t, tn);
+        [[NSURLSession.sharedSession uploadTaskWithRequest:r fromFile:file completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            (void)data;
+            NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+            on_main(^{
+                [g_notion.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, err.localizedDescription ?: @""]];
+                wake();
+            });
+        }] resume];
+        return 1;
     }
-    NSString *tag = str(t, tn);
-    [[NSURLSession.sharedSession uploadTaskWithRequest:r fromFile:file completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        (void)data;
-        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [g_notion.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, err.localizedDescription ?: @""]];
-            wake();
-        });
-    }] resume];
-    return 1;
 }
 
 // A picture from a file someone chose, given like one that was fetched.
 void rn_pic_file(const uint8_t *f, uint64_t fn, const uint8_t *k, uint64_t kn, float max, float crop) {
-    if (!g_pics) g_pics = [NSMutableArray array];
-    NSURL *file = [NSURL fileURLWithPath:str(f, fn)];
-    NSString *key = str(k, kn);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
-        if (!src) return;
-        NSDictionary *o = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(crop > 0 ? 2400 : max)};
-        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)o);
-        CFRelease(src);
-        if (!image) return;
-        int w = 0, h = 0;
-        NSData *px = pixels_of(image, max, crop, 0.5, &w, &h);
-        CGImageRelease(image);
-        if (!px) return;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [g_pics addObject:@{@"key": key, @"w": @(w), @"h": @(h), @"px": px}];
-            wake();
+    @autoreleasepool {
+        if (!g_pics) g_pics = [NSMutableArray array];
+        NSURL *file = [NSURL fileURLWithPath:str(f, fn)];
+        NSString *key = str(k, kn);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
+            if (!src) return;
+            NSDictionary *o = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(crop > 0 ? 2400 : max)};
+            CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)o);
+            CFRelease(src);
+            if (!image) return;
+            int w = 0, h = 0;
+            NSData *px = pixels_of(image, max, crop, 0.5, &w, &h);
+            CGImageRelease(image);
+            if (!px) return;
+            on_main(^{
+                [g_pics addObject:@{@"key": key, @"w": @(w), @"h": @(h), @"px": px}];
+                wake();
+            });
         });
-    });
+    }
 }
