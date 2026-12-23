@@ -51,7 +51,9 @@ pub enum Msg {
 pub struct Row { pub head: str = "", pub key: str = "", pub more: bool = false, pub note: u64 = 0, pub y: f32 = 0.0, pub h: f32 = 0.0, pub deep: u64 = 0, pub kids: bool = false, pub unfolded: bool = false }
 
 /// A picture the window has, and its size.
-pub struct Pic { pub id: ui.ImageId, pub w: f32, pub h: f32, pub used: u64 = 0, pub bytes: u64 = 0 }
+pub struct Pic { pub id: ui.ImageId, pub w: f32, pub h: f32, pub used: u64 = 0, pub bytes: u64 = 0,
+    /// How far an equation goes above its baseline.
+    pub up: f32 = 0.0 }
 
 /// Renderer texture slots kept below the 256-slot Metal limit, and memory budget for uploaded pixels.
 pub const MAX_PICS: u64 = 220

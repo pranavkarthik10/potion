@@ -86,13 +86,29 @@ priv fn several(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, par
 }
 
 /// Text with its styles, links and mentions, on one line.
-priv fn styled(p: Pen, mut v: ui.View<potion.app.Msg>, parts: [potion.table.Part], x: f32, y: f32, w: f32, h: f32, base: u8) {
+priv fn styled(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, parts: [potion.table.Part], x: f32, y: f32, w: f32, h: f32, base: u8) {
     let at = x
     for one in parts {
         if one.shown == "" { continue }
         let room = x + w - at
         if room < 6.0 { return }
         let j: view str = one.json
+        if potion.sums.of_part(one, p.dark) is .Some(want) { if s.pics.get_view(want.key) is .Some(pic) {
+            let pad = potion.sums.PAD
+            let wide = pic.w / potion.sums.SCALE - pad * 2.0
+            let tall = pic.h / potion.sums.SCALE - pad * 2.0
+            // One too tall for its line or too wide for what is left is drawn smaller.
+            let less = std.num.min(std.num.min((h - 2.0) / std.num.max(tall, 1.0), room / std.num.max(wide, 1.0)), 1.0)
+            if less >= 0.4 {
+                let base = y + h / 2.0 + VPT * 0.265
+                let top = std.num.min(std.num.max(base - pic.up * less, y + 1.0), y + h - 1.0 - tall * less)
+                if potion.theme.named(p.dark, hue_in(j)) is .Some(c) { if hue_in(j).ends_with("_background") { fill(mut v, at, y + h / 2.0 - 10.0, wide * less, 20.0, c, 2.0) } }
+                let k = potion.sums.SCALE
+                picture(mut v, pic, std.f32.round((at - pad * less) * k) / k, std.f32.round((top - pad * less) * k) / k, pic.w / k * less, pic.h / k * less, 0.0)
+                at += wide * less
+                continue
+            }
+        } }
         let bold = j.contains("[\"b\"]")
         let slant = j.contains("[\"i\"]")
         let code = j.contains("[\"c\"]")
@@ -111,6 +127,23 @@ priv fn styled(p: Pen, mut v: ui.View<potion.app.Msg>, parts: [potion.table.Part
         if j.contains("[\"s\"]") { fill(mut v, at, y + h / 2.0 + 0.5, wide, 1.0, shade, 0.0) }
         at += wide
     }
+}
+
+/// Whether a cell has an equation in it.
+priv fn has_sum(ps: [potion.table.Part]) -> bool { ps.any({ x => potion.sums.maybe(x.json) }) }
+
+/// The parts of a cell from byte `lo` to `hi` of what it shows. An equation that is cut is only its characters.
+pub fn between(ps: [potion.table.Part], lo: u64, hi: u64) -> Vec<potion.table.Part> {
+    let out: Vec<potion.table.Part> = []
+    let at: u64 = 0
+    for x in ps {
+        let end = at + x.shown.len()
+        let a = std.num.max(at, lo)
+        let z = std.num.min(end, hi)
+        if a < z { out.push(potion.table.Part { shown: x.shown[a - at..z - at].clone(), json: if z - a < x.shown.len() && potion.sums.maybe(x.json) { "" } else { x.json.clone() }, icon: x.icon.clone() }) }
+        at = end
+    }
+    out
 }
 
 /// How full a number is, as a bar or a ring, when its column says to draw it so.
@@ -170,7 +203,7 @@ pub fn value(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t: pot
             let icon = t.rows[r].icon.clone()
             let gap: f32 = if icon != "" { 24.0 } else { 0.0 }
             let ps = potion.props.parts(t, r, c)
-            if ps.is_empty() { let _ = line_in(mut v, text, x + gap, y, w - gap, h, p.ink.text, VPT, ui.FACE_MEDIUM) } else { styled(p, mut v, ps, x + gap, y, w - gap, h, ui.FACE_MEDIUM) }
+            if ps.is_empty() { let _ = line_in(mut v, text, x + gap, y, w - gap, h, p.ink.text, VPT, ui.FACE_MEDIUM) } else { styled(s, p, mut v, ps, x + gap, y, w - gap, h, ui.FACE_MEDIUM) }
             if icon != "" { glyph(s, p, mut v, icon, false, x, y + (h - 18.0) / 2.0, 18.0) }
             return
         }
@@ -210,7 +243,7 @@ pub fn value(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t: pot
         "date" | "created_time" | "last_edited_time" => { let _ = line_in(mut v, potion.props.shown(k, text, s.now), x, y, w, h, p.ink.text, VPT, ui.FACE_REGULAR) }
         _ => {
             let ps = potion.props.parts(t, r, c)
-            if ps.is_empty() { let _ = line_in(mut v, text, x, y, w, h, p.ink.text, VPT, ui.FACE_REGULAR) } else { styled(p, mut v, ps, x, y, w, h, ui.FACE_REGULAR) }
+            if ps.is_empty() { let _ = line_in(mut v, text, x, y, w, h, p.ink.text, VPT, ui.FACE_REGULAR) } else { styled(s, p, mut v, ps, x, y, w, h, ui.FACE_REGULAR) }
         }
     }
 }

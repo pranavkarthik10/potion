@@ -133,3 +133,26 @@ test "the Mac's own engine sets formulas, and says when it can't" {
         for bad in ["", "\\frac{a}", "{", "}", "x^a^b", "\\nothing", "\\left(x", "a & b", "\\begin{matrix}a", "\\def\\a{\\a}\\a", "\\"] { let w = potion.sums.measure(bad, 20.0, true).w; assert w == 0.0 }
     }
 }
+
+test "a wrapped cell keeps an equation whole, or shows the characters of what is cut" {
+    let ps = [
+        potion.table.Part { shown: "Area ", json: "[\"Area \"]" }
+        potion.table.Part { shown: "x² + 1", json: "[\"⁍\",[[\"e\",\"x^2 + 1\"]]]" }
+        potion.table.Part { shown: " é", json: "[\" é\",[[\"b\"]]]" }
+    ]
+    let whole: str = ""
+    for x in ps { whole.push(x.shown) }
+    let first = potion.view.between(ps, 0, 12)
+    assert first.len() == 2 && first[0].shown == "Area " && first[1] == ps[1]
+    let .Some(w) = potion.sums.of_part(first[1], false) else { assert false; return }
+    assert w.tex == "x^2 + 1" && !w.display
+    // Cut after the raised two: neither half is the equation.
+    let a = potion.view.between(ps, 0, 8)
+    let z = potion.view.between(ps, 8, whole.len())
+    assert a[1].shown == "x²" && a[1].json == "" && potion.sums.of_part(a[1], false) is .None
+    assert z[0].json == "" && z[1] == ps[2]
+    let said: str = ""
+    for x in a { said.push(x.shown) }
+    for x in z { said.push(x.shown) }
+    assert said == whole
+}

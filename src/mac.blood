@@ -52,7 +52,7 @@ pub extern service Sys {
 pub enum Rows { Got(str), Missing, Failed(str) }
 
 /// A picture that has arrived, as rows of red, green, blue and alpha.
-pub struct Pic { pub key: str, pub w: u64, pub h: u64, pub px: Vec<u8> }
+pub struct Pic { pub key: str, pub w: u64, pub h: u64, pub px: Vec<u8>, pub up: f32 = 0.0 }
 
 pub enum DatePick { Set(str), Clear, Keep }
 

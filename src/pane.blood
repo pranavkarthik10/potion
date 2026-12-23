@@ -264,7 +264,9 @@ priv fn lines(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: s
                         let shift: f32 = 0.0
                         if k.c == 0 && row.icon != "" { icons.push((row.icon.clone(), cx + potion.face.PAD, ly + 7.0)); shift = 24.0 }
                         let from: u64 = 0
+                        let ps = potion.props.parts(t, r, k.c)
                         for n in 0..ends.len() {
+                            if !ps.is_empty() { styled(s, p, mut v, between(ps, from, ends[n]), cx + potion.face.PAD + shift, ly + 6.0 + n.to_f32() * potion.face.TEXT, k.w - potion.face.PAD - shift, potion.face.TEXT, if k.c == 0 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }); from = ends[n]; continue }
                             write(mut v, row.cells[k.c][from..ends[n]], cx + potion.face.PAD + shift, ly + 6.0 + n.to_f32() * potion.face.TEXT, k.w - potion.face.PAD - shift, potion.face.TEXT, p.ink.text, 14.0, if k.c == 0 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
                             from = ends[n]
                         }
@@ -354,7 +356,9 @@ priv fn list_row(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f:
     }
     icons.push((row.icon.clone(), x + 6.0, y + 7.0))
     let name = if row.cells[0] == "" { "Untitled" } else { row.cells[0].clone() }
-    write(mut v, name, x + 30.0, y, right - x - 36.0, h, if row.cells[0] == "" { p.ink.soft } else { p.ink.text }, 14.0, ui.FACE_MEDIUM)
+    let ps = potion.props.parts(t, r, 0)
+    if has_sum(ps) { styled(s, p, mut v, ps, x + 30.0, y, right - x - 36.0, h, ui.FACE_MEDIUM) }
+    else { write(mut v, name, x + 30.0, y, right - x - 36.0, h, if row.cells[0] == "" { p.ink.soft } else { p.ink.text }, 14.0, ui.FACE_MEDIUM) }
 }
 
 // ---- cards
@@ -389,7 +393,7 @@ priv fn small_text(t: potion.table.Table, r: u64, c: u64, now: potion.when.Now) 
 
 /// A value as a card or list shows it.
 priv fn cell_small(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t: potion.table.Table, r: u64, c: u64, x: f32, y: f32, w: f32) {
-    let rich = match drawn(t.columns[c]) { "select" | "multi_select" | "status" => true, "person" | "created_by" | "last_edited_by" | "relation" | "file" => !potion.props.parts(t, r, c).is_empty(), "number" => t.columns[c].face.meter != "", _ => false }
+    let rich = match drawn(t.columns[c]) { "select" | "multi_select" | "status" => true, "person" | "created_by" | "last_edited_by" | "relation" | "file" => !potion.props.parts(t, r, c).is_empty(), "number" => t.columns[c].face.meter != "", "text" => has_sum(potion.props.parts(t, r, c)), _ => false }
     if rich { value(s, p, mut v, t, r, c, x - potion.grid.PAD, y, w + potion.grid.PAD * 2.0 - 2.0, 21.0, true) }
     else { let _ = line_in(mut v, small_text(t, r, c, s.now), x, y, w, 21.0, p.ink.soft, 12.5, ui.FACE_REGULAR) }
 }
@@ -405,12 +409,14 @@ priv fn card(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f: pot
     let shift = if row.icon != "" { 22.0 } else { 0.0 }
     let ty = y + k.cover + 10.0
     let none = row.cells[0] == ""
+    let ps = potion.props.parts(t, r, 0)
     let n: u64 = 1
     if f.breaks.get_view(potion.face.slot(k.row, 0)) is .Some(ends) && !none {
         let from: u64 = 0
-        for i in 0..ends.len() { write(mut v, row.cells[0][from..ends[i]], x + 12.0 + shift, ty + i.to_f32() * potion.face.TEXT, w - 20.0 - shift, potion.face.TEXT, p.ink.text, 14.0, ui.FACE_MEDIUM); from = ends[i] }
+        for i in 0..ends.len() { if has_sum(ps) { styled(s, p, mut v, between(ps, from, ends[i]), x + 12.0 + shift, ty + i.to_f32() * potion.face.TEXT, w - 20.0 - shift, potion.face.TEXT, ui.FACE_MEDIUM); from = ends[i]; continue }; write(mut v, row.cells[0][from..ends[i]], x + 12.0 + shift, ty + i.to_f32() * potion.face.TEXT, w - 20.0 - shift, potion.face.TEXT, p.ink.text, 14.0, ui.FACE_MEDIUM); from = ends[i] }
         n = ends.len()
-    } else { write(mut v, if none { "Untitled" } else { row.cells[0] }, x + 12.0 + shift, ty, w - 20.0 - shift, potion.face.TEXT, if none { p.ink.soft } else { p.ink.text }, 14.0, ui.FACE_MEDIUM) }
+    } else if has_sum(ps) { styled(s, p, mut v, ps, x + 12.0 + shift, ty, w - 20.0 - shift, potion.face.TEXT, ui.FACE_MEDIUM) }
+    else { write(mut v, if none { "Untitled" } else { row.cells[0] }, x + 12.0 + shift, ty, w - 20.0 - shift, potion.face.TEXT, if none { p.ink.soft } else { p.ink.text }, 14.0, ui.FACE_MEDIUM) }
     let fy = ty + n.to_f32() * potion.face.TEXT + 2.0
     for c in potion.face.fields(f, t, r) { cell_small(s, p, mut v, t, r, c, x + 12.0, fy, w - 24.0); fy += 23.0 }
 }

@@ -152,5 +152,6 @@ pub fn put_up(mut s: potion.app.State, mut r: ui.app.Runner<u64, potion.app.Msg>
     }
     if id.is_none() { return false }
     s.put_pic(p.key, id, p.w.to_f32(), p.h.to_f32(), p.px.len())
+    if p.up != 0.0 && s.pics.lookup(p.key) is .Some(q) { let r = q.clone(); r.up = p.up; let _ = s.pics.put(p.key.clone(), move r) }
     true
 }

@@ -113,3 +113,16 @@ priv fn sum_blocks() -> Vec<potion.doc.Block> {
     out.push(potion.doc.Block { kind: .Math })
     out
 }
+
+/// Puts equations in the cells of the open table, between words.
+pub fn sum_cells(mut s: potion.app.State) {
+    let lines: [(str, str, str); 5] = [("Area ", "\\int_0^1 x^2\\,dx = \\frac{1}{3}", " of it"), ("", "e^{i\\pi} + 1 = 0", ""), ("Slope ", "\\frac{dy}{dx}", ""), ("Root ", "\\sqrt{a^2 + b^2}", " by hand"), ("Odd ", "\\unknown{x}", "")]
+    for r in 0..std.num.min(s.desk.t.rows.len(), 5) {
+        let (a, tex, z) = lines[r]
+        let ps: Vec<potion.table.Part> = []
+        if a != "" { ps.push(potion.table.Part { shown: a.clone(), json: "[${std.json.encode(a.clone())}]" }) }
+        ps.push(potion.table.Part { shown: potion.tex.plain(tex), json: "[\"⁍\",[[\"e\",${std.json.encode(tex.clone())}]]]" })
+        if z != "" { ps.push(potion.table.Part { shown: z.clone(), json: "[${std.json.encode(z.clone())}]" }) }
+        potion.props.put(mut s.desk.t, r, 0, ps)
+    }
+}

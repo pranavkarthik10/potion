@@ -153,6 +153,13 @@ priv fn stage_page(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.ap
     let first = s.lib.notes[0].id.clone()
     let table = s.lib.notes[1].id.clone()
     match scene {
+        "cells" | "cells-cards" => {
+            // Equations in a table, or on cards.
+            s.show(table)
+            s.typing = true
+            potion.showcase.sum_cells(mut s)
+            if scene == "cells-cards" { potion.grid.run(mut s, potion.cmd.BOARD, mut c) }
+        }
         "table" | "sum" | "board" | "edit" | "calendar" | "timeline" | "list" | "gallery" => {
             s.show(table)
             s.typing = true

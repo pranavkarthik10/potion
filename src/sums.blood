@@ -65,11 +65,68 @@ pub fn of_frag(s: potion.app.State, b: u64, f: potion.layout.Frag, tone: ui.Colo
 /// The equation that is block `b`.
 pub fn of_block(s: potion.app.State, b: u64, ink: potion.theme.Ink) -> Want { want(s.ed.blocks[b].target, s.lay.blocks[b].sum_pt, true, tone(s.ed.blocks[b], ink, s.dark)) }
 
+/// The size of an equation in a cell, beside words of 14 points.
+priv const IN_CELL: f32 = 15.4
+
+/// The colour of one part of a cell.
+pub fn cell_shade(json: str, dark: bool) -> ui.Color {
+    let hue = potion.view.hue_in(json)
+    let ink = potion.theme.ink(dark).text
+    if hue.ends_with("_background") { ink } else { potion.theme.named(dark, hue) ?? ink }
+}
+
+/// Whether a part of a cell may be an equation, which `of_part` finds out.
+pub fn maybe(json: str) -> bool { json.contains("[\"e\",") }
+
+/// The equation a part of a cell stands for.
+pub fn of_part(one: potion.table.Part, dark: bool) -> Option<Want> {
+    if !maybe(one.json) { return .None }
+    let tex = potion.props.mark_in(one.json, "e")
+    if tex == "" { .None } else { .Some(want(tex, IN_CELL, false, cell_shade(one.json, dark))) }
+}
+
+priv fn in_row(s: potion.app.State, t: potion.table.Table, r: u64, mut out: Vec<Want>) {
+    if r >= t.rows.len() { return }
+    for k in t.rows[r].rich { for one in k.parts { if of_part(one, s.dark) is .Some(w) { out.push(move w) } } }
+}
+
+/// Those in the rows and cards on show, and among the properties of a row's page.
+priv fn in_tables(s: potion.app.State, mut out: Vec<Want>) {
+    let room = s.body_h()
+    if s.panel.is_on() { if s.lib.live.get_view(s.panel.db) is .Some(x) { if x.table is .Some(t) { in_row(s, t, s.panel.r, mut out) } } }
+    for at in s.hub.faces.keys() {
+        let .Some(f) = s.hub.faces.get_view(at) else { continue }
+        let top = potion.grid.port(s, at).y
+        if top > room * 1.5 || top + f.h < 0.0 - room / 2.0 { continue }
+        let rows: Vec<u64> = []
+        for l in f.lines { if l.kind is .Row(d) { if d < f.rows.len() && top + l.y < room * 1.5 && top + l.y + l.h > 0.0 - room / 2.0 { rows.push(f.rows[d]) } } }
+        for k in f.cards { if k.row < f.rows.len() && top + k.at.y < room * 1.5 && top + k.at.y + k.at.h > 0.0 - room / 2.0 { rows.push(f.rows[k.row]) } }
+        if at == s.hub.inner { for r in rows { in_row(s, s.desk.t, r, mut out); if out.len() >= MOST { return } }; continue }
+        let .Some(b) = s.ed.blocks.find_index({ q => q.src == at }) else { continue }
+        if s.lib.live.get_view(s.ed.blocks[b].target) is .Some(x) { if x.table is .Some(t) { for r in rows { in_row(s, t, r, mut out); if out.len() >= MOST { return } } } }
+    }
+    if s.is_table() || s.lay.blocks.len() != s.ed.blocks.len() { return }
+    for b in 0..s.ed.blocks.len() {
+        if !(s.ed.blocks[b].kind is .Page) || s.lay.blocks[b].hidden || s.framed(b) { continue }
+        let top = s.top_of(b)
+        if top > room * 1.5 || top + s.lay.blocks[b].h < 0.0 - room / 2.0 { continue }
+        let .Some(n) = s.inset(b) else { continue }
+        let .Some(t) = s.grid_of(s.ed.blocks[b].target) else { continue }
+        for r in 0..n.shown {
+            let y = top + n.first() + r.to_f32() * potion.grid.LINE
+            if y > room * 1.5 { break }
+            if y > 0.0 - room / 2.0 { in_row(s, t, r, mut out) }
+        }
+        if out.len() >= MOST { return }
+    }
+}
+
 /// The equations on screen or about to be.
 pub fn wanted(s: potion.app.State) -> Vec<Want> {
     let out: Vec<Want> = []
     let ink = potion.theme.ink(s.dark)
     if s.picker is .Some(k) { if k.sums() && k.f.text.trim() != "" { out.push(want(k.f.text, PANEL, k.what == potion.cmd.MATH, ink.text)) } }
+    in_tables(s, mut out)
     if s.open == "" || s.is_table() || s.lay.blocks.len() != s.ed.blocks.len() { return out }
     let room = s.body_h()
     for b in 0..s.ed.blocks.len() {
@@ -103,7 +160,7 @@ pub fn drawn(mut s: potion.app.State) -> Vec<potion.mac.Pic> needs { potion.mac.
         let row = wide.to_u64()
         let rows = px.len() / (row * 4)
         if out.any({ p => p.key == w.key }) { continue }
-        out.push(potion.mac.Pic { key: w.key.clone(), w: row, h: rows, px })
+        out.push(potion.mac.Pic { key: w.key.clone(), w: row, h: rows, px, up: measure(w.tex, w.pt, w.display).up })
     }
     out
 }
