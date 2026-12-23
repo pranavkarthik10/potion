@@ -13,5 +13,6 @@ fi
 cp build/potion "$app/Contents/MacOS/potion"
 cp assets/Info.plist "$app/Contents/Info.plist"
 cp assets/icon.icns "$app/Contents/Resources/icon.icns"
+cp LICENSE NOTICES.md "$app/Contents/Resources/"
 codesign --force --sign - "$app"
 echo "Built $app"

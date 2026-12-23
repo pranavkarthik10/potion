@@ -24,8 +24,7 @@ one that doesn't matter first.
 Shorter is better. Measured on one Mac, an M5 Pro, on December 23, 2026, against Notion 7.48.0.
 
 - **Launch** is the median time until the page is filled in, read from screen recordings: five launches of
-  Potion on a busy machine, and three of Notion on a quieter one, which favours Notion. On the busy machine
-  Notion took 3.1 s. Each app reopened its last page, and the pages weren't the same.
+  each app, taking turns, on a quiet machine. Each app reopened its last page, and the pages weren't the same.
 - **Memory** is the physical footprint of every process of each app, a minute or two after a launch.
 - Neither app uses much of the processor when idle.
 
@@ -78,3 +77,7 @@ Potion's check and its save can be written over. For the settings of views and c
 
 Potion began from the idea of [Runtion](https://github.com/lassejlv/runtion). None of its code or artwork is
 used here.
+
+## Licence
+
+[MIT](LICENSE). The emoji names come from Unicode; see [NOTICES.md](NOTICES.md).
