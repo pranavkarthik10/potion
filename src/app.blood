@@ -967,6 +967,7 @@ pub fn State.undo(mut s: State, back: bool) needs { potion.mac.Mac } {
 }
 
 pub fn State.copy_text(mut s: State, cut: bool) needs { potion.mac.Mac } {
+    if cut && s.ed.blocks[s.ed.sel.lo().b..=s.ed.sel.hi().b].any({ b => b.strange() }) { s.notice = "One of these blocks can’t be cut from here."; return }
     let blocks = s.ed.copy_blocks()
     if blocks.is_empty() { return }
     let text = potion.md.write(blocks, s.ed.links, .Clip)

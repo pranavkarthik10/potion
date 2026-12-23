@@ -603,7 +603,7 @@ pub fn Editor.remove_blocks(mut e: Editor, a: u64, z: u64) {
 }
 
 /// Whether a block is of a kind this app can't make: a button, or something Notion added since.
-pub fn Block.strange(b: Block) -> bool { if b.art is .Some(a) { a.url == "" && !potion.shape.fills(a.kind) } else { false } }
+pub fn Block.strange(b: Block) -> bool { if b.art is .Some(a) { !potion.shape.fills(a.kind) } else { false } }
 
 /// Copies of synced blocks are only their contents. A page that shows one twice couldn't be edited.
 /// A copy of what this app can't make would be broken, so there is none.

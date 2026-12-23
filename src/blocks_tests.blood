@@ -442,3 +442,13 @@ test "Return, Tab and Backspace in toggles, callouts and columns" {
         assert drawn(s) == "0 Columns, 1 Column, 2 Body l, 1 Column, 2 Body r, 2 Body, 2 Body, 0 Body z"
     }
 }
+
+test "cut leaves the whole selection when a block can't go on the clipboard" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let widget = potion.doc.Block { kind: .Media, art: .Some(potion.doc.Art { kind: "new_widget", url: "https://example.com" }) }
+        let s = begin([b(.Body, 0, "Before"), widget, b(.Body, 0, "After")])
+        s.ed.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 1, o: 0 }, caret: potion.doc.Pos { b: 3, o: 5 } })
+        s.copy_text(true)
+        assert s.ed.blocks.len() == 4 && s.ed.blocks[2].strange() && s.notice.contains("cut")
+    }
+}
