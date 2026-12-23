@@ -1,0 +1,109 @@
+/// A piece of JSON held whole, so a view's settings can be changed without losing the ones this
+/// app doesn't know. Written back with its keys in order, so equal settings are equal text.
+namespace potion.tree
+
+@derive(Eq)
+pub enum Tree { Null, Yes(bool), Num(str), Text(str), List(Vec<Tree>), Map(Vec<Pair>) }
+
+@derive(Eq)
+pub struct Pair { pub key: str, pub value: Tree }
+
+pub fn parse(text: str) -> Tree {
+    if text.trim() == "" { return .Null }
+    let got: Option<Tree> = try read(std.json.Cursor.new(text), 0)
+    got ?? Tree.Null
+}
+
+priv fn read(c: std.json.Cursor, deep: u64) -> Tree fails { std.json.Bad } {
+    if deep > 40 { return .Null }
+    let at = c
+    match c.kind()? {
+        .Null => .Null
+        .Bool => .Yes(c.as_bool()?)
+        .Number => .Num(std.text.from_utf8_lossy(c.raw()?).trim())
+        .Str => .Text(c.as_str()?)
+        .Array => {
+            let out: Vec<Tree> = []
+            while at.next_elem()? is .Some(x) { out.push(read(x, deep + 1)?) }
+            .List(move out)
+        }
+        .Object => {
+            let out: Vec<Pair> = []
+            while at.next_field()? is .Some(f) { out.push(Pair { key: f.key_str()?, value: read(f.value, deep + 1)? }) }
+            .Map(move out)
+        }
+    }
+}
+
+pub fn Tree.write(t: Tree) -> str { let out: str = ""; t.push_to(mut out); out }
+
+priv fn Tree.push_to(t: Tree, mut out: str) {
+    match t {
+        .Null => out.push("null")
+        .Yes(b) => out.push(if b { "true" } else { "false" })
+        .Num(n) => out.push(n)
+        .Text(s) => out.push(std.json.encode(s.clone()))
+        .List(xs) => {
+            out.push("[")
+            for i in 0..xs.len() { if i > 0 { out.push(",") }; xs[i].push_to(mut out) }
+            out.push("]")
+        }
+        .Map(ps) => {
+            let order: Vec<u64> = []
+            for i in 0..ps.len() { order.push(i) }
+            order.sort_by({ a, b => std.text.cmp(ps[a].key, ps[b].key) })
+            out.push("{")
+            let first = true
+            for i in order {
+                if !first { out.push(",") }
+                first = false
+                out.push(std.json.encode(ps[i].key.clone()))
+                out.push(":")
+                ps[i].value.push_to(mut out)
+            }
+            out.push("}")
+        }
+    }
+}
+
+pub fn Tree.none(t: Tree) -> bool { t is .Null }
+
+/// What is under a key, or nothing.
+pub fn Tree.at(t: Tree, key: str) -> Tree {
+    if t is .Map(ps) { for p in ps { if p.key == key { return p.value.clone() } } }
+    .Null
+}
+
+pub fn Tree.keys(t: Tree) -> Vec<str> {
+    let out: Vec<str> = []
+    if t is .Map(ps) { for p in ps { out.push(p.key.clone()) } }
+    out
+}
+
+pub fn Tree.items(t: Tree) -> Vec<Tree> { if t is .List(xs) { xs.clone() } else { [] } }
+
+/// Words, or the digits of a number.
+pub fn Tree.text(t: Tree) -> str { match t { .Text(s) => s.clone(), .Num(n) => n.clone(), .Yes(b) => if b { "true" } else { "false" }, _ => "" } }
+pub fn Tree.word(t: Tree, key: str) -> str { t.at(key).text() }
+pub fn Tree.yes(t: Tree, key: str, other: bool) -> bool { if t.at(key) is .Yes(b) { b } else { other } }
+pub fn Tree.num(t: Tree, key: str) -> f64 {
+    let got: Option<f64> = try std.num.parse_f64(t.word(key))
+    got ?? 0.0
+}
+
+pub fn Tree.set(mut t: Tree, key: str, move value: Tree) {
+    let ps: Vec<Pair> = if t is .Map(had) { had.clone() } else { [] }
+    match ps.find_index({ p => p.key == key }) {
+        .Some(i) => ps[i].value = move value
+        .None => ps.push(Pair { key: key.clone(), value: move value })
+    }
+    t = .Map(move ps)
+}
+
+pub fn Tree.drop(mut t: Tree, key: str) {
+    if t is .Map(had) { t = .Map(had.clone().filter({ p => p.key != key })) }
+}
+
+pub fn object() -> Tree { .Map([]) }
+pub fn words(s: str) -> Tree { .Text(s.clone()) }
+pub fn number(n: u64) -> Tree { .Num("$n") }
