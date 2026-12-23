@@ -40,6 +40,8 @@ priv fn ask_import(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, 
                         }
                         if tops.len() > 6 { v.row("more", ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center }) { mut v => label(mut v, "t", "and ${tops.len() - 6} more", .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR) } }
                     }
+                    // It has the keyboard, for Return and Escape.
+                    v.on_input { move ev => if ev.kind is .Key { .. } { .Send(.Body { ev: move ev }) } else { .Pass } }
                     lost_lines(p, mut v, x.lost, 3)
                     v.row("foot", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
                         word_button(mut v, p, "yes", "Import", potion.cmd.IMPORT_YES)

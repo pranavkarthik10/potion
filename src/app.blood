@@ -1616,7 +1616,7 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
         _ => {}
     }
     // The question before an import has the keyboard.
-    if potion.bring.keyed(mut s, ev) { return }
+    if potion.bring.keyed(mut s, ev) { if s.around.bring.plan is .None { s.focus_body(mut c) }; return }
     potion.tips.hush(mut s)
     if s.open == "" { return }
     s.blink = true

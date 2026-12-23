@@ -277,7 +277,12 @@ pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) 
         .Bin { m } => potion.bin.on(mut s, move m, mut c)
         .Page { m } => potion.page.on(mut s, move m, mut c)
         .Prefs { m } => potion.settings.on(mut s, move m, mut c)
-        .Bring => potion.bring.tick(mut s)
+        .Bring => {
+            let looking = s.around.bring.plan is .Some(_)
+            potion.bring.tick(mut s)
+            // The question has the keyboard once it can be answered. The page can't, as it is behind it.
+            if looking && !potion.bring.busy(s) { c.focus(ui.key("root").child("import").child("in").child("panel").child("tops")) }
+        }
         .Shut => shut(mut s, mut c)
     }
 }

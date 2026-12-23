@@ -20,7 +20,8 @@ static int32_t pick(void) {
         p.allowsMultipleSelection = YES;
         p.prompt = @"Choose";
         p.message = @"Choose Markdown, text, CSV or HTML files, folders of them, or a Zip archive.";
-        NSMutableArray<UTType *> *types = [NSMutableArray array];
+        // Without its own kind in the list a folder can be opened but not chosen.
+        NSMutableArray<UTType *> *types = [NSMutableArray arrayWithObject:UTTypeFolder];
         for (NSString *x in @[@"md", @"markdown", @"txt", @"text", @"csv", @"tsv", @"html", @"htm", @"zip"]) { UTType *t = [UTType typeWithFilenameExtension:x]; if (t) [types addObject:t]; }
         p.allowedContentTypes = types;
         NSModalResponse r = [p runModal];
