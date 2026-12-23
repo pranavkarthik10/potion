@@ -1,0 +1,70 @@
+// Fast typing. The toolkit keeps sixteen pieces of typed text for a turn of the app, each of up to 1,023
+// bytes, and drops what comes after without a word. Keys sent by another app, dictation, and keys pressed
+// while the app was busy come faster than that. Here they wait in macOS's own queue for the next turn.
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
+
+static const NSUInteger MOST = 8;    // pieces a turn, well under what is kept
+static const NSUInteger PIECE = 900; // bytes of a piece
+static NSUInteger g_taken;
+static NSTimeInterval g_full;
+static NSMutableArray<NSString *> *g_rest;
+static __weak id g_into;
+
+static void took(void) { if (++g_taken == MOST) g_full = NSProcessInfo.processInfo.systemUptime; }
+
+// A loop that has no turns, such as one in a dialog, has to get its events all the same.
+static BOOL full(void) { return g_taken >= MOST && NSProcessInfo.processInfo.systemUptime - g_full < 0.1; }
+
+typedef NSEvent *(*Next)(id, SEL, NSEventMask, NSDate *, NSRunLoopMode, BOOL);
+static Next g_next;
+static NSEvent *next_event(id me, SEL cmd, NSEventMask mask, NSDate *until, NSRunLoopMode mode, BOOL take) {
+    BOOL ours = take && mask == NSEventMaskAny && [mode isEqualToString:NSDefaultRunLoopMode];
+    if (ours && full()) return nil;
+    NSEvent *e = g_next(me, cmd, mask, until, mode, take);
+    if (ours && e.type == NSEventTypeKeyDown) took();
+    return e;
+}
+
+typedef void (*Insert)(id, SEL, id, NSRange);
+static Insert g_insert;
+static void insert(id me, SEL cmd, id what, NSRange over) {
+    NSString *s = [what isKindOfClass:NSAttributedString.class] ? [what string] : what;
+    if (!g_rest.count && [s lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= PIECE) { g_insert(me, cmd, what, over); return; }
+    // Cut where a character ends.
+    if (!g_rest) g_rest = [NSMutableArray array];
+    NSMutableString *part = [NSMutableString string];
+    __block NSUInteger n = 0;
+    [s enumerateSubstringsInRange:NSMakeRange(0, s.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *c, NSRange a, NSRange b, BOOL *stop) {
+        (void)a; (void)b; (void)stop;
+        NSUInteger k = [c lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+        if (n + k > PIECE) { [g_rest addObject:[part copy]]; [part setString:@""]; n = 0; }
+        [part appendString:c];
+        n += k;
+    }];
+    if (part.length) [g_rest addObject:[part copy]];
+    g_into = me;
+    // The first goes now, which also ends what an input method was composing.
+    NSString *first = g_rest.firstObject;
+    if (first && g_rest.count) { [g_rest removeObjectAtIndex:0]; g_insert(me, cmd, first, over); }
+}
+
+// Once a turn, when what was typed has been taken in.
+void rn_typing_turn(void) {
+    if (!g_next) {
+        Method m = class_getInstanceMethod(NSApplication.class, @selector(nextEventMatchingMask:untilDate:inMode:dequeue:));
+        g_next = (Next)method_setImplementation(m, (IMP)next_event);
+        Method t = class_getInstanceMethod(NSClassFromString(@"UiMetalView"), @selector(insertText:replacementRange:));
+        if (t) g_insert = (Insert)method_setImplementation(t, (IMP)insert);
+    }
+    g_taken = 0;
+    if (!g_rest.count) return;
+    id me = g_into;
+    if (!me) { [g_rest removeAllObjects]; return; }
+    for (NSUInteger i = 0; i < MOST && g_rest.count; i++) {
+        NSString *s = g_rest.firstObject;
+        [g_rest removeObjectAtIndex:0];
+        g_insert(me, @selector(insertText:replacementRange:), s, NSMakeRange(NSNotFound, 0));
+        took();
+    }
+}

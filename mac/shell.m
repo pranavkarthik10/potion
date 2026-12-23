@@ -983,8 +983,11 @@ void rn_pic(const uint8_t *u, uint64_t un, const uint8_t *k, uint64_t kn, float 
     }
 }
 // Describes the next finished picture as `width height key`. Its pixels come from rn_pic_take.
+// Asked once every turn, so it also lets the next keys in.
+void rn_typing_turn(void);
 int32_t rn_pic_next(void) {
     @autoreleasepool {
+        rn_typing_turn();
         if (!g_pics.count) return 0;
         NSDictionary *p = g_pics.firstObject;
         set_result([NSString stringWithFormat:@"%@ %@ %@", p[@"w"], p[@"h"], p[@"key"]]);
