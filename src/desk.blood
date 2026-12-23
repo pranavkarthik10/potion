@@ -133,6 +133,13 @@ priv fn State.set_face(mut s: State, at: str, move f: potion.face.Face) {
         s.cell = (std.num.min(r, rows), std.num.min(c, cols))
         s.mark = (std.num.min(mr, rows), std.num.min(mc, cols))
     }
+    // A timeline opens at today, not at the first of the month.
+    let turned = if s.hub.faces.get_view(at) is .Some(o) { o.when != f.when || o.view != f.view } else { true }
+    if f.shape is .Timeline && turned {
+        let today = potion.views.today(s.now)
+        let x = if f.days.find_index({ d => d.day == today }) is .Some(i) { std.num.max(f.days[i].at.x - potion.face.DAY * 4.0, 0.0) } else { 0.0 }
+        if at == "" { s.sx = x } else { let _ = s.hub.slid.put(at.clone(), x) }
+    }
     let _ = s.hub.faces.put(at.clone(), move f)
 }
 

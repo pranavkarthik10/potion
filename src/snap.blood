@@ -51,7 +51,14 @@ pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> 
     0
 }
 
-pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs } {
+pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs, std.sys.Stdio } {
+    if scene == "quiet" {
+        // Draws nothing of interest: it says what saving your real pages untouched would send.
+        let (pages, noisy) = potion.bench.loud(s)
+        for n in noisy { std.sys.Stdio.eprintln("would change $n") }
+        std.sys.Stdio.eprintln("$pages pages, ${noisy.len()} would change")
+        return
+    }
     if scene.starts_with("page:") {
         // `page:Title::300` scrolls down first, `page:Title#2::300` also shows the second view of its first database.
         let end = (try scene.find("::")).ok() ?? scene.len()
