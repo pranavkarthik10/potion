@@ -396,6 +396,7 @@ priv fn page(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
             if s.pics.get_view(k.cover) is .Some(pic) { cover(mut v, pic, -s.scroll, s.body_w()) } else { fill(mut v, 0.0, -s.scroll, s.body_w(), potion.app.COVER, p.ink.well, 0.0) }
         }
         let y = off - 14.0 - potion.app.ICON
+        if icon != "" && s.zone(s.x, s.y) is .Icon { fill(mut v, cx - 6.0, y - 4.0, potion.app.ICON + 8.0, potion.app.ICON + 8.0, p.ink.hover, 8.0) }
         if icon != "" && y + potion.app.ICON > 0.0 { glyph(s, p, mut v, icon, s.lib.notes[i].table, cx - 2.0, y, potion.app.ICON) }
     }
     page_adds(s, p, mut v, off)
@@ -499,6 +500,7 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
     let boxed = bl.kind is .Callout
     if tone.ends_with("_background") && !boxed { if potion.theme.named(p.dark, tone) is .Some(c) { fill(mut v, edge - 4.0, top + (if l.above > 6.0 { l.above - 3.0 } else { 0.0 }), right - edge + 8.0, pl.h - (if l.above > 6.0 { l.above - 3.0 } else { 0.0 }), c, 4.0) } }
     let folds = s.is_fold(b)
+    if folds && s.on_fold(s.x, s.y) == .Some(b) { fill(mut v, x - 28.0, top + l.above + (l.line - 24.0) / 2.0, 24.0, 24.0, p.ink.hover, 4.0) }
     if folds { mark(mut v, if s.is_open(b) { "arrowtriangle.down.fill" } else { "arrowtriangle.right.fill" }, .Symbol, x - 25.0, top + l.above + (l.line - 16.0) / 2.0, 16.0, p.ink.text) }
     match bl.kind {
         .Code => { fill(mut v, edge, top + 4.0, right - edge, pl.h - 8.0, p.ink.code, 8.0); code_head(s, p, mut v, b, edge, right, top) }
@@ -507,7 +509,7 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
         .Todo => {
             let y = top + l.above + 4.0
             if bl.done { fill(mut v, edge + 2.0, y, 16.0, 16.0, p.ink.accent, 3.0); write_mid(mut v, TICK, edge, y, 20.0, 16.0, p.ink.on_accent, 11.5, ui.FACE_BOLD) }
-            else { outline(mut v, edge + 2.0, y, 16.0, 16.0, ui.Color.clear(), p.ink.text, 1.3, 3.0) }
+            else { outline(mut v, edge + 2.0, y, 16.0, 16.0, if s.on_tick(s.x, s.y) == .Some(b) && !s.frozen() { p.ink.picked } else { ui.Color.clear() }, p.ink.text, 1.3, 3.0) }
         }
         .Divider => {
             if caught || (s.typing && s.ed.sel.caret.b == b) { fill(mut v, x - 4.0, top + 1.0, cw + 8.0, pl.h - 2.0, p.ink.select, 4.0) }

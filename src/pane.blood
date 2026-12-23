@@ -71,6 +71,8 @@ priv fn framed(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u
     let k = s.lib.index(to)
     let icon = if k is .Some(i) { s.icon_of(i) } else { "" }
     let title = if t.title.trim() != "" { t.title.clone() } else { "Untitled" }
+    // Its name opens it, wherever in the line that is pressed.
+    if s.y >= top && s.y < q.y - f.top() && s.x >= q.left - potion.grid.GUT && s.x <= q.left + s.lay.slots[b].wide + 8.0 && s.drag is .None && !on { fill(mut v, q.left - 4.0, top + 5.0, q.w + 8.0, 32.0, p.ink.hover, 5.0) }
     write(mut v, title, q.left + (if icon != "" { 30.0 } else { 0.0 }), top + 6.0, q.w - 32.0, 30.0, p.ink.text, 18.5, ui.FACE_SEMIBOLD)
     if f.shape is .Table | .Other { edge(s, p, mut v, at, f, q.left - potion.grid.GUT, q.y) }
     if icon != "" { glyph(s, p, mut v, icon, true, q.left, top + 10.0, 22.0) }
@@ -141,6 +143,9 @@ priv fn heads(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: s
         } else { write(mut v, t.columns[k.c].name, cx + 31.0, y, k.w - 38.0, head, p.ink.soft, 13.5, ui.FACE_REGULAR) }
         fill(mut v, cx + k.w - 1.0, y, 1.0, head, p.ink.rule, 0.0)
     }
+    // The edge that a drag would move.
+    if hot is .Edge(i) { if i < f.cols.len() && !s.frozen() { fill(mut v, x + f.cols[i].x + f.cols[i].w - 2.0, y, 3.0, head, p.ink.accent.with_alpha(0.7), 0.0) } }
+    if !s.frozen() && hot is .AddColumn { fill(mut v, x + f.w - potion.face.ADD, y + 1.0, potion.face.ADD, head - 2.0, p.ink.hover, 0.0) }
     if !s.frozen() { write_mid(mut v, "+", x + f.w - potion.face.ADD, y, potion.face.ADD, head - 2.0, p.ink.soft, 18.0, ui.FACE_REGULAR) }
     if live { landing(s, p, mut v, f, x, y, head) }
     for k in f.cols { if !(live && editing(s, .Head(k.c))) { mark(mut v, potion.props.symbol(if k.c == 0 { "title" } else { potion.props.wire(t.columns[k.c]) }), .Symbol, x + k.x + 9.0, y + 7.5, 17.0, p.ink.soft) } }
@@ -179,6 +184,7 @@ priv fn edge(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: st
     let .Some(r) = potion.grid.under_in(s, at) else { return }
     let (top, _h) = f.row_at(r)
     if y + top < -20.0 { return }
+    if potion.grid.hit_in(s, at, s.x, s.y) is .Gutter(_) { fill(mut v, x + potion.grid.GUT - 24.0, y + top + 4.0, 22.0, 24.0, p.ink.hover, 4.0) }
     mark(mut v, "circle.grid.2x2.fill", .Symbol, x + potion.grid.GUT - 22.0, y + top + 7.0, 18.0, p.ink.faint)
 }
 
@@ -497,6 +503,7 @@ priv fn turns(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: s
 
 priv fn calendar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: str, f: potion.face.Face, t: potion.table.Table, x: f32, y: f32, tall: f32) {
     turns(s, p, mut v, at, f, x, y)
+    let hot = potion.grid.hit_in(s, at, s.x, s.y)
     let cw = f.w / 7.0
     let names: [str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
     for i in 0..7u64 { write_mid(mut v, names[i], x + i.to_f32() * cw, y + 38.0, cw, 20.0, p.ink.soft, 12.0, ui.FACE_REGULAR) }
@@ -513,6 +520,10 @@ priv fn calendar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at
         if working(s, at) && s.over_lane == .Some(i) && s.drag is .Card { .. } { fill(mut v, dx, dy, cw, d.at.h, p.ink.select, 0.0) }
         fill(mut v, dx, dy, cw, 1.0, p.ink.rule, 0.0)
         fill(mut v, dx, dy, 1.0, d.at.h, p.ink.rule, 0.0)
+        if !s.frozen() && s.drag is .None && (hot == potion.face.Hit.Day(i) || hot == potion.face.Hit.DayAdd(i)) {
+            if hot == potion.face.Hit.DayAdd(i) { fill(mut v, dx + 4.0, dy + 4.0, 24.0, 24.0, p.ink.hover, 5.0) }
+            write_mid(mut v, "+", dx + 4.0, dy + 2.0, 24.0, 24.0, p.ink.soft, 18.0, ui.FACE_REGULAR)
+        }
         let date = potion.views.date_of(d.day)
         let text = if date.day == 1 { "${std.time.month_short(date.month)} 1" } else { "${date.day.to_u64()}" }
         if d.day == today { fill(mut v, dx + cw - 31.0, dy + 4.0, 24.0, 24.0, potion.theme.named(p.dark, "red") ?? p.ink.accent, 12.0); write_mid(mut v, "${date.day.to_u64()}", dx + cw - 31.0, dy + 4.0, 24.0, 24.0, p.ink.on_accent, 13.5, ui.FACE_REGULAR) }

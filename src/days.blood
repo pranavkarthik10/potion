@@ -190,6 +190,7 @@ fn day_pointed(mut s: potion.app.State, ev: ui.InputEvent) needs { potion.layout
     let sq = p.square(ev.x, ev.y)
     let foot = ev.y - p.foot_y()
     let mid = p.month_y()
+    s.tips.at = if ev.kind is .Leave { (-1000.0, -1000.0) } else { (ev.x, ev.y) }
     match ev.kind {
         .Move => { p.cal.over = sq; p.side = false; let hand = !(sq is .None) || (foot > 0.0 && foot < 90.0) || (ev.y >= mid && ev.y < mid + 30.0 && ev.x > 120.0); s.cursor = if hand { .Pointer } else if ev.y < mid { .Text } else { .Default }; p.top = if foot > 0.0 { foot } else { -1.0 } }
         .Leave => { p.cal.over = .None; p.top = -1.0 }

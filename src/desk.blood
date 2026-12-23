@@ -253,7 +253,7 @@ pub fn State.press_bar(mut s: State, k: potion.face.Press, right: bool, mut c: u
     let x: f32 = 0.0
     if s.face() is .Some(f) { for b in f.bar { if b.what == k { x = b.x } } }
     let p = potion.grid.port(s, s.hub.inner)
-    let (left, y) = if s.hub.inner == "" { (potion.grid.GUT, BAR + s.banner_h() + NAME_H + potion.face.BAR - 4.0) } else { (p.left, s.top_h() + p.y - (if s.face() is .Some(f) { f.top() } else { 0.0 }) + potion.face.BAR - 4.0) }
+    let (left, y) = if s.hub.inner == "" { (potion.grid.GUT, potion.strip.HIGH + CRUMBS + s.banner_h() + NAME_H + potion.face.BAR - 4.0) } else { (p.left, s.top_h() + p.y - (if s.face() is .Some(f) { f.top() } else { 0.0 }) + potion.face.BAR - 4.0) }
     potion.tabs.press(mut s, k, right, s.side_w() + left + x, y, mut c)
     s.arrange()
     s.focus_body(mut c)

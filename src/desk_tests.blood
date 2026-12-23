@@ -245,3 +245,64 @@ test "a database in a page is edited where it is" {
         assert s.ed.blocks.len() == 4
     }
 }
+
+/// Someone who gives a name whenever one is asked for.
+priv layer Names: potion.mac.Mac {
+    fn start(_menus: str) -> i32 { -1 }
+    fn next() -> i32 { 0 }
+    fn dark() -> bool { false }
+    fn menu(_spec: str, _x: f32, _y: f32) -> i32 { 0 }
+    fn ask(_title: str, _note: str, _value: str, _ok: str) -> Option<str> { .Some("Named") }
+    fn confirm(_title: str, _note: str, _ok: str) -> bool { true }
+    fn date(_value: str) -> potion.mac.DatePick { .Keep }
+    fn save_to(_name: str) -> Option<str> { .None }
+    fn open_url(_url: str) -> bool { false }
+    fn reveal(_path: str) {}
+    fn copy(_text: str) {}
+    fn paste() -> Option<str> { .None }
+    fn beep() {}
+    fn trace(_label: str) {}
+    fn title_bar(_clicks: u32) {}
+    fn query(_path: str, _sql: str) -> potion.mac.Rows { .Missing }
+    fn notion_ready() -> bool { false }
+    fn notion_sign_in() {}
+    fn notion_sign_out() {}
+    fn notion_post(_name: str, _body: str, _tag: str) -> bool { false }
+    fn notion_reply() -> Option<str> { .None }
+    fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
+    fn pdf(_html: str, _path: str) -> bool { false }
+    fn live(_keys: str) {}
+    fn pick(_pictures: bool, _many: bool) -> str { "" }
+    fn paste_files() -> str { "" }
+    fn dropped() -> Option<str> { .None }
+    fn put(_file: str, _url: str, _heads: str, _tag: str) -> bool { false }
+    fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
+    fn pic_next() -> Option<potion.mac.Pic> { .None }
+}
+
+test "buttons answer over their whole width and say what they are" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Names, potion.layout.Metrics.Fixed } {
+        let s = begin(3)
+        s.show("ncc")
+        rest(mut s)
+        let p = potion.grid.port(s, "")
+        let (left, wide, top): (f32, f32, f32) = (0.0, 0.0, 0.0)
+        if s.face() is .Some(f) { left = f.cols[0].x; wide = f.cols[0].w; let (y, _h) = f.row_at(0); top = y; assert f.cols.len() > 1 }
+        // Open is as wide as it is drawn.
+        for (back, open) in [(4.0f32, true), (58.0, true), (70.0, false)] { assert (potion.grid.hit(s, p.x + left + wide - back, p.y + top + 10.0) is .Open(_)) == open }
+        assert potion.tips.named(s, p.left - 10.0, p.y + top + 10.0) is .Some((t, _)) && t == "Drag to move, click to select"
+        assert potion.tips.named(s, p.x + left + 20.0, p.y + top + 10.0) is .None
+        // The plus of a day adds a page there with one click; the rest of the day needs two.
+        potion.tabs.act(mut s, .Make("calendar"), 0.0, 0.0)
+        rest(mut s)
+        let day = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        if s.face() is .Some(f) { assert f.days.len() > 9; day = f.days[9].at }
+        let had = s.desk.t.rows.len()
+        let q = potion.grid.port(s, "")
+        click(mut s, q.x + day.x + 60.0, q.y + day.y + 60.0)
+        assert s.desk.t.rows.len() == had
+        assert potion.tips.named(s, q.x + day.x + 12.0, q.y + day.y + 12.0) is .Some((t, _)) && t == "Add a page on this day"
+        click(mut s, q.x + day.x + 12.0, q.y + day.y + 12.0)
+        assert s.desk.t.rows.len() == had + 1
+    }
+}

@@ -187,9 +187,19 @@ priv fn list(mut s: potion.app.State, move p: Panel, ev: ui.InputEvent, mut c: u
     s.cursor = .Default
     match ev.kind {
         .Wheel { dy, .. } => { p.scroll = potion.app.clamp(p.scroll + dy, p.all_h() - list_h(s, p)); p.over = p.at(ev.y, ev.x); s.around.bin = .Some(move p) }
-        .Move => { p.over = p.at(ev.y, ev.x); s.around.bin = .Some(move p) }
-        .Leave => { p.over = .None; s.around.bin = .Some(move p) }
+        .Move => {
+            p.over = p.at(ev.y, ev.x)
+            let on: u64 = if p.over is .Some((i, x)) { s.cursor = .Pointer; button(p.rows[i], x) } else { 0 }
+            if on > 0 && p.over is .Some((i, _x)) {
+                let (a, b) = buttons()
+                let at = ui.Rect.new(ev.rect.x + (if on == 1 { a } else { b }), ev.rect.y + 6.0 + i.to_f32() * LINE - p.scroll + 9.0, BUTTON, BUTTON)
+                potion.tips.over(mut s, if on == 1 { "Restore" } else { "Delete forever" }, 0, at, mut c)
+            } else { potion.tips.away(mut s) }
+            s.around.bin = .Some(move p)
+        }
+        .Leave => { potion.tips.away(mut s);  p.over = .None; s.around.bin = .Some(move p) }
         .Down { .. } => {
+            potion.tips.hush(mut s)
             let .Some((i, x)) = p.at(ev.y, ev.x) else { return }
             let r = p.rows[i].clone()
             let at = r.hit.at.clone()

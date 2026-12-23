@@ -150,7 +150,7 @@ priv fn quick_input(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<p
     s.cursor = .Default
     match ev.kind {
         .Wheel { dy, .. } => { p.scroll = potion.app.clamp(p.scroll + dy, p.all_h() - potion.quick.list_h(s, p)); s.around.quick = .Some(move p) }
-        .Move => if p.at(ev.y) is .Some(i) && i != p.pick { p.pick = i; s.around.quick = .Some(move p) }
+        .Move => if p.at(ev.y) is .Some(i) { s.cursor = .Pointer; if i != p.pick { p.pick = i; s.around.quick = .Some(move p) } }
         .Down { .. } => if p.at(ev.y) is .Some(i) { choose(mut s, i, ev.mods.cmd, mut c) }
         _ => {}
     }
@@ -161,15 +161,17 @@ priv fn quick_input(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<p
 priv fn strip(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     s.cursor = .Default
     match ev.kind {
-        .Leave => { s.around.strip_x = .None; s.around.held = .None }
+        .Leave => { potion.tips.away(mut s); s.around.strip_x = .None; s.around.held = .None }
         .Cancel | .Up { .. } => s.around.held = .None
         .Move => {
             s.around.strip_x = .Some(ev.x)
+            if !(potion.strip.at(s, ev.x) is .None) { s.cursor = .Pointer }
+            if s.around.held is .None { potion.tips.tabs(mut s, ev.x, mut c) } else { potion.tips.away(mut s) }
             if s.around.held is .Some((i, _from)) {
                 if potion.strip.at(s, ev.x) is .Some((to, _x)) && to != i { potion.strip.shift(mut s, i, to); s.around.held = .Some((to, ev.x)) }
             }
         }
-        .Down { button, clicks } => match potion.strip.at(s, ev.x) {
+        .Down { button, clicks } => { potion.tips.hush(mut s); match potion.strip.at(s, ev.x) {
             .None => if button is .Left { potion.mac.Mac.title_bar(clicks) }
             .Some((i, x)) => {
                 if x || !(button is .Left) { let _ = potion.strip.close(mut s, i); return }
@@ -177,7 +179,7 @@ priv fn strip(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.
                 s.around.held = .Some((i, ev.x))
                 s.focus_body(mut c)
             }
-        }
+        } }
         _ => {}
     }
 }

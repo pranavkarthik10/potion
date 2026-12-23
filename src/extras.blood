@@ -56,6 +56,7 @@ pub fn crumb_line(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b
         let name = s.title_of(path[k])
         let room = std.num.min(v.measure_text(name, font) + 2.0, 180.0)
         if at + room + 24.0 > x + w { break }
+        if s.x >= at - 4.0 && s.x < at + room + 26.0 && s.y >= top && s.y < top + h && !on { fill(mut v, at - 4.0, top + 3.0, room + 30.0, h - 6.0, p.ink.hover, 5.0) }
         write(mut v, name, at + 22.0, top, room, h, p.ink.text, 14.0, ui.FACE_REGULAR)
         if k + 1 < path.len() { write(mut v, "/", at + room + 27.0, top, 10.0, h, p.ink.faint, 14.0, ui.FACE_REGULAR) }
         glyph(s, p, mut v, s.icon_of(path[k]), s.lib.notes[path[k]].table, at, top + h / 2.0 - 8.5, 17.0)
@@ -258,7 +259,7 @@ pub fn asks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, k: poti
                 let room = w - (if k.lists() { 16.0 } else { 76.0 })
                 outline(mut v, 8.0, 8.0, room, 30.0, p.ink.code, p.ink.rule, 1.0, 6.0)
                 field(s, p, mut v, k.f, 16.0, 8.0, room - 16.0, 30.0, ui.Font.sized(14.0, if k.sums() { ui.FACE_MONO } else { ui.FACE_REGULAR }), k.hint(), false)
-                if !k.lists() { fill(mut v, w - 62.0, 8.0, 54.0, 30.0, p.ink.accent, 6.0); write_mid(mut v, "Done", w - 62.0, 8.0, 54.0, 30.0, p.ink.on_accent, 13.0, ui.FACE_MEDIUM) }
+                if !k.lists() { fill(mut v, w - 62.0, 8.0, 54.0, 30.0, if s.tips.at.0 > w - 66.0 && s.tips.at.1 < potion.app.PICK_TOP { p.ink.accent.with_alpha(0.88) } else { p.ink.accent }, 6.0); write_mid(mut v, "Done", w - 62.0, 8.0, 54.0, 30.0, p.ink.on_accent, 13.0, ui.FACE_MEDIUM) }
                 v.spacer("sp", .Fill, .Fill)
             }
             if k.sums() {
@@ -271,6 +272,8 @@ pub fn asks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, k: poti
                 v.stack("foot", ui.Box { w: .Fill, h: .Fixed(potion.app.PICK_FOOT) }) { mut v =>
                     fill(mut v, 0.0, 0.0, w, 1.0, p.ink.rule, 0.0)
                     let names: [str; 4] = ["Random", "Upload…", "Link…", "Remove"]
+                    let (px, py) = s.tips.at
+                    for i in 0..4u64 { if py > k.height() - potion.app.PICK_FOOT && px >= 8.0 + i.to_f32() * 84.0 && px < 92.0 + i.to_f32() * 84.0 { fill(mut v, 10.0 + i.to_f32() * 84.0, 5.0, 80.0, 28.0, p.ink.hover, 5.0) } }
                     for i in 0..4u64 { write_mid(mut v, names[i], 8.0 + i.to_f32() * 84.0, 3.0, 84.0, 32.0, p.ink.soft, 13.0, ui.FACE_MEDIUM) }
                     v.spacer("sp", .Fill, .Fill)
                 }

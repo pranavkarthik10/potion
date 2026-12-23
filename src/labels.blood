@@ -1,0 +1,93 @@
+/// What the buttons drawn by hand in a page and its databases are called when the pointer rests on them.
+namespace potion.tips
+
+priv fn from_left(r: ui.Rect, x: f32, y: f32) -> ui.Rect { ui.Rect.new(r.x + x, r.y + y, r.w, r.h) }
+
+/// The label of a button of a database's bar that is only a sign. `x`, `y` is the bar's corner.
+priv fn on_bar(f: potion.face.Face, x: f32, y: f32, px: f32) -> Option<(str, ui.Rect)> {
+    for b in f.bar {
+        if px < x + b.x || px >= x + b.x + b.w { continue }
+        if b.what is .Tab(_) | .New | .More { return .None }
+        return .Some((b.name.clone(), ui.Rect.new(x + b.x, y + 5.0, b.w, 28.0)))
+    }
+    .None
+}
+
+/// The same for what is in a database's view.
+priv fn in_view(s: potion.app.State, at: str, x: f32, y: f32) -> Option<(str, ui.Rect)> {
+    let .Some(f) = s.hub.faces.get_view(at) else { return .None }
+    let p = potion.grid.port(s, at)
+    match potion.grid.hit_in(s, at, x, y) {
+        .AddColumn => if s.frozen() { .None } else { .Some(("Add a property", ui.Rect.new(p.x + f.w - potion.face.ADD, if at == "" { 0.0 } else { p.y }, potion.face.ADD, potion.face.HEAD))) }
+        .Gutter(r) => { let (top, _h) = f.row_at(r); .Some((if s.frozen() { "Click to select" } else { "Drag to move, click to select" }, ui.Rect.new(p.left - 24.0, p.y + top + 4.0, 22.0, 24.0))) }
+        .Turn(k) => {
+            for b in f.turn { if b.what == k && !(k is .Today) { let y = p.y + 4.0; return .Some((if k is .Back { "Earlier" } else { "Later" }, ui.Rect.new(p.x + b.x, y, b.w, 26.0))) } }
+            .None
+        }
+        .DayAdd(i) => if s.frozen() { .None } else { .Some(("Add a page on this day", ui.Rect.new(p.x + f.days[i].at.x + 4.0, p.y + f.days[i].at.y + 4.0, 24.0, 24.0))) }
+        _ => .None
+    }
+}
+
+/// The label under a point of the body, and where its button is there.
+pub fn named(s: potion.app.State, x: f32, y: f32) -> Option<(str, ui.Rect)> {
+    if s.open == "" { return .None }
+    if s.is_table() { return in_view(s, "", x, y) }
+    if s.over_frame(x, y) is .Some(b) {
+        let at = s.ed.blocks[b].src
+        let p = potion.grid.port(s, at)
+        let .Some(f) = s.hub.faces.get_view(at) else { return .None }
+        if y < p.y - f.top() { return .None }
+        if y < p.y { return if y < p.y - f.top() + potion.face.BAR { on_bar(f, p.left, p.y - f.top(), x) } else { .None } }
+        return in_view(s, at, x, y)
+    }
+    let half = potion.app.GRIP_W
+    match s.zone(x, y) {
+        .Plus(b) => { let (gx, gy) = s.grip_at(b); .Some(("Add a block below", ui.Rect.new(gx, gy, half, potion.app.GRIP_H))) }
+        .Dots(b) => { let (gx, gy) = s.grip_at(b); .Some(("Drag to move, click for a menu", ui.Rect.new(gx + half, gy, half, potion.app.GRIP_H))) }
+        .Icon => { let (cx, _w) = s.column(); .Some(("Change icon", ui.Rect.new(cx - 2.0, s.doc_top() - s.scroll - 14.0 - potion.app.ICON, potion.app.ICON, potion.app.ICON))) }
+        _ => .None
+    }
+}
+
+/// The pointer over the name and buttons of the open database.
+pub fn head(mut s: potion.app.State, x: f32, y: f32, mut c: ui.Cmds<potion.app.Msg>) {
+    let hot: Option<(str, ui.Rect)> = if s.on_bar(x, y) is .None { .None } else if s.hub.faces.get_view("") is .Some(f) { on_bar(f, potion.grid.GUT, potion.app.NAME_H, x) } else { .None }
+    let .Some((text, r)) = hot else { away(mut s); return }
+    over(mut s, text, 0, from_left(r, s.side_w(), potion.strip.HIGH + potion.app.CRUMBS + s.banner_h()), mut c)
+}
+
+/// The pointer over the tabs. `x` is told from the left of their strip.
+pub fn tabs(mut s: potion.app.State, x: f32, mut c: ui.Cmds<potion.app.Msg>) {
+    let .Some((i, shut)) = potion.strip.at(s, x) else { away(mut s); return }
+    let w = potion.strip.width(s)
+    let left = s.side_w() + potion.strip.left(s) + i.to_f32() * w
+    if shut { over(mut s, "Close tab", if i == s.tabs.on { potion.cmd.TAB_CLOSE } else { 0 }, ui.Rect.new(left + w - 27.0, 16.0, 20.0, 20.0), mut c); return }
+    // A name that has room is there to read already.
+    if w > 130.0 { away(mut s); return }
+    let t = s.tabs.all[i].at.clone()
+    let name = if t.id == "" { "New tab" } else if s.lib.index(t.id) is .Some(k) { s.title_of(k) } else { t.name.clone() }
+    over(mut s, name, 0, ui.Rect.new(left, 10.0, w, 32.0), mut c)
+}
+
+/// The page of a path in the text that is under the pointer.
+pub fn step_at(s: potion.app.State, x: f32, y: f32) -> Option<(u64, ui.Rect)> needs { potion.layout.Metrics } {
+    if s.open == "" || s.is_table() || s.lay.blocks.len() != s.ed.blocks.len() { return .None }
+    let (cx, _w) = s.column()
+    let py = y + s.scroll - s.doc_top()
+    if py < 0.0 || py > s.lay.height { return .None }
+    let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
+    let pl = s.lay.blocks[b]
+    if !(s.ed.blocks[b].kind is .Crumb) || pl.hidden || py >= s.lay.tops[b] + pl.h { return .None }
+    let left = cx + pl.x
+    let w = s.lay.slots[b].wide
+    let path = s.path()
+    let at = left + 2.0
+    for k in 0..path.len() {
+        let room = std.num.min(potion.layout.Metrics.width(s.title_of(path[k]), 14.0, ui.FACE_REGULAR) + 2.0, 180.0)
+        if at + room + 24.0 > left + w { break }
+        if x >= at - 4.0 && x < at + room + 26.0 { return .Some((path[k], ui.Rect.new(at - 4.0, s.lay.tops[b] + 3.0, room + 30.0, pl.h - 6.0))) }
+        at += room + 38.0
+    }
+    .None
+}

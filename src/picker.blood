@@ -145,8 +145,12 @@ priv fn Picker.step(mut p: Picker, by: i64, row: bool) {
 /// The pointer on the panel.
 pub fn State.picker_input(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let .Some(p) = s.picker.clone() else { return }
-    s.cursor = if ev.y < PICK_TOP { .Text } else { .Default }
+    let done = !p.lists() && ev.x > PICK_W - 66.0 && ev.y < PICK_TOP
+    let foot = p.what == potion.cmd.ICON && ev.y > p.height() - PICK_FOOT
+    s.cursor = if done || foot || !(p.at(ev.x, ev.y) is .None) { .Pointer } else if ev.y < PICK_TOP { .Text } else { .Default }
+    s.tips.at = if ev.kind is .Leave { (-1000.0, -1000.0) } else { (ev.x, ev.y) }
     match ev.kind {
+        .Leave => s.cursor = .Default
         .Move => if p.at(ev.x, ev.y) is .Some(i) { p.pick = i; s.picker = .Some(move p) }
         .Wheel { dy, .. } => { p.scroll = clamp(p.scroll + dy, p.tall - p.view_h()); s.picker = .Some(move p) }
         .Down { .. } => {

@@ -1115,7 +1115,7 @@ pub fn State.update_slash(mut s: State) {
 priv fn State.menu_input(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let .Some(m) = s.slash.clone() else { return }
     if m.found.is_empty() { return }
-    s.cursor = .Default
+    s.cursor = .Pointer
     let last = m.found.len() - 1
     let from = m.from_row()
     let row = std.num.min(from + (std.num.max(ev.y - 6.0, 0.0) / 40.0).to_u64(), last)
@@ -1126,7 +1126,8 @@ priv fn State.menu_input(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) n
             m.top = from
             s.slash = .Some(m.clone())
         }
-        .Down { .. } => { s.choose_slash(row, mut c); s.focus_body(mut c) }
+        .Leave => s.cursor = .Default
+        .Down { .. } => { s.cursor = .Default; s.choose_slash(row, mut c); s.focus_body(mut c) }
         _ => {}
     }
 }
@@ -1383,6 +1384,7 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
     }
     let badge = potion.talk.on_badge(s, ev.x, ev.y)
     if badge != "" { potion.talk.open(mut s, badge, mut c); return }
+    if potion.tips.step_at(s, ev.x, ev.y) is .Some((i, _r)) { let id = s.lib.notes[i].id.clone(); if id != s.open { if ev.mods.cmd { potion.strip.aside(mut s, id) } else { s.show(id); s.focus_body(mut c) } }; return }
     if s.on_tick(ev.x, ev.y) is .Some(b) { if s.frozen() { potion.mac.Mac.beep() } else { s.ed.toggle_done(b) }; return }
     if s.on_fold(ev.x, ev.y) is .Some(b) {
         // Closing it takes the caret out first, or it would open again.
@@ -1450,7 +1452,7 @@ priv fn State.body_move(mut s: State, ev: ui.InputEvent) needs { potion.layout.M
     if s.is_table() || (s.hub.inner != "" && !(s.drag is .None)) { potion.grid.moved(mut s, ev); return }
     if s.block_move(ev) { return }
     if s.over_frame(ev.x, ev.y) is .Some(b) { s.cursor = s.frame_cursor(b, ev.x, ev.y); return }
-    if !(potion.panel.hit(s, ev.x, ev.y) is .None) { s.cursor = .Pointer; return }
+    if !(potion.panel.hit(s, ev.x, ev.y) is .None) || !(potion.tips.step_at(s, ev.x, ev.y) is .None) { s.cursor = .Pointer; return }
     let hand = !(s.on_tick(ev.x, ev.y) is .None) || !(s.on_fold(ev.x, ev.y) is .None) || !(s.on_page(ev.x, ev.y) is .None) || s.on_link(ev.x, ev.y) != "" || potion.talk.on_badge(s, ev.x, ev.y) != ""
     s.cursor = if hand { .Pointer } else if s.open == "" || ev.x > s.body_w() - 14.0 { .Default } else { .Text }
 }
@@ -1612,9 +1614,10 @@ priv fn State.toolbar(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) need
 /// The pointer on a database's name.
 priv fn State.head(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     match ev.kind {
-        .Move => { s.hub.hx = ev.x; s.hub.hy = ev.y; s.cursor = if !(s.on_bar(ev.x, ev.y) is .None) { .Pointer } else if s.on_title(ev.x, ev.y) && !s.frozen() { .Text } else { .Default } }
-        .Leave => { s.hub.hx = -1000.0; s.cursor = .Default }
+        .Move => { s.hub.hx = ev.x; s.hub.hy = ev.y; s.cursor = if !(s.on_bar(ev.x, ev.y) is .None) { .Pointer } else if s.on_title(ev.x, ev.y) && !s.frozen() { .Text } else { .Default }; potion.tips.head(mut s, ev.x, ev.y, mut c) }
+        .Leave => { potion.tips.away(mut s); s.hub.hx = -1000.0; s.cursor = .Default }
         .Down { button, .. } => {
+            potion.tips.hush(mut s)
             if s.on_bar(ev.x, ev.y) is .Some(k) { s.press_bar(k, !(button is .Left), mut c); return }
             if !(button is .Left) || !s.on_title(ev.x, ev.y) || s.frozen() { return }
             potion.grid.commit(mut s)

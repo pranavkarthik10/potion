@@ -13,9 +13,13 @@ pub struct Tips {
     /// It was clicked, so its label stays away until the pointer comes back.
     hushed: bool = false
     n: u64 = 0
+    /// The pointer in the panel it is over, for buttons drawn by hand there.
+    pub at: (f32, f32) = off()
     /// When a label last went away. The next one shows at once.
     warm: i64 = -1_000_000_000_000
 }
+
+priv fn off() -> (f32, f32) { (-1000.0, -1000.0) }
 
 pub const WAIT: u64 = 450
 /// A card is larger than a label, so it takes more to bring it up.
@@ -139,7 +143,10 @@ pub fn lines(s: potion.app.State, i: u64) -> Vec<str> {
 // ---- links in the text of a page
 
 /// The pointer moved over the page: a link to another page brings up its card.
-pub fn read(mut s: potion.app.State, x: f32, y: f32, mut c: ui.Cmds<potion.app.Msg>) {
+pub fn read(mut s: potion.app.State, x: f32, y: f32, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics } {
+    if s.drag is .None && s.pop is .None && s.picker is .None && s.slash is .None {
+        if named(s, x, y) is .Some((text, r)) { over(mut s, text, 0, ui.Rect.new(r.x + s.side_w(), r.y + s.top_h(), r.w, r.h), mut c); return }
+    }
     let page: str = ""
     let at = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     if s.drag is .None && s.open != "" && !s.is_table() && s.pop is .None && s.picker is .None && s.slash is .None && s.over_frame(x, y) is .None {
@@ -147,7 +154,7 @@ pub fn read(mut s: potion.app.State, x: f32, y: f32, mut c: ui.Cmds<potion.app.M
         let py = y + s.scroll - s.doc_top()
         if s.on_page(x, y) is .Some(b) {
             if s.ed.blocks[b].kind is .Page && s.inset(b) is .None { page = s.ed.blocks[b].target.clone(); at = ui.Rect.new(cx + s.lay.blocks[b].x, s.lay.tops[b], 200.0, s.lay.blocks[b].h) }
-        } else {
+        } else if step_at(s, x, y) is .Some((i, r)) { page = s.lib.notes[i].id.clone(); at = r } else {
             let url = s.on_link(x, y)
             if url.starts_with(potion.md.PAGE_LINK) {
                 page = url[potion.md.PAGE_LINK.len()..].clone()

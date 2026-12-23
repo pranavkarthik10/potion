@@ -530,7 +530,7 @@ priv fn timeline(mut f: Face, t: potion.table.Table, rows: [u64], ask: Ask) need
 // ---- what is under a point
 
 @derive(Copy, Eq)
-pub enum Hit { None, Head(u64), Edge(u64), AddColumn, Gutter(u64), Cell { r: u64, c: u64 }, Open(u64), AddRow(u64), Sum { g: u64, c: u64 }, Fold(u64), More(u64), Card(u64), LaneAdd(u64), Unhide(u64), Day(u64), Turn(Press) }
+pub enum Hit { None, Head(u64), Edge(u64), AddColumn, Gutter(u64), Cell { r: u64, c: u64 }, Open(u64), AddRow(u64), Sum { g: u64, c: u64 }, Fold(u64), More(u64), Card(u64), LaneAdd(u64), Unhide(u64), Day(u64), DayAdd(u64), Turn(Press) }
 
 /// The line at a height, found by halving as there can be thousands.
 pub fn Face.line_at(f: Face, y: f32) -> Option<u64> {
@@ -579,7 +579,7 @@ pub fn Face.hit(f: Face, x: f32, y: f32) -> Hit {
                 return .None
             }
             for i in 0..f.lanes.len() { let l = f.lanes[i]; if x >= l.x && x < l.x + 170.0 && y >= l.foot && y < l.foot + 44.0 { return .LaneAdd(i) } }
-            for i in 0..f.days.len() { if f.days[i].at.contains(x, y) { return .Day(i) } }
+            for i in 0..f.days.len() { let d = f.days[i].at; if d.contains(x, y) { return if x < d.x + 30.0 && y < d.y + 30.0 { .DayAdd(i) } else { .Day(i) } } }
         }
         _ => {}
     }
@@ -595,7 +595,8 @@ pub fn Face.hit(f: Face, x: f32, y: f32) -> Hit {
             for c in 0..f.cols.len() {
                 let k = f.cols[c]
                 if x < k.x || x >= k.x + k.w { continue }
-                return if k.c == 0 && x > k.x + k.w - 30.0 { .Open(r) } else { .Cell { r, c } }
+                // As wide as the button that is drawn there.
+                return if k.c == 0 && x >= k.x + k.w - 62.0 { .Open(r) } else { .Cell { r, c } }
             }
             .None
         }

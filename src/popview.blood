@@ -101,6 +101,8 @@ priv fn days(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, o: pot
     }
     let mid = o.month_y()
     write(mut v, "${potion.pop.month_name(c.month)} ${c.year}", 16.0, mid, 130.0, 30.0, p.ink.text, 13.5, ui.FACE_SEMIBOLD)
+    let (px, py) = s.tips.at
+    if py >= mid && py < mid + 30.0 { for (bx, bw) in [(138.0f32, 46.0f32), (185.0, 24.0), (213.0, 24.0)] { if px >= bx && px < bx + bw { fill(mut v, bx, mid + 3.0, bw, 24.0, p.ink.hover, 5.0) } } }
     write_mid(mut v, "Today", 138.0, mid, 46.0, 30.0, p.ink.soft, 12.5, ui.FACE_REGULAR)
     let names: [str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
     for i in 0..7u64 { write_mid(mut v, names[i], 12.0 + i.to_f32() * potion.pop.DAY, mid + 30.0, potion.pop.DAY, 20.0, p.ink.soft, 11.5, ui.FACE_REGULAR) }

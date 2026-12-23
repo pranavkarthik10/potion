@@ -53,6 +53,7 @@ priv fn version(mut v: ui.View<potion.app.Msg>, p: Pen, i: u64, name: str, by: s
         label(mut v, "t", name, .Fill, p.ink.text, 13.0, ui.FACE_MEDIUM)
         if by != "" { label(mut v, "by", by, .Fill, p.ink.soft, 12.0, ui.FACE_REGULAR) }
     }
+    hand(mut v)
 }
 
 /// Where the line under the title is, and how wide.
@@ -80,6 +81,7 @@ priv fn page_links(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) 
                 gap(mut v, "g", 4.0)
                 label(mut v, "t", text, .Hug, p.ink.soft, 13.0, ui.FACE_REGULAR)
             }
+            hand(mut v)
         }
     }
 }

@@ -31,6 +31,7 @@ priv fn choice(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, name: str, on: 
         v.describe(0, name)
         label(mut v, "t", name, .Hug, if on { p.ink.text } else { p.ink.soft }, 13.0, ui.FACE_MEDIUM)
     }
+    hand(mut v)
 }
 
 /// The words a comment is about, beside Notion's yellow.
@@ -56,6 +57,7 @@ priv fn talk_card(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t
         for k in 0..t.notes.len() { remark(s, p, mut v, t, k) }
         if !t.missing.is_empty() { label(mut v, "more", if t.missing.len() == 1 { "Loading a comment…" } else { "Loading ${t.missing.len()} comments…" }, .Fill, p.ink.faint, 13.0, ui.FACE_REGULAR) }
     }
+    if !t.done { hand(mut v) }
 }
 
 priv fn block_words(s: potion.app.State, src: str) -> str {
@@ -95,12 +97,13 @@ priv fn talk_write(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) 
             let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()), color: .Some(if t.field.value == "" { p.ink.faint } else { p.ink.text }), caret_ink: .Some(p.ink.text), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(6.0, 0.0) })
             v.text_field("q", if t.change != "" { "Edit comment" } else if t.on != "" { "Reply…" } else { "Add a comment…" }, t.field, ui.FieldSpec { h: .Fixed(30.0), style: field }, { move change => .Around { m: .Talk { m: .Field { change: move change } } } })
             let ready = t.field.value.trim() != ""
-            let st = v.style(ui.Style { radius: 13.0, bg: .Some(if ready { p.ink.accent } else { p.ink.well }) })
+            let st = v.style(ui.Style { radius: 13.0, bg: .Some(if ready { p.ink.accent } else { p.ink.well }), hover_bg: .Some(if ready { p.ink.accent.with_alpha(0.85) } else { p.ink.well }) })
             v.row("send", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: st }) { mut v =>
                 v.on_click(.Around { m: .Talk { m: .Send } })
                 v.describe(0, "Send")
                 v.system_symbol("i", "arrow.up", 16.0, 12.0, 2, ui.IconTint.Color { color: if ready { p.ink.on_accent } else { p.ink.faint } })
             }
+            if ready { hint(mut v, "Send", 0) }
         }
         if s.around.field == .Talk {
             v.key(.Enter, ui.Mods {}, .Around { m: .Talk { m: .Send } })

@@ -511,7 +511,7 @@ pub fn down(mut s: potion.app.State, ev: ui.InputEvent, right: bool, clicks: u32
             let g = if s.face() is .Some(f) { f.lanes[i].group } else { 0 }
             if potion.mac.Mac.ask("New Page", "", "", "Add") is .Some(title) { let _ = new_row(mut s, .End(g), title) }
         }
-        .Day(i) => if !locked && clicks == 2 {
+        .Day(i) | .DayAdd(i) => if !locked && (clicks == 2 || (clicks == 1 && !right && at is .DayAdd(_))) {
             let day = if s.face() is .Some(f) { f.days[i].day } else { 0 }
             if potion.mac.Mac.ask("New Page", potion.when.pretty(potion.views.iso(day)), "", "Add") is .Some(title) { on_day(mut s, day, title) }
         }
@@ -593,7 +593,7 @@ pub fn moved(mut s: potion.app.State, ev: ui.InputEvent) {
     }
 }
 
-pub fn pointer(h: potion.face.Hit) -> ui.PointerCursor { match h { .Edge(_) => .ResizeEW, .None | .Cell { .. } | .Gutter(_) | .Day(_) => .Default, _ => .Pointer } }
+pub fn pointer(h: potion.face.Hit) -> ui.PointerCursor { match h { .Edge(_) => .ResizeEW, .None | .Cell { .. } | .Day(_) => .Default, _ => .Pointer } }
 
 /// The lane or day under a point.
 priv fn lane_at(s: potion.app.State, x: f32, y: f32) -> Option<u64> {
