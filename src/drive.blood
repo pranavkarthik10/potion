@@ -213,4 +213,5 @@ pub layer Agrees: potion.mac.Mac {
     fn zone() -> str { "UTC" }
     fn pic_next() -> Option<potion.mac.Pic> { .None }
     fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
+    fn spotlight(_what: str, _data: str) -> Option<str> { .None }
 }

@@ -171,6 +171,7 @@ pub struct State {
     pub tabs: potion.strip.Tabs = potion.strip.Tabs {}
     pub around: potion.around.Around = potion.around.Around {}
     pub copy: potion.copy.Copy = potion.copy.Copy {}
+    pub spot: potion.spotlight.Spotlight = potion.spotlight.Spotlight {}
 
     // What `blocks.blood` keeps.
     /// The block whose handle shows, and where what is dragged would go.
@@ -1767,9 +1768,11 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             s.follow_notion()
             s.catch_up()
             s.list()
-            potion.around.begin(mut s)
-            if s.open == "" { s.show_first() }
-            if s.open != "" { s.focus_body(mut c) }
+            if !potion.spotlight.poll_opens(mut s, mut c) {
+                potion.around.begin(mut s)
+                if s.open == "" { s.show_first() }
+                if s.open != "" { s.focus_body(mut c) }
+            }
         }
         .Size { info } => {
             let back = info.focused && !s.focused
@@ -1813,6 +1816,8 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             potion.templates.tick(mut s)
             potion.buttons.tick(mut s, mut c)
             potion.copy.pump(mut s)
+            potion.spotlight.pump(mut s)
+            potion.spotlight.open_pending(mut s, mut c)
             potion.sync.keep_again(mut s)
             if s.copy.free > potion.copy.KEEP_FREE && !s.net.unkept { potion.sync.take_room(s.lib.root) }
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at {
@@ -1822,6 +1827,8 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
         .Wake => {
             let was = s.ed.edits
             s.hear_notion()
+            potion.spotlight.hear(mut s)
+            let _ = potion.spotlight.poll_opens(mut s, mut c)
             // A file that arrived changes its block.
             if s.ed.edits != was { s.arrange() }
             s.dark = potion.mac.Mac.dark()
@@ -1850,6 +1857,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
     potion.sync.pump(mut s)
     potion.copy.follow(mut s)
     s.catch_up()
+    if s.spot.pending_open != "" { potion.spotlight.open_pending(mut s, mut c) }
     if s.net.quit_at != 0 && s.net.out.is_empty() { c.quit() }
     if s.pics_due { s.want_pics() }
     potion.around.after(mut s, mut c)

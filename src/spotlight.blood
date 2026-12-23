@@ -1,0 +1,929 @@
+/// macOS Spotlight indexing and opening pages from Spotlight or `potion://page/<id>` links.
+/// Everything about what to add, change, remove and open is decided here; `mac/spotlight.m` only
+/// forwards to Core Spotlight and receives incoming opens from AppKit.
+namespace potion.spotlight
+
+pub const URL_PREFIX: str = "potion://page/"
+pub const MAX_TEXT: u64 = 16_000
+pub const BATCH_SIZE: u64 = 25
+
+pub const SECOND: i64 = 1_000_000_000
+/// Do nothing for indexing in the first seconds so launch stays fast.
+pub const START_WAIT: i64 = 5 * SECOND
+pub const CLEAR_WAIT: i64 = 2 * SECOND
+pub const TYPE_QUIET: i64 = 3 * SECOND
+pub const BATCH_GAP: i64 = 1_500_000_000
+pub const SCAN_GAP: i64 = 15 * SECOND
+pub const IDLE_SCAN: i64 = 120 * SECOND
+pub const RETRY_GAP: i64 = 10 * SECOND
+
+/// One page recorded as indexed (or queued to be indexed). `print == 0` marks write-ahead intent
+/// before Core Spotlight confirms the batch, so a crash halfway still tracks and removes it.
+@derive(std.Json)
+pub struct Entry {
+    pub id: str = ""
+    pub domain: str = ""
+    pub print: u64 = 0
+}
+
+/// Durable state kept in `.spotlight.json`. Any pending clear or delete is written here before
+/// calling Core Spotlight and only removed after Core Spotlight confirms it succeeded.
+@derive(std.Json)
+pub struct Kept {
+    pub ver: u64 = 1
+    pub user: str = ""
+    pub clearing: bool = false
+    pub drop_domains: Vec<str> = []
+    pub drop_ids: Vec<str> = []
+    pub items: Vec<Entry> = []
+}
+
+/// One row from the offline copy's catalog scan.
+pub struct CopyRow {
+    pub id: str = ""
+    pub kind: str = ""
+    pub space: str = ""
+    pub up: str = ""
+    pub block: str = ""
+    pub edited: i64 = 0
+    pub got: i64 = 0
+    pub ver: i64 = 0
+    pub child_edited: i64 = 0
+    pub title: str = ""
+    pub icon: str = ""
+}
+
+/// A candidate page to index.
+pub struct Page {
+    pub id: str = ""
+    pub raw: str = ""
+    pub domain: str = ""
+    pub title: str = ""
+    pub path: str = ""
+    pub emoji: str = ""
+    pub edited_ms: i64 = 0
+    /// Already known in memory, or `None` when body text should be read from the offline copy.
+    pub text: Option<str> = .None
+    pub sig: u64 = 0
+    pub print: u64 = 0
+}
+
+pub struct Spotlight {
+    pub kept: Kept = Kept {}
+    pub loaded: bool = false
+    pub avail: bool = false
+    pub born_at: i64 = 0
+    pub scanned_at: i64 = 0
+    pub scan_at: i64 = 0
+    pub batch_at: i64 = 0
+    pub retry_at: i64 = 0
+    pub seen_copy_got: u64 = 0
+    pub seen_copy_all: u64 = 0
+    pub seen_notes_sig: u64 = 0
+    /// Bumped on sign-out, user switch or disabling so stale background work is dropped.
+    pub gen: u64 = 0
+    pub seq: u64 = 0
+    pub waiting_copy: bool = false
+    pub inflight_kind: str = ""
+    pub inflight_seq: u64 = 0
+    pub inflight_gen: u64 = 0
+    pub inflight_ids: Vec<str> = []
+    pub inflight_domains: Vec<str> = []
+    pub todo: Vec<Page> = []
+    pub batch: Vec<Page> = []
+    /// A page requested from Spotlight or a URL before the workspace finished loading on launch.
+    pub pending_open: str = ""
+    pub pending_until: i64 = 0
+}
+
+// ---- SQLite queries run off the main thread on the offline copy's serial queue
+
+/// Live pages and databases in the offline copy, excluding anything dead or under a dead ancestor.
+pub const SCAN_SQL: str = "
+with recursive dead_up(id) as (
+ select id from rec where dead
+ union
+ select r.id from rec r join dead_up d on r.up=d.id
+)
+select json_object(
+ 'id', p.id,
+ 'kind', p.kind,
+ 'space', p.space,
+ 'up', coalesce((
+  with recursive anc(id, n) as (
+   select case p.kind when 'db' then coalesce((select b.up from rec b where b.id=r.up),'') else r.up end, 0
+   union all
+   select x.up, anc.n+1 from anc join rec x on x.id=anc.id where anc.n<30 and x.up<>'' and not (x.t='c' or x.kind='page')
+  )
+  select x.id from anc join rec x on x.id=anc.id where (x.t='c' or x.kind='page') and not x.dead limit 1
+ ), ''),
+ 'block', case p.kind when 'db' then r.up else p.id end,
+ 'edited', max(p.edited, r.edited),
+ 'got', p.got,
+ 'ver', r.ver,
+ 'child_edited', coalesce((select max(c.edited) from rec c where c.up=p.id and c.t='b' and not c.dead and c.kind<>'page'), 0),
+ 'title', coalesce((select text from line where rec=p.id and col='title' limit 1), ''),
+ 'icon', coalesce(r.json->>'$.format.page_icon', r.json->>'$.icon', '')
+)
+from page p
+join rec r on r.id=p.id
+where not r.dead and not r.hide
+ and p.id not in (select id from dead_up)"
+
+/// Concatenated body text (up to MAX_TEXT) for a small JSON array of page UUIDs in `?1`.
+pub const TEXT_SQL: str = "
+with recursive want(root) as (select value from json_each(?1)),
+sub(root, id, n) as (
+ select root, root, 0 from want
+ union all
+ select sub.root, r.id, sub.n+1 from sub join rec r on r.up=sub.id
+ where sub.n<20 and not r.dead and not r.hide and r.t='b' and r.kind<>'page'
+),
+parts(root, txt) as (
+ select sub.root, l.text from sub join line l on l.rec=sub.id where not (sub.n=0 and l.col='title')
+ union all
+ select w.root, c.name from want w join col c on c.coll=w.root where trim(coalesce(c.name,''))<>''
+)
+select json_object('id', root, 'text', substr(group_concat(txt, char(10)), 1, 16000))
+from parts
+group by root"
+
+// ---- untrusted URL and identifier parsing
+
+priv fn is_hex(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') }
+priv fn is_alnum_lower(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') }
+
+/// Accepts only a well-formed page id and normalizes Notion UUIDs to Potion's `n<32hex>` form.
+pub fn parse_id(raw: str) -> Option<str> {
+    if raw == "" || raw.len() > 36 { return .None }
+    // 36-char dashed UUID: 8-4-4-4-12.
+    if raw.len() == 36 {
+        let hex: str = ""
+        for i in 0..36u64 {
+            let b = raw.byte(i)
+            if i == 8 || i == 13 || i == 18 || i == 23 { if b != '-' { return .None } }
+            else { if !is_hex(b) { return .None }; hex.push(std.text.lower(raw[i..i + 1])) }
+        }
+        return .Some("n$hex")
+    }
+    // 33-char Potion Notion note id: `n` + 32 hex chars.
+    if raw.len() == 33 && (raw.byte(0) == 'n' || raw.byte(0) == 'N') {
+        let hex: str = ""
+        for i in 1..33u64 {
+            if !is_hex(raw.byte(i)) { return .None }
+            hex.push(std.text.lower(raw[i..i + 1]))
+        }
+        return .Some("n$hex")
+    }
+    // 32-char undashed Notion UUID.
+    if raw.len() == 32 {
+        let all_hex = true
+        for i in 0..32u64 { if !is_hex(raw.byte(i)) { all_hex = false; break } }
+        if all_hex { return .Some("n${std.text.lower(raw)}") }
+    }
+    // Local note id: 1..32 lowercase ASCII alphanumeric chars.
+    if raw.len() <= 32 {
+        for i in 0..raw.len() { if !is_alnum_lower(raw.byte(i)) { return .None } }
+        return .Some(raw.clone())
+    }
+    .None
+}
+
+/// Validates an incoming `potion://page/<id>` URL or Core Spotlight identifier. Rejects anything else.
+pub fn parse_url(raw: str) -> Option<str> {
+    if raw.len() <= URL_PREFIX.len() || raw.len() > URL_PREFIX.len() + 36 { return .None }
+    if std.text.lower(raw[..URL_PREFIX.len()]) != URL_PREFIX { return .None }
+    parse_id(raw[URL_PREFIX.len()..].clone())
+}
+
+pub fn item_id(note_id: str) -> str { "$URL_PREFIX$note_id" }
+pub fn user_domain(user: str) -> str { "u:$user" }
+pub const MAC_DOMAIN: str = "mac"
+
+/// Returns the emoji icon when it is an emoji, or empty for URLs/paths/text.
+pub fn emoji_only(icon: str) -> str {
+    let t = icon.trim()
+    if t == "" || t.contains("/") || t.contains(":") || t.len() > 32 { return "" }
+    if potion.emoji.any(t) { t } else { "" }
+}
+
+/// Cuts text cleanly on a UTF-8 boundary up to `limit` bytes.
+pub fn cap_text(text: str, limit: u64) -> str {
+    let t = text.trim()
+    if t.len() <= limit { return t }
+    t[..t.floor_char_boundary(limit)].clone()
+}
+
+/// Computes a non-zero fingerprint for a candidate page.
+pub fn fingerprint(p: Page) -> u64 {
+    let raw = "${p.domain}\x00${p.title}\x00${p.path}\x00${p.emoji}\x00${p.edited_ms}\x00${p.sig}"
+    let h = std.hash.xxh64(raw, 0x504f5449)
+    if h == 0 { 1 } else { h }
+}
+
+// ---- hooks and persistence
+
+/// Installs the AppKit delegate hooks before the toolkit creates NSApp.
+pub fn hook() needs { potion.mac.Mac } { let _ = potion.mac.Mac.spotlight("hook", "") }
+
+priv fn file(s: potion.app.State) -> str { "${s.lib.root}/.spotlight.json" }
+
+priv fn persist(mut s: potion.app.State) needs { std.sys.Fs } {
+    if s.lib.root == "" || s.net.mute { return }
+    let _ = try potion.sync.write_private(file(s), std.json.encode(s.spot.kept))
+}
+
+/// Loads `.spotlight.json` once, lazily after startup.
+pub fn load_kept(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+    if s.spot.loaded { return }
+    s.spot.loaded = true
+    if s.lib.root != "" {
+        let text: Option<str> = try std.sys.Fs.read_text(file(s))
+        if text is .Some(t) {
+            if (try std.json.decode<Kept>(t)) is .Ok(k) {
+                s.spot.kept = k.clone()
+                // Format upgrade triggers a clean re-index.
+                if s.spot.kept.ver != 1 {
+                    s.spot.kept.ver = 1
+                    for e in mut s.spot.kept.items { e.print = 0 }
+                }
+            }
+        }
+    }
+    s.spot.avail = (potion.mac.Mac.spotlight("available", "") ?? "0").trim() == "1"
+}
+
+/// Whether Spotlight has nothing waiting to run, so the app can sleep when unfocused.
+pub fn idle(s: potion.app.State) -> bool {
+    if s.net.mute { return true }
+    if !s.spot.loaded { return false }
+    if s.spot.pending_open != "" || s.spot.kept.clearing || !s.spot.kept.drop_domains.is_empty() || !s.spot.kept.drop_ids.is_empty() { return false }
+    if !s.spot.todo.is_empty() || !s.spot.batch.is_empty() || s.spot.inflight_kind != "" || s.spot.waiting_copy { return false }
+    if s.around.kept.spotlight && s.spot.avail && s.spot.scanned_at == 0 { return false }
+    true
+}
+
+// ---- privacy transitions (called synchronously from settings and sign-out)
+
+/// Turns Spotlight indexing on or off. Turning it off durably records a full clear first.
+pub fn set_enabled(mut s: potion.app.State, on: bool) needs { potion.mac.Mac, std.sys.Fs } {
+    if s.net.mute { return }
+    load_kept(mut s)
+    if !on {
+        s.spot.gen += 1
+        s.spot.todo = []
+        s.spot.batch = []
+        s.spot.waiting_copy = false
+        s.spot.inflight_kind = ""
+        s.spot.inflight_ids = []
+        s.spot.inflight_domains = []
+        s.spot.kept.clearing = true
+        persist(mut s)
+        dispatch_clear(mut s)
+        return
+    }
+    s.spot.scan_at = 0
+    s.spot.retry_at = 0
+}
+
+/// Removes one person's Notion pages from Spotlight, durably across crashes.
+pub fn forget_user(mut s: potion.app.State, user: str) needs { potion.mac.Mac, std.sys.Fs } {
+    if user == "" || s.net.mute { return }
+    load_kept(mut s)
+    let dom = user_domain(user)
+    let had_any = s.spot.kept.user == user || s.spot.kept.items.any({ e => e.domain == dom }) || s.spot.kept.drop_domains.contains(dom)
+    s.spot.gen += 1
+    s.spot.todo.retain({ p => p.domain != dom })
+    s.spot.batch = []
+    s.spot.waiting_copy = false
+    if s.spot.inflight_kind == "index" { s.spot.inflight_kind = "" }
+    if !had_any { return }
+    if !s.spot.kept.drop_domains.contains(dom) { s.spot.kept.drop_domains.push(dom.clone()) }
+    if s.spot.kept.user == user { s.spot.kept.user = "" }
+    s.spot.kept.items.retain({ e => e.domain != dom })
+    persist(mut s)
+    if s.spot.inflight_kind == "" { dispatch_drop_domains(mut s) }
+}
+
+/// Checks every privacy invariant: disabled setting, user mismatch/sign-out, and newly trashed pages.
+priv fn check_privacy(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+    if !s.around.kept.spotlight {
+        if !s.spot.kept.clearing && (!s.spot.kept.items.is_empty() || s.spot.kept.user != "" || !s.spot.kept.drop_domains.is_empty() || !s.spot.kept.drop_ids.is_empty()) {
+            s.spot.kept.clearing = true
+            s.spot.todo = []
+            s.spot.batch = []
+            s.spot.gen += 1
+            persist(mut s)
+        }
+        return
+    }
+    if s.spot.kept.user != "" && s.spot.kept.user != s.net.user {
+        let old = s.spot.kept.user.clone()
+        forget_user(mut s, old)
+    }
+    // Catch any stray domain from another user left in kept.items.
+    let active_dom = if s.net.user == "" { "" } else { user_domain(s.net.user) }
+    let stray: Vec<str> = []
+    for e in s.spot.kept.items {
+        if e.domain.starts_with("u:") && e.domain != active_dom {
+            let u = e.domain[2..].clone()
+            if !stray.contains(u) { stray.push(move u) }
+        }
+    }
+    for u in stray { forget_user(mut s, u) }
+    // Immediately remove any page that is trashed or dead in memory (or under a trashed ancestor).
+    let dead = lib_dead_ids(s)
+    if dead.is_empty() { return }
+    let removed = false
+    for e in s.spot.kept.items {
+        if dead.contains(e.id) {
+            let full = item_id(e.id)
+            if !s.spot.kept.drop_ids.contains(full) { s.spot.kept.drop_ids.push(move full); removed = true }
+        }
+    }
+    if removed {
+        s.spot.kept.items.retain({ e => !dead.contains(e.id) })
+        s.spot.todo.retain({ p => !dead.contains(p.id) })
+        persist(mut s)
+    }
+}
+
+// ---- collecting, diffing, and planning (pure deciding logic)
+
+/// All note ids in `s.lib` that are trashed, dead, or nested under a trashed/dead ancestor.
+pub fn lib_dead_ids(s: potion.app.State) -> Map<str, bool> {
+    let out = Map.new<str, bool>()
+    let by = Map.new<str, u64>()
+    for i in 0..s.lib.notes.len() { let _ = by.put(s.lib.notes[i].id.clone(), i) }
+    for i in 0..s.lib.notes.len() {
+        let m = s.lib.notes[i]
+        let is_dead = m.trashed || (if s.lib.live.get_view(m.id) is .Some(x) { x.dead } else { false })
+        if is_dead { let _ = out.put(m.id.clone(), true); continue }
+        let at = m.parent.clone()
+        for _ in 0..20 {
+            if at == "" || at == m.id { break }
+            let .Some(k) = by.lookup(at) else { break }
+            let up = s.lib.notes[k]
+            let up_dead = up.trashed || (if s.lib.live.get_view(up.id) is .Some(x) { x.dead } else { false })
+            if up_dead { let _ = out.put(m.id.clone(), true); break }
+            at = up.parent.clone()
+        }
+    }
+    out
+}
+
+/// Plain text of an in-memory Notion page or database (excluding the title), up to MAX_TEXT.
+priv fn item_text(s: potion.app.State, id: str, x: potion.notion.Item) -> str {
+    let out: str = ""
+    if x.table is .Some(t) {
+        let tbl = if id == s.open && s.is_table() { s.desk.t } else { t }
+        for c in tbl.columns {
+            if c.name.trim() != "" {
+                if out != "" { out.push("\n") }
+                out.push(c.name.trim())
+                if out.len() >= MAX_TEXT { break }
+            }
+        }
+        return cap_text(out, MAX_TEXT)
+    }
+    let blocks = if id == s.open && !s.is_table() { s.ed.blocks } else { x.blocks }
+    for i in 1..blocks.len() {
+        let b = blocks[i]
+        if b.kind is .Page || b.kind is .Divider { continue }
+        let txt = if b.kind is .Media {
+            let cut = (try b.target.find("\x01")).ok() ?? 0
+            if cut < b.target.len() { b.target[cut + 1..].trim() } else { "" }
+        } else { b.text.trim() }
+        if txt == "" { continue }
+        if out != "" { out.push("\n") }
+        out.push(txt)
+        if out.len() >= MAX_TEXT { break }
+    }
+    cap_text(out, MAX_TEXT)
+}
+
+/// Plain text of a local note from its in-memory `words` (excluding the first title line).
+priv fn local_text(m: potion.store.Meta) -> str {
+    if m.words == "" { return "" }
+    let cut = (try m.words.find("\n")).ok() ?? m.words.len()
+    if cut >= m.words.len() { return "" }
+    cap_text(m.words[cut + 1..].clone(), MAX_TEXT)
+}
+
+/// Builds the full list of live candidate pages by merging in-memory pages and offline copy rows.
+pub fn candidates(s: potion.app.State, copy_rows: [CopyRow]) -> (Vec<Page>, Map<str, bool>) {
+    let dead = lib_dead_ids(s)
+    let by = Map.new<str, Page>()
+    let active_dom = if s.net.user == "" { "" } else { user_domain(s.net.user) }
+
+    // 1. In-memory pages (`s.lib.notes`).
+    for i in 0..s.lib.notes.len() {
+        let m = s.lib.notes[i]
+        if dead.contains(m.id) { continue }
+        if m.notion {
+            if active_dom == "" { continue }
+            let .Some(x) = s.lib.live.get_view(m.id) else { continue }
+            if x.simple || x.stencil || x.dead { continue }
+            let title = s.title_of(i)
+            let path = potion.quick.path_of(s, m.id)
+            let emoji = emoji_only(s.icon_of(i))
+            let edited_ms = m.updated / 1_000_000
+            let has_full = !x.away && !x.partial
+            let txt: Option<str> = if has_full { .Some(item_text(s, m.id, x)) } else { .None }
+            let sig: u64 = if txt is .Some(t) { std.hash.xxh64(t, 17) } else { std.hash.xxh64("${x.print}:$edited_ms", 19) }
+            let p = Page { id: m.id.clone(), raw: x.raw.clone(), domain: active_dom.clone(), title, path, emoji, edited_ms, text: move txt, sig }
+            p.print = fingerprint(p)
+            let _ = by.put(p.id.clone(), move p)
+        } else {
+            // Unsaved blank notes with no content aren't indexed yet.
+            if m.seen_at == 0 && m.title.trim() == "" && m.words.trim() == "" { continue }
+            let title = s.title_of(i)
+            let path = potion.quick.path_of(s, m.id)
+            let edited_ms = m.updated / 1_000_000
+            let txt = local_text(m)
+            let sig = std.hash.xxh64(txt, 23)
+            let p = Page { id: m.id.clone(), domain: MAC_DOMAIN, title, path, edited_ms, text: .Some(move txt), sig }
+            p.print = fingerprint(p)
+            let _ = by.put(p.id.clone(), move p)
+        }
+    }
+
+    // 2. Offline copy catalog (`copy_rows`), which knows every Notion page in the workspace.
+    if active_dom != "" && !copy_rows.is_empty() {
+        let row_by = Map.new<str, u64>()
+        for i in 0..copy_rows.len() { let _ = row_by.put(copy_rows[i].id.clone(), i) }
+        for r in copy_rows {
+            let id = potion.notion.note_id(r.id)
+            if dead.contains(id) { continue }
+            // Resolve ancestor path "A / B" walking up through copy_rows, falling back to s.lib.
+            let path: str = ""
+            let at = r.up.clone()
+            let seen_anc: Vec<str> = [r.id.clone()]
+            for _ in 0..12 {
+                if at == "" || seen_anc.contains(at) { break }
+                seen_anc.push(at.clone())
+                let name: str = ""
+                let next_up: str = ""
+                if row_by.lookup(at) is .Some(k) {
+                    let anc = copy_rows[k]
+                    name = if anc.title.trim() != "" { anc.title.trim() } else if anc.kind == "db" { "New database" } else { "New page" }
+                    next_up = anc.up.clone()
+                } else if s.lib.index(potion.notion.note_id(at)) is .Some(k) {
+                    name = s.title_of(k)
+                    next_up = potion.notion.uuid_of(s.lib.notes[k].parent)
+                } else { break }
+                if name != "" { path = if path == "" { name } else { "$name / $path" } }
+                at = move next_up
+            }
+            let title = if r.title.trim() != "" { r.title.trim() } else if r.kind == "db" { "New database" } else { "New page" }
+            let emoji = emoji_only(r.icon)
+            let copy_sig = std.hash.xxh64("v:${r.ver}:e:${r.edited}:g:${r.got}:c:${r.child_edited}", 31)
+            if by.lookup(id) is .Some(had) {
+                let p = had.clone()
+                if p.path == "" && path != "" { p.path = path.clone() }
+                if p.emoji == "" && emoji != "" { p.emoji = emoji.clone() }
+                // If the in-memory page was partial/away, prefer the offline copy for body text.
+                if p.text is .None {
+                    p.sig = copy_sig
+                    if r.edited > p.edited_ms { p.edited_ms = r.edited }
+                    if p.title == "New page" || p.title == "New database" { p.title = title.clone() }
+                }
+                p.print = fingerprint(p)
+                let _ = by.put(id.clone(), move p)
+            } else {
+                let p = Page { id: id.clone(), raw: r.id.clone(), domain: active_dom.clone(), title, path, emoji, edited_ms: r.edited, text: .None, sig: copy_sig }
+                p.print = fingerprint(p)
+                let _ = by.put(id.clone(), move p)
+            }
+        }
+    }
+
+    let out: Vec<Page> = []
+    for p in by.values_view() { out.push(p.clone()) }
+    // Most recently edited pages are indexed first.
+    out.sort_by({ a, b =>
+        if a.edited_ms != b.edited_ms { if a.edited_ms > b.edited_ms { .Less } else { .Greater } }
+        else { std.text.cmp(a.id, b.id) }
+    })
+    (move out, move dead)
+}
+
+/// Decides which pages to add/update and which ids to delete, given the persisted `kept` state.
+pub fn diff(kept: Kept, live: [Page], dead: Map<str, bool>, active_user: str, full_notion: bool) -> (Vec<Page>, Vec<str>) {
+    let live_map = Map.new<str, bool>()
+    for p in live { let _ = live_map.put(p.id.clone(), true) }
+    let kept_map = Map.new<str, u64>()
+    for e in kept.items { let _ = kept_map.put(e.id.clone(), e.print) }
+
+    let active_dom = if active_user == "" { "" } else { user_domain(active_user) }
+    let remove: Vec<str> = []
+    for e in kept.items {
+        if dead.contains(e.id) { remove.push(e.id.clone()); continue }
+        if e.domain == MAC_DOMAIN && !live_map.contains(e.id) { remove.push(e.id.clone()); continue }
+        if full_notion && active_dom != "" && e.domain == active_dom && !live_map.contains(e.id) { remove.push(e.id.clone()) }
+    }
+
+    let upsert: Vec<Page> = []
+    for p in live {
+        if kept_map.lookup(p.id) != .Some(p.print) { upsert.push(p.clone()) }
+    }
+    (move upsert, move remove)
+}
+
+/// Parses JSON lines returned by `SCAN_SQL`.
+pub fn parse_scan(body: str) -> Vec<CopyRow> {
+    let out: Vec<CopyRow> = []
+    for line in body.split("\n") {
+        if line == "" { continue }
+        let t = potion.tree.parse(line.clone())
+        let id = t.word("id")
+        if id == "" { continue }
+        out.push(CopyRow {
+            id, kind: t.word("kind"), space: t.word("space"), up: t.word("up"), block: t.word("block"),
+            edited: t.num("edited").to_i64(), got: t.num("got").to_i64(), ver: t.num("ver").to_i64(),
+            child_edited: t.num("child_edited").to_i64(), title: t.word("title"), icon: t.word("icon")
+        })
+    }
+    out
+}
+
+/// Parses JSON lines returned by `TEXT_SQL` into `raw_uuid -> text`.
+pub fn parse_texts(body: str) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    for line in body.split("\n") {
+        if line == "" { continue }
+        let t = potion.tree.parse(line.clone())
+        let id = t.word("id")
+        if id != "" { let _ = out.put(id, t.word("text")) }
+    }
+    out
+}
+
+// ---- driving the background pipeline
+
+priv fn notes_sig(s: potion.app.State) -> u64 {
+    let h: u64 = s.lib.notes.len()
+    for m in s.lib.notes {
+        h = std.hash.xxh64("${m.id}:${m.updated}:${if m.trashed { "1" } else { "0" }}:${m.title}", h)
+    }
+    h
+}
+
+/// Drives privacy clears, incremental scans, and small indexing batches. Never blocks launch or typing.
+pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+    if s.net.mute { return }
+    let now = s.now.ns
+    if s.spot.born_at == 0 { s.spot.born_at = now }
+    if !s.spot.loaded {
+        if now - s.spot.born_at < CLEAR_WAIT { return }
+        load_kept(mut s)
+    }
+    check_privacy(mut s)
+    if s.spot.inflight_kind != "" || now < s.spot.retry_at { return }
+
+    // Pending privacy clears always run first, even before START_WAIT or while typing.
+    if s.spot.kept.clearing { dispatch_clear(mut s); return }
+    if !s.spot.kept.drop_domains.is_empty() { dispatch_drop_domains(mut s); return }
+    if !s.spot.kept.drop_ids.is_empty() { dispatch_drop_ids(mut s); return }
+
+    if !s.around.kept.spotlight || !s.spot.avail { return }
+    // Keep startup and typing completely untouched.
+    if now - s.spot.born_at < START_WAIT { return }
+    if s.dirty || s.hub.dirty || s.composing > 0 || !(s.drag is .None) || s.net.loading { return }
+    if s.changed_at != 0 && now - s.changed_at < TYPE_QUIET { return }
+    if s.spot.waiting_copy { return }
+
+    // Work through queued batches one small piece at a time.
+    if !s.spot.todo.is_empty() {
+        if now < s.spot.batch_at { return }
+        next_batch(mut s)
+        return
+    }
+
+    // Check whether a catalog scan is due.
+    let copy_moved = s.copy.ready && (s.copy.got != s.spot.seen_copy_got || s.copy.all != s.spot.seen_copy_all)
+    let lib_sig = notes_sig(s)
+    let lib_moved = lib_sig != s.spot.seen_notes_sig
+    let due = s.spot.scanned_at == 0 || now >= s.spot.scan_at || ((copy_moved || lib_moved) && now - s.spot.scanned_at >= SCAN_GAP)
+    if !due { return }
+    s.spot.seen_notes_sig = lib_sig
+
+    if s.net.user != "" && potion.copy.ensure(mut s) {
+        s.spot.waiting_copy = true
+        s.spot.seen_copy_got = s.copy.got
+        s.spot.seen_copy_all = s.copy.all
+        let _ = potion.mac.Mac.store("ask spot scan ${s.spot.gen}", SCAN_SQL, "", "", "")
+    } else {
+        reconcile(mut s, [], s.net.user == "")
+    }
+}
+
+priv fn reconcile(mut s: potion.app.State, copy_rows: [CopyRow], full_notion: bool) needs { potion.mac.Mac, std.sys.Fs } {
+    s.spot.scanned_at = s.now.ns
+    s.spot.scan_at = s.now.ns + IDLE_SCAN
+    let (live, dead) = candidates(s, copy_rows)
+    let (upsert, remove) = diff(s.spot.kept, live, dead, s.net.user, full_notion)
+    if !remove.is_empty() {
+        for id in remove {
+            let full = item_id(id)
+            if !s.spot.kept.drop_ids.contains(full) { s.spot.kept.drop_ids.push(move full) }
+        }
+        let drop_set = Map.new<str, bool>()
+        for id in remove { let _ = drop_set.put(id.clone(), true) }
+        s.spot.kept.items.retain({ e => !drop_set.contains(e.id) })
+        persist(mut s)
+    }
+    s.spot.todo = move upsert
+    if !s.spot.kept.drop_ids.is_empty() && s.spot.inflight_kind == "" { dispatch_drop_ids(mut s); return }
+    if !s.spot.todo.is_empty() && s.spot.inflight_kind == "" && s.now.ns >= s.spot.batch_at { next_batch(mut s) }
+}
+
+priv fn next_batch(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+    let take = std.num.min(BATCH_SIZE, s.spot.todo.len())
+    let batch: Vec<Page> = []
+    let rest: Vec<Page> = []
+    for i in 0..s.spot.todo.len() {
+        if i < take { batch.push(s.spot.todo[i].clone()) } else { rest.push(s.spot.todo[i].clone()) }
+    }
+    s.spot.todo = move rest
+    let need_raw: Vec<str> = []
+    for p in batch { if p.text is .None && p.raw != "" { need_raw.push(p.raw.clone()) } }
+    s.spot.batch = move batch
+    if !need_raw.is_empty() && s.copy.ready {
+        s.spot.waiting_copy = true
+        let _ = potion.mac.Mac.store("ask spot text ${s.spot.gen}", TEXT_SQL, std.json.encode(need_raw), "", "")
+        return
+    }
+    dispatch_batch(mut s, Map.new())
+}
+
+/// Writes intent to `.spotlight.json` before sending the batch to Core Spotlight.
+priv fn dispatch_batch(mut s: potion.app.State, texts: Map<str, str>) needs { potion.mac.Mac, std.sys.Fs } {
+    if !s.around.kept.spotlight || s.spot.kept.clearing || s.spot.batch.is_empty() { s.spot.batch = []; return }
+    let active_dom = if s.net.user == "" { "" } else { user_domain(s.net.user) }
+    // Ensure write-ahead intent records the active user and every item id with print=0.
+    let by = Map.new<str, u64>()
+    for i in 0..s.spot.kept.items.len() { let _ = by.put(s.spot.kept.items[i].id.clone(), i) }
+    let payload: str = "["
+    let first = true
+    for p in s.spot.batch {
+        if p.domain.starts_with("u:") && p.domain != active_dom { continue }
+        if p.domain == active_dom && active_dom != "" && s.spot.kept.user != s.net.user { s.spot.kept.user = s.net.user.clone() }
+        match by.lookup(p.id) {
+            .Some(k) => { s.spot.kept.items[k].domain = p.domain.clone(); s.spot.kept.items[k].print = 0 }
+            .None => { let _ = by.put(p.id.clone(), s.spot.kept.items.len()); s.spot.kept.items.push(Entry { id: p.id.clone(), domain: p.domain.clone(), print: 0 }) }
+        }
+        let body = match p.text {
+            .Some(t) => cap_text(t, MAX_TEXT)
+            .None => cap_text(texts.lookup(p.raw) ?? "", MAX_TEXT)
+        }
+        if !first { payload.push(",") }
+        first = false
+        payload.push("{\"id\":${q(item_id(p.id))},\"domain\":${q(p.domain)},\"title\":${q(p.title)},\"desc\":${q(p.path)},\"emoji\":${q(p.emoji)},\"edited\":${p.edited_ms},\"text\":${q(body)}}")
+    }
+    payload.push("]")
+    if first { s.spot.batch = []; return }
+    persist(mut s)
+    s.spot.seq += 1
+    let seq = s.spot.seq
+    s.spot.inflight_kind = "index"
+    s.spot.inflight_seq = seq
+    s.spot.inflight_gen = s.spot.gen
+    let _ = potion.mac.Mac.spotlight("index $seq", payload)
+}
+
+priv fn dispatch_clear(mut s: potion.app.State) needs { potion.mac.Mac } {
+    s.spot.seq += 1
+    let seq = s.spot.seq
+    s.spot.inflight_kind = "clear_all"
+    s.spot.inflight_seq = seq
+    s.spot.inflight_gen = s.spot.gen
+    let _ = potion.mac.Mac.spotlight("clear_all $seq", "")
+}
+
+priv fn dispatch_drop_domains(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.spot.kept.drop_domains.is_empty() { return }
+    s.spot.seq += 1
+    let seq = s.spot.seq
+    s.spot.inflight_kind = "delete_domain"
+    s.spot.inflight_seq = seq
+    s.spot.inflight_gen = s.spot.gen
+    s.spot.inflight_domains = s.spot.kept.drop_domains.clone()
+    let data: str = ""
+    for d in s.spot.inflight_domains { if data != "" { data.push("\n") }; data.push(d) }
+    let _ = potion.mac.Mac.spotlight("delete_domain $seq", data)
+}
+
+priv fn dispatch_drop_ids(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.spot.kept.drop_ids.is_empty() { return }
+    let n = std.num.min(100u64, s.spot.kept.drop_ids.len())
+    let send: Vec<str> = []
+    let data: str = ""
+    for i in 0..n {
+        let id = s.spot.kept.drop_ids[i].clone()
+        if data != "" { data.push("\n") }
+        data.push(id)
+        send.push(move id)
+    }
+    s.spot.seq += 1
+    let seq = s.spot.seq
+    s.spot.inflight_kind = "delete_ids"
+    s.spot.inflight_seq = seq
+    s.spot.inflight_gen = s.spot.gen
+    s.spot.inflight_ids = move send
+    let _ = potion.mac.Mac.spotlight("delete_ids $seq", data)
+}
+
+// ---- replies from copy.m and spotlight.m
+
+/// Receives results of `ask spot ...` queries run on the offline copy's background queue.
+pub fn told_copy(mut s: potion.app.State, tag: str, code: str, body: str) needs { potion.mac.Mac, std.sys.Fs } {
+    s.spot.waiting_copy = false
+    let p: Vec<str> = []
+    for x in tag.split(" ") { p.push(x.clone()) }
+    if p.len() < 3 { return }
+    let gen: u64 = (try std.text.parse_u64(p[2])).ok() ?? 0
+    if gen != s.spot.gen || !s.around.kept.spotlight || s.spot.kept.clearing { s.spot.batch = []; return }
+    if p[1] == "scan" {
+        if code != "0" { s.spot.scan_at = s.now.ns + RETRY_GAP; return }
+        reconcile(mut s, parse_scan(body), true)
+    } else if p[1] == "text" {
+        if code != "0" { s.spot.batch = []; s.spot.retry_at = s.now.ns + RETRY_GAP; return }
+        dispatch_batch(mut s, parse_texts(body))
+    }
+}
+
+/// Drains replies from `mac/spotlight.m` on Wake.
+pub fn hear(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+    if s.net.mute { return }
+    while potion.mac.Mac.spotlight("reply", "") is .Some(r) {
+        on_reply(mut s, r)
+    }
+}
+
+priv fn on_reply(mut s: potion.app.State, reply: str) needs { potion.mac.Mac, std.sys.Fs } {
+    if reply == "reindex_all" {
+        load_kept(mut s)
+        if !s.around.kept.spotlight { set_enabled(mut s, false); return }
+        for e in mut s.spot.kept.items { e.print = 0 }
+        persist(mut s)
+        s.spot.scan_at = 0
+        return
+    }
+    if reply.starts_with("reindex_ids\n") {
+        load_kept(mut s)
+        if !s.around.kept.spotlight { return }
+        let want = Map.new<str, bool>()
+        let rest = reply["reindex_ids\n".len()..].clone()
+        for line in rest.split("\n") {
+            if parse_url(line.clone()) is .Some(id) { let _ = want.put(id, true) }
+        }
+        let changed = false
+        for e in mut s.spot.kept.items { if want.contains(e.id) { e.print = 0; changed = true } }
+        if changed { persist(mut s); s.spot.scan_at = 0 }
+        return
+    }
+    let p: Vec<str> = []
+    for x in reply.split(" ") { p.push(x.clone()) }
+    if p.len() < 3 { return }
+    let kind = p[0].clone()
+    let seq: u64 = (try std.text.parse_u64(p[1])).ok() ?? 0
+    let ok = p[2] == "ok"
+    if kind != s.spot.inflight_kind || seq != s.spot.inflight_seq { return }
+    s.spot.inflight_kind = ""
+    if !ok {
+        s.spot.batch = []
+        s.spot.inflight_ids = []
+        s.spot.inflight_domains = []
+        s.spot.retry_at = s.now.ns + RETRY_GAP
+        return
+    }
+    if kind == "clear_all" {
+        s.spot.kept = Kept { ver: 1 }
+        persist(mut s)
+        s.spot.scanned_at = 0
+        s.spot.scan_at = 0
+        return
+    }
+    if kind == "delete_domain" {
+        let done = std.mem.take(mut s.spot.inflight_domains)
+        s.spot.kept.drop_domains.retain({ d => !done.contains(d) })
+        persist(mut s)
+        return
+    }
+    if kind == "delete_ids" {
+        let done = std.mem.take(mut s.spot.inflight_ids)
+        s.spot.kept.drop_ids.retain({ id => !done.contains(id) })
+        persist(mut s)
+        return
+    }
+    if kind == "index" {
+        let batch = std.mem.take(mut s.spot.batch)
+        if s.spot.inflight_gen != s.spot.gen || !s.around.kept.spotlight || s.spot.kept.clearing { return }
+        let by = Map.new<str, u64>()
+        for i in 0..s.spot.kept.items.len() { let _ = by.put(s.spot.kept.items[i].id.clone(), i) }
+        for b in batch {
+            if by.lookup(b.id) is .Some(k) { s.spot.kept.items[k].print = b.print }
+        }
+        persist(mut s)
+        s.spot.batch_at = s.now.ns + BATCH_GAP
+    }
+}
+
+// ---- opening pages from Spotlight or potion://page/<id>
+
+/// Drains queued Spotlight activities and `potion://` URLs and opens the last valid one.
+pub fn poll_opens(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let opened = false
+    while potion.mac.Mac.spotlight("open", "") is .Some(raw) {
+        if open_raw(mut s, raw, mut c) { opened = true }
+    }
+    opened
+}
+
+/// Validates and opens an untrusted URL or Spotlight identifier. Only ever opens a page.
+pub fn open_raw(mut s: potion.app.State, raw: str, mut c: ui.Cmds<potion.app.Msg>) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(id) = parse_url(raw) else { return false }
+    if open_note(mut s, id, mut c) {
+        s.spot.pending_open = ""
+        s.spot.pending_until = 0
+        return true
+    }
+    // On cold launch, Notion pages may still be loading from the copy or server; retry briefly.
+    if id.len() == 33 && id.starts_with("n") && s.net.user != "" {
+        s.spot.pending_open = id
+        s.spot.pending_until = s.now.ns + 5 * SECOND
+        return false
+    }
+    s.complain("That page couldn’t be found.")
+    false
+}
+
+/// Retries a page requested during cold launch once pages finish loading.
+pub fn open_pending(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if s.spot.pending_open == "" { return }
+    let id = s.spot.pending_open.clone()
+    if open_note(mut s, id, mut c) {
+        s.spot.pending_open = ""
+        s.spot.pending_until = 0
+        return
+    }
+    if s.now.ns >= s.spot.pending_until {
+        s.spot.pending_open = ""
+        s.spot.pending_until = 0
+        s.complain("That page couldn’t be found.")
+    }
+}
+
+/// Resolves `id` in memory or the offline copy and opens it through the same path as the sidebar.
+priv fn open_note(mut s: potion.app.State, id: str, mut c: ui.Cmds<potion.app.Msg>) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let target = resolve_id(mut s, id)
+    if target == "" { return false }
+    let .Some(i) = s.lib.index(target) else { return false }
+    let dead = s.lib.notes[i].trashed || (if s.lib.live.get_view(target) is .Some(x) { x.dead } else { false })
+    if dead {
+        close_overlays(mut s, mut c)
+        s.complain("This page is in the Trash.")
+        return true
+    }
+    close_overlays(mut s, mut c)
+    if s.trash { s.trash = false; s.list() }
+    s.show(target)
+    if s.rows.find_index({ r => r.head == "" && s.lib.notes[r.note].id == target }) is .Some(row) { s.side_at = row }
+    s.focus_body(mut c)
+    true
+}
+
+priv fn close_overlays(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    potion.pop.close(mut s)
+    if s.around.quick is .Some(_) || s.around.prefs is .Some(_) || s.around.bin is .Some(_) { potion.around.shut(mut s, mut c) }
+}
+
+priv fn resolve_id(mut s: potion.app.State, id: str) -> str needs { potion.mac.Mac } {
+    if !(s.lib.index(id) is .None) { return id.clone() }
+    let raw = potion.notion.uuid_of(id)
+    if raw == "" { return "" }
+    // A link may carry a database's collection_view_page block UUID instead of its collection UUID.
+    for x in s.lib.live.values_view() {
+        if x.block.id == raw { return x.id.clone() }
+    }
+    let row = potion.sync.page_of(mut s, raw)
+    if row != "" { return row }
+    if s.net.user == "" || !potion.copy.ensure(mut s) { return "" }
+    let lookup = raw.clone()
+    let cards = potion.copy.around(lookup)
+    if cards.is_empty() {
+        // Check whether `raw` is a full-page database's holding block in the offline copy.
+        let coll = (potion.mac.Mac.store("get", "select id from rec where t='c' and up=?1 and not dead limit 1", raw, "", "") ?? "").trim()
+        if coll != "" { lookup = coll; cards = potion.copy.around(lookup) }
+    }
+    if cards.is_empty() { return "" }
+    let first = cards[0]
+    let resolved = potion.notion.note_id(lookup)
+    let name = if first.name == "" { if first.table { "New database" } else { "New page" } } else { first.name.clone() }
+    potion.around.reach(mut s, potion.strip.Spot { id: resolved.clone(), name, icon: first.icon.clone(), block: first.block.clone(), space: first.space.clone(), table: first.table })
+    let _ = potion.copy.read_in(mut s, lookup)
+    resolved
+}
+
+priv fn q(t: str) -> str { std.json.encode(t.clone()) }

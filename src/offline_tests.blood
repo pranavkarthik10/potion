@@ -9,6 +9,7 @@ pub layer Wire: potion.mac.Mac needs { std.sys.Fs } {
     fn listen(_on: bool) {}
     fn zone() -> str { "UTC" }
     fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
+    fn spotlight(_what: str, _data: str) -> Option<str> { .None }
     fn notion_ready() -> bool { true }
     fn put(_file: str, _url: str, _heads: str, tag: str) -> bool { let _: Option<()> = try potion.copy_tests.leave("put", "", tag); true }
     fn notion_post(name: str, body: str, tag: str) -> bool { let _: Option<()> = try potion.copy_tests.leave(name, body, tag); true }

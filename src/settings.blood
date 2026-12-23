@@ -5,7 +5,7 @@ namespace potion.settings
 /// What was chosen. `look` is "light", "dark" or nothing for the Mac's own. `start` is "top" for the
 /// first page of the sidebar, "page" for the one in `page`, or nothing for where one left off.
 @derive(std.Json)
-pub struct Kept { pub look: str = "", pub start: str = "", pub page: potion.strip.Spot = potion.strip.Spot {}, pub keys: Vec<potion.keys.Key> = [], pub pressed: Vec<str> = [] }
+pub struct Kept { pub look: str = "", pub start: str = "", pub page: potion.strip.Spot = potion.strip.Spot {}, pub keys: Vec<potion.keys.Key> = [], pub pressed: Vec<str> = [], pub spotlight: bool = true }
 
 @derive(Copy, Eq)
 pub enum Tab { Account, Look, Keys, People }
@@ -17,6 +17,7 @@ pub enum Act {
     None
     Look
     Start
+    Spotlight
     Space(str)
     SignIn
     SignOut
@@ -30,7 +31,7 @@ pub enum Act {
 }
 
 @derive(Copy, Eq)
-pub enum Kind { Head, Say, Pick, Choice, Me, Person, Key, Words }
+pub enum Kind { Head, Say, Pick, Toggle, Choice, Me, Person, Key, Words }
 
 /// One line of a settings page. `hots` are the parts of it that can be clicked.
 pub struct Bit {
@@ -99,6 +100,13 @@ pub fn set_start(mut s: potion.app.State, start: str, page: potion.strip.Spot) n
     s.around.kept.start = start.clone()
     s.around.kept.page = page.clone()
     keep(mut s)
+}
+
+/// Turns Spotlight indexing on or off on this Mac.
+pub fn set_spotlight(mut s: potion.app.State, on: bool) needs { potion.mac.Mac, std.sys.Fs } {
+    s.around.kept.spotlight = on
+    keep(mut s)
+    potion.spotlight.set_enabled(mut s, on)
 }
 
 /// Gives a command another key, here and in the menus.
@@ -191,6 +199,11 @@ priv fn Page.pick(mut g: Page, text: str, note: str, value: str, act: Act) {
     b.y = 11.0
     g.add(Bit { kind: .Pick, h: 56.0, text: text.clone(), note: note.clone(), value: value.clone(), hots: [move b] })
 }
+/// A setting with an on/off switch on the right.
+priv fn Page.toggle(mut g: Page, text: str, note: str, on: bool, act: Act) {
+    let h = Hot { x: g.w - PAD - 44.0, y: 14.0, w: 44.0, h: 28.0, act: act.clone() }
+    g.add(Bit { kind: .Toggle, h: 56.0, text: text.clone(), note: note.clone(), on, hots: [move h] })
+}
 
 /// The lines of the page on show.
 pub fn page(s: potion.app.State, p: Panel) -> Vec<Bit> {
@@ -235,6 +248,8 @@ priv fn look(s: potion.app.State, mut g: Page) {
     g.pick("Theme", "How Potion looks on this Mac.", look_name(k.look), .Look)
     g.head("When Potion opens")
     g.pick("Open on start", "The page you see first.", start_name(k), .Start)
+    g.head("Spotlight")
+    g.toggle("Index pages in Spotlight", "Page text is kept in this Mac’s Spotlight index. Turning this off clears it.", k.spotlight, .Spotlight)
     if s.net.spaces.is_empty() { return }
     g.head("Workspaces in the sidebar")
     let on = potion.sync.shown(s)
@@ -412,6 +427,7 @@ pub fn press(mut s: potion.app.State, a: Act, ev: ui.InputEvent, mut c: ui.Cmds<
                 else if i < 2 { set_start(mut s, if i == 1 { "top" } else { "" }, potion.strip.Spot {}) }
             }
         }
+        .Spotlight => set_spotlight(mut s, !s.around.kept.spotlight)
         .Space(id) => s.go_space(id)
         .SignIn => { potion.around.shut(mut s, mut c); s.run(potion.cmd.SIGN_IN, mut c) }
         .SignOut => if potion.mac.Mac.confirm("Sign out of Notion?", "Changes Notion doesn’t have yet are kept, and sent when you sign in again.", "Sign Out") { s.run(potion.cmd.SIGN_OUT, mut c) }

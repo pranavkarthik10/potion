@@ -103,7 +103,9 @@ pub fn part(mut s: potion.app.State) -> bool needs { potion.layout.Metrics, poti
             return false
         }
     }
+    let old_user = s.net.user.clone()
     potion.copy.forget(mut s)
+    potion.spotlight.forget_user(mut s, old_user)
     potion.mac.Mac.live("")
     let n = Net { maker: s.net.maker.clone(), local: s.net.local.clone(), sealed: s.net.sealed, mute: s.net.mute, stale: true, doubt: true, sent: s.net.sent }
     s.net = move n

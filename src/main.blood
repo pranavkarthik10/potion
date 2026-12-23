@@ -67,6 +67,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
         potion.strip.wake(mut s)
         potion.side.wake(mut s)
         potion.settings.wake(mut s)
+        if !s.net.mute { potion.spotlight.hook() }
         s.dark = potion.mac.Mac.dark()
         potion.mac.Mac.trace("notes folder open")
         run(mut s, std.sys.Env.var_non_empty("POTION_BENCH") is .Some(_))
@@ -168,7 +169,7 @@ priv fn shell(s: potion.app.State, pipe: i32, timed: bool, mut sh: ui.app.Shell<
     sh.on_change { info => .Size { info } }
     sh.on_quit(.Quit)
     if pipe >= 0 { sh.fd(pipe, .Wake) }
-    if s.focused || s.dirty || s.notion_db != "" || !potion.sync.idle(s) { sh.every("tick", std.time.millis(if timed { 8 } else { 530 }), .Tick) }
+    if s.focused || s.dirty || s.notion_db != "" || !potion.sync.idle(s) || !potion.spotlight.idle(s) { sh.every("tick", std.time.millis(if timed { 8 } else { 530 }), .Tick) }
 }
 
 /// Where the input method should show its candidates.

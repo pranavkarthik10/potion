@@ -126,6 +126,17 @@ priv fn settings_page(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg
                     write_right(mut v, b.value, h.x + 8.0, y + h.y, h.w - 34.0, h.h, p.ink.text, 14.0, ui.FACE_REGULAR)
                 }
             }
+            .Toggle => {
+                let h = b.hots[0]
+                let two = b.note != ""
+                write(mut v, b.text, pad, y + (if two { 8.0 } else { 0.0 }), h.x - pad - 16.0, if two { 21.0 } else { b.h }, p.ink.text, 14.0, ui.FACE_REGULAR)
+                if two { write(mut v, b.note, pad, y + 28.0, h.x - pad - 16.0, 18.0, p.ink.soft, 12.5, ui.FACE_REGULAR) }
+                if on is .Some(_) { fill(mut v, h.x, y + h.y, h.w, h.h, p.ink.hover, 14.0) }
+                let tx = h.x + 4.0
+                let ty = y + h.y + 4.0
+                fill(mut v, tx, ty, 36.0, 20.0, if b.on { p.ink.accent } else { p.ink.faint.with_alpha(0.55) }, 10.0)
+                fill(mut v, if b.on { tx + 18.0 } else { tx + 2.0 }, ty + 2.0, 16.0, 16.0, p.ink.on_accent, 8.0)
+            }
             .Key => {
                 write(mut v, b.text, pad, y, w - pad * 2.0 - 300.0, 40.0, p.ink.text, 14.0, ui.FACE_REGULAR)
                 for n in 0..b.hots.len() {

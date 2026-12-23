@@ -387,6 +387,7 @@ pub fn told(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics, 
         if !s.net.over.absorb(record_map(body)).is_empty() { s.net.stale = true }
         return
     }
+    if tag.starts_with("spot ") { potion.spotlight.told_copy(mut s, tag, code, body); return }
     if !s.copy.ready { return }
     // SQLite says 13 when the disk is full or the file has reached its limit. What it was writing is left out whole.
     if code != "0" {

@@ -48,6 +48,7 @@ pub layer Kept: potion.mac.Mac needs { potion.mac.Sys, std.sys.Fs } {
     fn dropped() -> Option<str> { .None }
     fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
     fn pic_next() -> Option<potion.mac.Pic> { .None }
+    fn spotlight(_what: str, _data: str) -> Option<str> { .None }
 }
 
 pub fn leave(name: str, body: str, tag: str) needs { std.sys.Fs } fails { std.sys.IoError } {
