@@ -65,18 +65,34 @@ priv fn World.pull(mut w: World, id: str, kid: str) -> bool {
     true
 }
 
+/// The page a block belongs to, or a page is in.
+priv fn World.page_of(w: World, id: str) -> str {
+    let k = id.clone()
+    let first = true
+    for _ in 0..40 {
+        let .Some(c) = w.cells.lookup(k) else { return k }
+        if c.kind == "page" && !first || c.up == "" { return k }
+        first = false
+        k = c.up.clone()
+    }
+    k
+}
+
 priv fn World.play(mut w: World, ops: [str]) fails { std.json.Bad } {
     for text in ops {
         let o = std.json.Cursor.new(text)
         let id = o.field("pointer")?.str_or("id", "")?
         let cmd = o.str_or("command", "")?
         let a = o.field("args")?
-        if cmd == "set" {
+        if cmd == "set" && std.text.from_utf8_lossy(o.field("path")?.raw()?) == "[]" {
             if w.cells.contains(id) { w.bad = "made twice"; return }
             let c = Cell { kind: a.str_or("type", "")?, up: a.str_or("parent_id", "")? }
             merge(mut c.props, a.field("properties")?)?
             if a.opt_field("format")? is .Some(f) { merge(mut c.format, f)? }
             let _ = w.cells.put(id.clone(), move c)
+        } else if cmd == "set" && std.text.from_utf8_lossy(o.field("path")?.raw()?) == "[\"format\",\"table_block_column_order\"]" {
+            let order = std.text.from_utf8_lossy(a.raw()?)
+            w.with(id, { mut c => let _ = c.format.put("table_block_column_order", order.clone()) })
         } else if cmd == "update" && std.text.from_utf8_lossy(o.field("path")?.raw()?) == "[\"format\"]" {
             let .Some(c) = w.cells.lookup(id) else { w.bad = "styled nothing"; return }
             merge(mut c.format, a)?
@@ -86,6 +102,8 @@ priv fn World.play(mut w: World, ops: [str]) fails { std.json.Bad } {
             let kind = a.str_or("type", "")?
             let up = a.str_or("parent_id", "")?
             let alive = a.opt_bool("alive")?
+            let far = up != "" && w.page_of(id) != w.page_of(up)
+            if far { if w.cells.lookup(id) is .Some(c) { if c.kind != "page" { w.bad = "a block went to another page"; return } } }
             w.with(id, { mut c =>
                 if kind != "" { c.kind = kind.clone() }
                 if up != "" { c.up = up.clone() }
@@ -106,6 +124,7 @@ priv fn World.play(mut w: World, ops: [str]) fails { std.json.Bad } {
         } else if cmd == "insertChildrenAfter" || cmd == "insertChildrenBefore" {
             let kid = a.field("ids")?.index(0)?.as_str()?
             let after = a.str_or("after", "")?
+            if after == "" && cmd == "insertChildrenAfter" { if w.cells.lookup(id) is .Some(c) { if !c.kids.is_empty() { after = c.kids[c.kids.len() - 1].clone() } } }
             let ok = w.place(id, kid, after)
             if !ok { w.bad = "put a block after one that isn't there, or twice"; return }
         } else { w.bad = "unknown $cmd"; return }
@@ -339,22 +358,22 @@ priv fn chance(from: u64, to: u64) -> str fails { std.json.Bad } {
         let one = random.pick(item.blocks.len() - 1) + 1
         let (a, z) = e.whole(one, one)
         if a >= z || e.up(a) is .Some(_) { continue }
-        let roots: Vec<str> = []
-        for i in e.roots(a, z) { roots.push(item.blocks[i].src.clone()) }
-        let all: Vec<str> = []
-        for i in a..z { all.push(item.blocks[i].src.clone()) }
-        let gone = potion.push.give(item, other, roots, all, 9)
+        if potion.push.stuck(item, item.blocks, a, z) != "" { continue }
+        let had = if w.cells.lookup(other) is .Some(o) { o.kids.len() } else { 0u64 }
+        let n = e.roots(a, z).len()
+        let gone = potion.push.give(mut mk, item, other, a, z, "", 9)
         w.play(gone.ops)?
         if w.bad != "" { return "$seed gave: ${w.bad}" }
         let left = w.read()
         if print(left) != print(gone.item) { return "$seed gave ${gap(left, gone.item)}" }
         let .Some(o) = w.cells.lookup(other) else { return "$seed lost the other page" }
-        for r in roots { if !o.kids.contains(r) { return "$seed never got there" } }
+        if o.kids.len() != had + n || o.kids[0] != synced { return "$seed never got there" }
         let home = potion.push.page(mut mk, gone.item, item.blocks, item.links, "", 9)
         w.play(home.ops)?
         if w.bad != "" { return "$seed fetched: ${w.bad}" }
         let whole = w.read()
         if print(whole) != print(item) { return "$seed fetched ${gap(whole, item)}" }
+        if w.cells.lookup(other) is .Some(k) { if k.kids.len() != had { return "$seed left a copy there" } }
     }
     ""
 }
@@ -414,4 +433,51 @@ test "a block of an unknown kind is never copied, and stays as it is" {
     e.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 1, o: 0 }, caret: potion.doc.Pos { b: 4, o: 1 } })
     let c = e.copy_blocks()
     assert c.len() == 3 && c[1].text == "in it" && c[1].indent == 0
+}
+
+/// The words of a plain table, by row.
+priv fn cells(t: potion.table.Table) -> str {
+    let out: str = ""
+    for c in t.columns { out.push("${c.id} ") }
+    for r in t.rows { out.push("| ${r.id[34..]}"); for c in r.cells { out.push(" '$c'") } }
+    out
+}
+
+test "random edits of a plain table reach Notion exactly" {
+    for seed in 0..400u64 {
+        let r = Dice { seed }
+        let w = World {}
+        let _ = w.add("", "page", "[[\"Top\"]]")
+        let page = w.read()
+        let mk = potion.push.Maker { seed: seed + 1 }
+        let made = potion.push.begin_simple(mut mk, page, 2, 3, "me", 9)
+        w.play(made.ops)?
+        assert w.bad == ""
+        let item = made.item.clone()
+        for _ in 0..4 {
+            let .Some(t) = item.table else { assert false; return }
+            let now = t.clone()
+            for _ in 0..r.pick(6) {
+                let y = if now.rows.is_empty() { 0u64 } else { r.pick(now.rows.len()) }
+                match r.pick(6) {
+                    0 | 1 => if !now.rows.is_empty() { let c = r.pick(now.columns.len()); now.rows[y].cells[c] = if r.pick(4) == 0 { "" } else { "say \"${r.pick(99)}\"" } }
+                    2 => { let _ = try now.rows.insert(y, potion.table.Row { cells: Vec.filled<str>(now.columns.len(), "") }) }
+                    3 => if now.rows.len() > 1 { let _ = now.rows.try_remove(y) }
+                    4 => { now.columns.push(potion.table.Column { name: "Column", kind: .Text, wire: "text" }); for q in mut now.rows { q.cells.push("") } }
+                    _ => if now.columns.len() > 1 { let c = r.pick(now.columns.len()); let _ = now.columns.try_remove(c); for q in mut now.rows { let _ = q.cells.try_remove(c) } }
+                }
+            }
+            let p = potion.push.table(mut mk, item, now, "me", 9)
+            w.play(p.ops)?
+            assert w.bad == ""
+            let o = potion.notion.Over {}
+            let _ = o.absorb(w.answer())
+            let back = potion.notion.gather("", o, []).items.find({ x => x.raw == item.raw })
+            let there = if back is .Some(x) { if x.table is .Some(k) { cells(k) } else { "no table" } } else { "nothing" }
+            let here = if p.item.table is .Some(k) { cells(k) } else { "" }
+            assert there == here
+            assert potion.push.table(mut mk, p.item, if p.item.table is .Some(k) { k.clone() } else { now }, "me", 9).ops.is_empty()
+            item = p.item.clone()
+        }
+    }
 }

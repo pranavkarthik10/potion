@@ -100,6 +100,7 @@ pub fn save(mut s: potion.app.State, i: u64) needs { std.sys.Fs } {
     let user = s.net.user.clone()
     let ops: Vec<str> = []
     if x.fresh { ops = potion.push.begin(x, user, now) }
+    if id == s.open && x.table is .None && potion.push.fetched(x, s.ed.blocks) { s.ed.no_redo() }
     let p = if x.table is .None { potion.push.page(mut s.net.maker, x, s.ed.blocks, s.ed.links, user, now) } else { potion.push.table(mut s.net.maker, x, s.desk.t, user, now) }
     if x.table is .None && id == s.open { potion.push.dress(mut p, s.ed.look, now) }
     for o in p.ops { ops.push(o.clone()) }

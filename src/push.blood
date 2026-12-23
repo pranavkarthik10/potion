@@ -55,6 +55,8 @@ priv fn insert(parent: str, id: str, space: str, after: str) -> str {
     op("block", parent, space, "[\"content\"]", "insertChildrenAfter", "{\"ids\":[${q(id)}],\"after\":${q(after)}}")
 }
 
+priv fn append(parent: str, id: str, space: str) -> str { op("block", parent, space, "[\"content\"]", "insertChildrenAfter", "{\"ids\":[${q(id)}]}") }
+
 priv fn remove(parent: str, id: str, space: str) -> str { op("block", parent, space, "[\"content\"]", "removeChild", "{\"id\":${q(id)}}") }
 
 /// The start of a new block. `rest` is more fields, each with a comma before it.
@@ -263,9 +265,15 @@ pub fn page(mut mk: Maker, old: potion.notion.Item, blocks: [potion.doc.Block], 
     let was: Vec<Was> = [.Kept]
     let taken = Map.new<str, bool>()
     let _ = taken.put(old.raw.clone(), true)
+    // Long pages have no need to look, unless something in them is synced.
+    let synced = blocks.any({ b => b.kind is .Ref }) || old.blocks.any({ b => b.kind is .Ref })
     for i in 1..n {
         let src = new[i].src.clone()
-        if src == "" || taken.contains(src) { src = mk.uuid(); was.push(.New) } else if at.contains(src) { was.push(.Kept) } else { was.push(.Back) }
+        // Notion lets nothing but a page go from one page to another, so it is made anew there.
+        let home = if at.lookup(src) is .Some(k) { if synced { realm(old.blocks, k) } else { "" } } else { (old.gone.lookup(src) ?? potion.notion.Node {}).realm.clone() }
+        let known = at.contains(src) || old.gone.contains(src)
+        let far = known && !(new[i].kind is .Page && new[i].at == "") && !new[i].strange() && home != (if synced { realm(blocks, i) } else { "" })
+        if src == "" || far || taken.contains(src) { src = mk.uuid(); was.push(.New) } else if at.contains(src) { was.push(.Kept) } else { was.push(.Back) }
         let _ = taken.put(src.clone(), true)
         new[i].src = move src
     }
@@ -320,6 +328,7 @@ pub fn page(mut mk: Maker, old: potion.notion.Item, blocks: [potion.doc.Block], 
         let speaks = open && (!b.kind.is_atom() || b.kind is .Math) && !b.kind.is_hold()
         if was[i] == .Back {
             let had = old.gone.lookup(b.src) ?? potion.notion.Node {}
+            if had.twin != "" { ops.push(remove(had.host, had.twin, sp)); ops.push(update(had.twin, sp, "{\"alive\":false}")) }
             if had.inside || had.away { ops.push(remove(had.up, b.src, sp)) }
             let _ = item.gone.remove(b.src)
             ops.push(update(b.src, sp, "{\"alive\":true,\"parent_id\":${q(ups[i])},\"parent_table\":\"block\"${if open && !(b.kind is .Page) { ",\"type\":${q(wire)}" } else { "" }}}"))
@@ -384,6 +393,7 @@ pub fn page(mut mk: Maker, old: potion.notion.Item, blocks: [potion.doc.Block], 
         if !lost.contains(id) { continue }
         let node = old.nodes.lookup(id) ?? potion.notion.Node {}
         node.was = .Some(old.blocks[i].clone())
+        node.realm = realm(old.blocks, i)
         let _ = item.nodes.remove(id)
         let above = copies.lookup(node.up) ?? node.up.clone()
         if lost.contains(above) { node.inside = true; let _ = item.gone.put(id.clone(), move node); continue }
@@ -437,30 +447,91 @@ priv fn looks(k: potion.notion.Looks) -> Vec<(str, str)> {
 
 pub fn sized(id: str, space: str, size: str) -> str { set_props(id, space, "{\"size\":[[${q(size)}]]}") }
 
-/// Moves blocks to the end of another page. `all` is them and everything in them.
-pub fn give(old: potion.notion.Item, to: str, roots: [str], all: [str], now: i64) -> Push {
+/// The synced block a block is shown in, if that is only a copy. What is in it belongs to another page.
+priv fn realm(blocks: [potion.doc.Block], i: u64) -> str {
+    let deep = blocks[i].indent
+    let k = i
+    while k > 1 && deep > 0 {
+        k -= 1
+        if blocks[k].indent < deep { deep = blocks[k].indent; if blocks[k].kind is .Ref { return blocks[k].target.clone() } }
+    }
+    ""
+}
+
+/// Why blocks `a..z` can't go to another page, or nothing.
+pub fn stuck(old: potion.notion.Item, blocks: [potion.doc.Block], a: u64, z: u64) -> str {
+    let top = blocks[a].indent
+    for i in a..z {
+        let b = blocks[i]
+        if b.strange() || b.kind is .Group | .Ref { return "Synced blocks and buttons can’t be moved to another page from here." }
+        if !(b.kind is .Page) || b.at != "" { continue }
+        let wire = (old.nodes.lookup(b.src) ?? potion.notion.Node {}).wire
+        if wire != "page" { return "Tables can’t be moved to another page from here." }
+        if b.indent > top { return "Move the page in it first." }
+    }
+    ""
+}
+
+/// Whether Undo just brought back something that had been moved to another page.
+pub fn fetched(old: potion.notion.Item, blocks: [potion.doc.Block]) -> bool {
+    if old.gone.is_empty() { return false }
+    blocks.any({ b => if old.gone.lookup(b.src) is .Some(n) { n.twin != "" || n.away } else { false } })
+}
+
+/// Moves blocks `a..z` to the end of another page. Only pages keep who they are: everything else is
+/// made anew there and deleted here, as Notion ties a block to its page.
+pub fn give(mut mk: Maker, old: potion.notion.Item, to: str, a: u64, z: u64, who: str, now: i64) -> Push {
     let sp = old.space.clone()
     let item = old.clone()
     let ops: Vec<str> = []
-    for id in roots {
-        let node = old.nodes.lookup(id) ?? potion.notion.Node {}
-        ops.push(remove(node.up, id, sp))
-        ops.push(update(id, sp, "{\"parent_id\":${q(to)},\"parent_table\":\"block\"}"))
-        ops.push(op("block", to, sp, "[\"content\"]", "insertChildrenAfter", "{\"ids\":[${q(id)}]}"))
+    let there = blank(mut mk, sp, "", "block", "")
+    there.raw = to.clone()
+    there.blocks[0].src = to.clone()
+    let lines: Vec<potion.doc.Block> = [there.blocks[0].clone()]
+    let from: Vec<str> = [""]
+    let top = old.blocks[a].indent
+    let rest: Vec<potion.doc.Block> = []
+    for i in 0..old.blocks.len() {
+        let b = old.blocks[i].clone()
+        if i < a || i >= z { rest.push(move b); continue }
+        if b.kind is .Page && b.at == "" {
+            let node = old.nodes.lookup(b.src) ?? potion.notion.Node {}
+            ops.push(remove(node.up, b.src, sp))
+            ops.push(update(b.src, sp, "{\"parent_id\":${q(to)},\"parent_table\":\"block\"}"))
+            ops.push(append(to, b.src, sp))
+            // Kept in mind, so that Undo can fetch it back.
+            node.was = .Some(b.clone())
+            node.up = to.clone()
+            node.away = true
+            let _ = item.nodes.remove(b.src)
+            let _ = item.gone.put(b.src.clone(), move node)
+            continue
+        }
+        from.push(if b.indent == top { b.src.clone() } else { "" })
+        b.src = ""
+        b.at = b.link_to()
+        b.indent -= top
+        lines.push(move b)
     }
-    if !ops.is_empty() { ops.push(update(old.raw, sp, "{\"last_edited_time\":$now}")); ops.push(update(to, sp, "{\"last_edited_time\":$now}")) }
-    // Kept in mind, so that Undo can fetch them back.
-    for b in old.blocks {
-        if !all.any({ k => k == b.src }) { continue }
-        let node = old.nodes.lookup(b.src) ?? potion.notion.Node {}
-        node.was = .Some(b.clone())
-        if roots.any({ k => k == b.src }) { node.up = to.clone(); node.away = true } else { node.inside = true }
-        let _ = item.nodes.remove(b.src)
-        let _ = item.gone.put(b.src.clone(), move node)
+    item.blocks = old.blocks.filter({ b => !item.gone.contains(b.src) })
+    let made = page(mut mk, there, lines, old.links, who, now)
+    // The first one goes after what is already there, too.
+    let firsts: Vec<str> = []
+    for i in 1..made.item.blocks.len() { if from[i] != "" { firsts.push(made.item.blocks[i].src.clone()) } }
+    for o in made.ops {
+        if !firsts.is_empty() && o == insert(to, firsts[0], sp, "") { ops.push(append(to, firsts[0], sp)) } else { ops.push(o.clone()) }
     }
-    item.blocks = old.blocks.filter({ b => !all.any({ k => k == b.src }) })
-    item.print = item.printed()
-    Push { ops: move ops, item: move item }
+    let left = page(mut mk, item, rest, old.links, who, now)
+    for o in left.ops { ops.push(o.clone()) }
+    for i in 1..from.len() {
+        if left.item.gone.lookup(from[i]) is .Some(node) {
+            node.twin = made.item.blocks[i].src.clone()
+            node.host = to.clone()
+            let _ = left.item.gone.put(from[i].clone(), move node)
+        }
+    }
+    left.ops = move ops
+    left
 }
 
 // ---- new pages, and deleting them

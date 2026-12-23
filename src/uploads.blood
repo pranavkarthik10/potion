@@ -185,11 +185,9 @@ pub fn carry(mut s: potion.app.State, a: u64, z: u64, page: str) needs { std.sys
     let .Some(x) = s.lib.live.lookup(s.open) else { return }
     let .Some(y) = s.lib.live.lookup(page) else { return }
     if y.fresh || y.dead || !(y.table is .None) || y.space != x.space { s.notice = "Blocks can’t be moved to that page."; return }
-    let roots: Vec<str> = []
-    for b in s.ed.roots(a, z) { roots.push(s.ed.blocks[b].src.clone()) }
-    let all: Vec<str> = []
-    for i in a..z { all.push(s.ed.blocks[i].src.clone()) }
-    let p = potion.push.give(x, y.raw, roots, all, s.now.ns / 1_000_000)
+    let why = potion.push.stuck(x, x.blocks, a, z)
+    if why != "" { s.notice = move why; return }
+    let p = potion.push.give(mut s.net.maker, x, y.raw, a, z, s.net.user, s.now.ns / 1_000_000)
     let _ = s.net.hoped.remove(s.open)
     let space = x.space.clone()
     s.lib.put_live(p.item.clone())

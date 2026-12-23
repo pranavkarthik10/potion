@@ -54,6 +54,11 @@ pub struct Node {
     pub inside: bool = false
     /// Moved to another page, which lists it now.
     pub away: bool = false
+    /// The copy made in another page when this was moved there, and that page.
+    pub twin: str = ""
+    pub host: str = ""
+    /// The synced block of another page it was in when it was deleted.
+    pub realm: str = ""
     /// What it was when it was deleted.
     pub was: Option<potion.doc.Block> = .None
 }

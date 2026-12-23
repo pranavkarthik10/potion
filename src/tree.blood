@@ -940,6 +940,9 @@ pub fn Editor.drop_in(mut e: Editor, move blocks: Vec<Block>, to: u64, deep: u64
     e.settle()
 }
 
+/// A move to another page can't be done again by only taking the blocks out.
+pub fn Editor.no_redo(mut e: Editor) { e.redo.clear() }
+
 /// Types in a plain table. `was` is the table before anyone typed in it, so that Undo can go back to it.
 pub fn Editor.set_grid(mut e: Editor, id: str, was: potion.table.Table, now: potion.table.Table) {
     if !e.grids.contains(id) { let _ = e.grids.put(id.clone(), was.clone()) }

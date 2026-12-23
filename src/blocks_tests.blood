@@ -329,16 +329,19 @@ test "blocks go to another page, and Undo fetches them back" {
         potion.sample.open(mut s, "Here", [b(.Toggle, 0, "Goes"), b(.Body, 1, "with it"), b(.Body, 0, "Stays")])
         s.move_to(1, 3, there)
         assert drawn(s) == "0 Body Stays"
+        // Made anew there and deleted here, in one go.
         let out = sent(s)
-        assert out.contains("\"parent_id\":\"$raw\"") && !out.contains("\"alive\":false")
+        assert s.net.out[s.net.out.len() - 1].ops.any({ o => o.contains("\"parent_id\":\"$raw\"") && o.contains("Goes") }) && out.contains("\"alive\":false")
+        s.net.out = []
         s.settle()
         assert s.save() && !sent(s).contains("\"alive\":false")
         assert s.ed.undo_once() && drawn(s) == "0 Toggle Goes, 1 Body with it, 0 Body Stays"
         s.net.out = []
         s.settle()
         assert s.save()
-        // Out of the page it went to, and into this one.
-        assert sent(s).contains("\"id\":\"$raw\"") && sent(s).contains("\"removeChild\"") && !sent(s).contains("\"alive\":false")
+        // The old ones are back, the new ones gone, and doing it again would only delete them.
+        assert sent(s).contains("\"id\":\"$raw\"") && sent(s).contains("\"alive\":true") && sent(s).contains("\"alive\":false")
+        assert !s.ed.redo_once()
     }
 }
 
