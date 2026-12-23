@@ -46,6 +46,10 @@ test "a status by group, one choice, and a tick" {
         let t = potion.drive.table(s)
         let k = potion.drive.col(s, "Status")
         assert t.columns[k].face.groups[1].has.contains("c") && !t.columns[k].face.groups[2].has.contains("c")
+        // The move alone must reach Notion.
+        let before = s.net.out.len()
+        assert play(mut s, "save; cell 2 Status; more Done; line To-do; key Escape; save") == ""
+        assert s.net.unsent().contains("\"groups\"") && s.net.out.len() > before
         // Picking the same one again takes it away.
         assert play(mut s, "cell 2 Priority; line High") == ""
         assert says(s, 2, "Priority") == ""

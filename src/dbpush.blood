@@ -239,8 +239,8 @@ priv fn alter(old: potion.notion.Item, o: potion.table.Column, c: potion.table.C
     let picks = potion.props.wire(c)
     if (picks == "select" || picks == "multi_select" || picks == "status") && c.options != o.options {
         new.push(("options", choices(c, raw)))
-        if picks == "status" { new.push(("groups", groups(c, raw))) }
     }
+    if picks == "status" && (c.options != o.options || c.face.groups != o.face.groups) { new.push(("groups", groups(c, raw))) }
     if c.making != "" && c.making != o.making { let none: Vec<(str, str)> = []; for f in (try fields_in(c.making)).ok() ?? none { new.push(f.clone()) } }
     let before = settings(o)
     for (k, v) in settings(c) { if !before.any({ b => b.0 == k && b.1 == v }) { new.push((k.clone(), v.clone())) } }
