@@ -75,3 +75,17 @@ test "formulas work out as Notion's do" {
     for (f, want) in cases { let got = cell(6, f); if got != want { bad.push("$f = $got, not $want\n") } }
     assert bad == ""
 }
+
+test "large repeat counts and nested maps finish even with nothing to show" {
+    assert cell(6, "repeat(\"\", 1000000000) + \"done\"") == "done"
+    assert cell(6, "repeat(\"é\", 3)") == "ééé"
+    assert cell(6, "repeat(\"x\", 1000000000).length()") == "20001"
+    assert cell(6, "let(xs, repeat(\"a\", 400).split(\"\"), xs.map(xs.map(1).length()).length())") == ""
+}
+
+test "a rollup can't use itself as its relation" {
+    let xs = items("1")
+    let _ = xs[1].defs.put("r2", "{\"relation_property\":\"r2\",\"target_property\":\"title\",\"aggregation\":\"show_original\"}")
+    potion.reckon.settle(mut xs, NOW)
+    assert xs[1].table is .Some(t) && t.rows[0].cells[8] == ""
+}
