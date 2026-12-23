@@ -667,6 +667,16 @@ test "a second look starts over from what was written here" {
         // The save never went, and the word is gone again in Notion.
         potion.sync.heard(mut s, "around check $id 200\n${look(21, "alpha beta gamma delta")}")
         assert !s.net.out[0].ops.any({ o => o.contains("wrong") }) && s.net.out[0].ops.any({ o => o.contains("delta mine") })
+        // The same when the save may have arrived: what it was put together with doesn't come back.
+        for now in ["alpha beta gamma delta", "alpha beta gamma delta mine", "alpha beta delta"] {
+            let two = boot("/ff${now.len()}", four(), PLAN)
+            add(mut two, line_id(0), " mine")
+            let at = two.net.out[0].id.clone()
+            potion.sync.heard(mut two, "around check $at 200\n${look(20, "wrong alpha beta gamma delta")}")
+            two.net.out[0].tried = true
+            potion.sync.heard(mut two, "around check $at 200\n${look(21, now)}")
+            for x in two.net.out { assert !x.ops.any({ o => o.contains("wrong") }) }
+        }
     }
 }
 
@@ -689,5 +699,37 @@ test "a move is given up when someone wrote in what is moved, and a deletion loo
         assert s.net.out.is_empty() && s.net.clash.is_empty() && s.notice.contains("stay where they were")
         assert w.text(line_id(1)) == "one two three four and five" && w.has(line_id(1)) && w.kids(other).is_empty()
         assert shown(s).contains("one two three four and five")
+    }
+}
+
+test "a file that can't be read is never deleted, and other cookies are asked about first" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(four())
+        for how in 0..3u64 {
+            let root = "/hh$how"
+            let s = boot(root, four(), PLAN)
+            off(mut s)
+            if how != 2 { add(mut s, line_id(0), " kept") } else { potion.sync.keep_out(mut s) }
+            let _ = try std.sys.Fs.write_atomic("$root/.notion-for-me.json", "{\"precious\":")
+            // At the start, when the same person turns out to be there, and when they leave.
+            if how == 0 { let two = boot_as(root, four(), PLAN, ""); assert two.net.out.len() == 1 && two.notice.contains("put aside") }
+            else if how == 1 { potion.sync.heard(mut s, who("me")) }
+            else { potion.around_tests.cmd(mut s, potion.cmd.SIGN_OUT) }
+            let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(root)
+            let there = false
+            for e in all ?? [] { if e.name.starts_with(".notion") { let t: Option<str> = try std.sys.Fs.read_text("$root/${e.name}"); if (t ?? "").contains("precious") { there = true } } }
+            assert there
+        }
+        let s = boot("/ii", four(), PLAN)
+        add(mut s, line_id(0), " soon")
+        potion.sync.heard(mut s, "session 200\n")
+        assert s.net.doubt && saves(mut s, mut w) == "" && s.net.out.len() == 1
+        potion.sync.heard(mut s, who("them"))
+        assert s.net.user == "them" && s.net.out.is_empty() && saves(mut s, mut w) == ""
+        potion.sync.heard(mut s, "session 200\n")
+        potion.sync.heard(mut s, who("me"))
+        assert s.net.out.len() == 1
     }
 }

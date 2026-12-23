@@ -136,7 +136,7 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
     take_up(mut s, k)
     if s.net.mute || k.user == "" || (try std.sys.Fs.exists(parked(s, k.user))) is .Ok(false) { return }
     keep(mut s)
-    if !s.net.unkept { let _ = try std.sys.Fs.remove(parked(s, k.user)) }
+    if !s.net.unkept { drop_parked(mut s, k.user) }
 }
 
 priv fn all_kept(s: potion.app.State) -> Kept {
@@ -501,6 +501,12 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
     if tag == "live" || tag == "net" { potion.live.heard(mut s, tag, body); return }
     if tag.starts_with("copy ") { potion.copy.heard(mut s, tag[5..].clone(), code, body); return }
     if good { potion.copy.overheard(mut s, tag, body) }
+    if tag == "session" {
+        // Other cookies came in the place of the ones that were there. Whose they are has to be asked first.
+        s.net.doubt = true
+        s.around.live.who_at = if ask_who() { 0 } else { s.now.ns + SECOND }
+        return
+    }
     if tag == "who" {
         if !good {
             if code == "401" { sign_in_again(mut s) } else if code != "0" { s.notice = "Notion didn’t accept this sign-in ($code)." }
@@ -522,7 +528,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
         if s.notice.starts_with(AGAIN) { s.notice = "" }
         keep(mut s)
         // The queue has it all now.
-        if !s.net.unkept && s.lib.root != "" { let _ = try std.sys.Fs.remove(parked(s, id)) }
+        if !s.net.unkept && s.lib.root != "" { drop_parked(mut s, id) }
         if first && !s.notice.contains("put aside") { s.notice = "Signed in to Notion." }
         s.net.stale = true
         find_pages(s)

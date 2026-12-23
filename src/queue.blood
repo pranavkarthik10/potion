@@ -92,7 +92,7 @@ pub fn part(mut s: potion.app.State) -> bool needs { potion.layout.Metrics, poti
         s.net.n += 1
         let old = parked(s, s.net.user)
         // One from before must not come back in the place of nothing.
-        if !waits(s) { let _ = try std.sys.Fs.remove(old) }
+        if !waits(s) || parked_in(s, s.net.user) is .None { let of = s.net.user.clone(); drop_parked(mut s, of) }
         let there = !((try std.sys.Fs.exists(old)) is .Ok(false))
         if (waits(s) || there) && (try keep_whole(s.lib.root, parked(s, s.net.user), std.json.encode(all_kept(s)))) is .Err(e) {
             s.notice = "You’re still signed in, as unsent changes couldn’t be kept on this Mac: ${if full(e) { "its disk is full" } else { "${e.kind}" }}."
@@ -128,7 +128,15 @@ priv fn take_back(mut s: potion.app.State, user: str) needs { std.sys.Fs } {
     let path = parked(s, user)
     if s.lib.root == "" || (try std.sys.Fs.exists(path)) is .Ok(false) { return }
     if parked_in(s, user) is .Some(k) { take_up(mut s, k); s.net.files_seen = false; return }
-    let _ = try std.sys.Fs.rename(path, "${s.lib.root}/.notion-unread-${s.now.ns / 1_000_000}.json")
+    drop_parked(mut s, user)
+}
+
+/// Deletes what was kept for someone, now that it is somewhere else. One that can't be read is put aside.
+priv fn drop_parked(mut s: potion.app.State, user: str) needs { std.sys.Fs } {
+    let path = parked(s, user)
+    if (try std.sys.Fs.exists(path)) is .Ok(false) { return }
+    if parked_in(s, user) is .Some(_) { let _ = try std.sys.Fs.remove(path); return }
+    let _ = try std.sys.Fs.rename(path, "${s.lib.root}/.notion-unread-${s.now.ns / 1_000_000}-kept.json")
     s.notice = "Potion couldn’t read the changes it had kept for Notion. The file was put aside in the notes folder."
 }
 

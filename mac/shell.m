@@ -515,6 +515,11 @@ static int32_t run_sql(NSString *file, NSString *query, NSData **got) {
 // Goes up with each sign-out, and is set while its cookies are being deleted.
 @property(assign) NSUInteger turn;
 @property(assign) BOOL leaving;
+// The turn that began with the last sign-out.
+@property(assign) NSUInteger out;
+// The session's token, and whether it was replaced by another one the app hasn't heard of yet.
+@property(copy) NSString *token;
+@property(assign) BOOL swapped;
 @end
 static RNNotion *g_notion;
 
@@ -550,11 +555,23 @@ static BOOL notion_host(NSString *h) {
                 [mine addObject:k];
                 if ([k.name isEqualToString:@"token_v2"]) token = k;
             }
+            NSString *before = self.user;
             BOOL was = self.host != nil;
             self.cookies = mine;
             self.host = !token ? nil : [token.domain hasSuffix:@"notion.com"] ? @"app.notion.com" : @"www.notion.so";
             self.user = nil;
             for (NSHTTPCookie *k in mine) if ([k.name isEqualToString:@"notion_user_id"]) self.user = k.value;
+            // Someone else may have signed in. Nothing goes out for the app until it knows that.
+            if (token) {
+                BOOL other = self.token && (![self.token isEqualToString:token.value] || (before && self.user && ![before isEqualToString:self.user]));
+                self.token = token.value;
+                if (other && !self.swapped) {
+                    self.swapped = YES;
+                    self.turn += 1;
+                    [self.replies addObject:@"session 200\n"];
+                    wake();
+                }
+            }
             if (self.host && self.window) [self.window close];
             if (was != (self.host != nil)) wake();
         }
@@ -593,6 +610,11 @@ static BOOL notion_host(NSString *h) {
     }
 }
 - (void)post:(NSString *)name body:(NSData *)body tag:(NSString *)tag {
+    if (self.swapped || !self.host) {
+        [self.replies addObject:[NSString stringWithFormat:@"%@ 0\n", tag]];
+        wake();
+        return;
+    }
     NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://%@/api/v3/%@", self.host, name]]];
     r.HTTPMethod = @"POST";
     r.HTTPBody = body;
@@ -616,8 +638,10 @@ static BOOL notion_host(NSString *h) {
             NSString *text = err ? err.localizedDescription : ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"");
             on_main(^{
                 // An answer to someone who has signed out is nobody's.
-                if (turn != self.turn) return;
-                [self.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, text]];
+                if (turn < self.out) return;
+                // And one to a session that was replaced says nothing.
+                BOOL mine = turn == self.turn;
+                [self.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, mine ? (long)code : 0L, mine ? text : @""]];
                 wake();
             });
         }
@@ -657,6 +681,9 @@ void rn_notion_sign_out(void) {
         NSArray<NSHTTPCookie *> *old = g_notion.cookies;
         g_notion.leaving = YES;
         g_notion.turn += 1;
+        g_notion.out = g_notion.turn;
+        g_notion.token = nil;
+        g_notion.swapped = NO;
         g_notion.cookies = @[];
         g_notion.host = nil;
         g_notion.user = nil;
@@ -682,6 +709,7 @@ int32_t rn_notion_reply(void) {
     @autoreleasepool {
         if (!g_notion.replies.count) return 0;
         set_result(g_notion.replies.firstObject);
+        if ([g_notion.replies.firstObject hasPrefix:@"session "]) g_notion.swapped = NO;
         [g_notion.replies removeObjectAtIndex:0];
         return 1;
     }
@@ -1081,7 +1109,7 @@ int32_t rn_put(const uint8_t *f, uint64_t fn, const uint8_t *u, uint64_t un, con
                 (void)data;
                 NSInteger code = (!err && [resp isKindOfClass:NSHTTPURLResponse.class]) ? ((NSHTTPURLResponse *)resp).statusCode : 0;
                 on_main(^{
-                    if (turn != g_notion.turn) return;
+                    if (turn < g_notion.out) return;
                     [g_notion.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, err.localizedDescription ?: @""]];
                     wake();
                 });

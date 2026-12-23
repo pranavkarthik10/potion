@@ -255,7 +255,7 @@ priv fn one(mut s: potion.app.State, fresh: potion.notion.Over, mut t: potion.sy
     // It can also lag behind the save before this one. Then what was sent is what Notion has.
     if theirs != b.was && potion.live.lags(s, b.id, ver) { theirs = s.around.live.sent.lookup(b.name()) ?? b.was }
     // What was put together with an earlier look at it starts over from what was written here.
-    if b.mixed && (!t.tried || same(theirs, b.was)) {
+    if b.mixed {
         t.ops = put(t.ops, b, .Some(b.next.clone()))
         if t.bases.find_index({ z => z.id == b.id && z.table == b.table && z.key == b.key }) is .Some(i) { t.bases[i].mixed = false }
     }
