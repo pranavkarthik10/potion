@@ -36,6 +36,7 @@ pub fn carry(x: potion.notion.Item, n: Nest, view_id: str, who: str) -> Vec<str>
         if x.block.within == "block" { ops.push(remove(x.block.up, x.block.id, x.space)) }
         ops.push(update(x.block.id, x.space, "{\"parent_id\":${q(x.space)},\"parent_table\":\"space\",\"alive\":true}"))
         ops.push(op("block", x.block.id, x.space, "[\"permissions\"]", "set", "[{\"type\":\"user_permission\",\"role\":\"editor\",\"user_id\":${q(who)}}]"))
+        ops.push(listed(x.space, x.block.id))
     }
     ops.push(enlist(view_id, x.space, x.block.id, n))
     ops

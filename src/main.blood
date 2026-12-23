@@ -44,6 +44,8 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
     }
     if snap { return provide { ui.WindowHost, potion.mac.Mac.Absent } { potion.snap.take(args[1], args[2], args.len() > 3, own, s.net) } }
     let first = !((try std.sys.Fs.exists(home)) is .Ok(true))
+    // What is in it is nobody else's on this Mac.
+    if first { let _ = try std.sys.Fs.create_dir_mode(home, 448) }
     let opened = try potion.store.Library.open(home)
     match opened {
         .Ok(l) => s.lib = l.clone()

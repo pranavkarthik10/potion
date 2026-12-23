@@ -110,3 +110,13 @@ pub fn Tree.drop(mut t: Tree, key: str) {
 pub fn object() -> Tree { .Map([]) }
 pub fn words(s: str) -> Tree { .Text(s.clone()) }
 pub fn number(n: u64) -> Tree { .Num("$n") }
+
+/// A number as someone typed it, such as `.5` or `+05`, the way JSON writes it. Nothing for what isn't one.
+pub fn typed(text: str) -> Tree {
+    let t = text.trim().replace(",", "")
+    if parse(t) is .Num(n) { return .Num(n.clone()) }
+    let .Ok(x) = (try std.num.parse_f64(t)) else { return .Null }
+    if !x.is_finite() { return .Null }
+    let out = std.json.encode(x)
+    .Num(if out.ends_with(".0") { out[..out.len() - 2].clone() } else { out })
+}

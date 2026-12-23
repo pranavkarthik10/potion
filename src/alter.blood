@@ -234,7 +234,7 @@ priv fn test_of(c: potion.table.Column, ask: str, values: [(str, str)]) -> potio
     for (kind, text) in values {
         let x = make([("type", kind.clone())])
         let day = kind == "exact" && ask.starts_with("date_")
-        x.set("value", if kind == "exact" && ask.starts_with("person_") { make([("table", "notion_user"), ("id", text.clone())]) } else if day { make([("type", "date"), ("start_date", text.clone())]) } else if ask.starts_with("checkbox_") { .Yes(text == "true") } else if ask.starts_with("number_") { .Num(text.clone()) } else { potion.tree.words(text) })
+        x.set("value", if kind == "exact" && ask.starts_with("person_") { make([("table", "notion_user"), ("id", text.clone())]) } else if day { make([("type", "date"), ("start_date", text.clone())]) } else if ask.starts_with("checkbox_") { .Yes(text == "true") } else if ask.starts_with("number_") { potion.tree.typed(text) } else { potion.tree.words(text) })
         each.push(move x)
     }
     // Choices can have several; everything else has one.

@@ -13,11 +13,43 @@ pub fn after(s: str, i: u64) -> u64 {
 
 /// The first match at or after `from`.
 pub fn find(p: str, s: str, from: u64) -> Option<Hit> {
+    let left = effort(s)
+    search(p, s, from, mut left)
+}
+
+/// Steps to spend on a text. A pattern can be written so that it would never end.
+pub fn effort(s: str) -> u64 { 100_000 + s.len() * 20 }
+
+/// How far groups may go into each other, and how long a pattern may be, as each is a call into the next.
+priv const DEEP: u64 = 50
+priv const LONG: u64 = 1000
+
+priv fn sane(p: str) -> bool {
+    if p.len() > LONG { return false }
+    let deep: u64 = 0
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p.byte(i)
+        if c == '\\' { i += 2; continue }
+        if c == '(' { deep += 1; if deep > DEEP { return false } }
+        if c == ')' && deep > 0 { deep -= 1 }
+        i += 1
+    }
+    true
+}
+
+/// The same, out of steps that are shared with other searches.
+pub fn search(p: str, s: str, from: u64, mut all: u64) -> Option<Hit> {
+    if !sane(p) { return .None }
     let i = from
     while i <= s.len() {
         let g: Vec<(u64, u64)> = []
-        let left: u64 = 20000
-        if either(p, 0, p.len(), s, i, mut g, mut left) is .Some(to) { return .Some(Hit { from: i, to, groups: move g }) }
+        if all == 0 { return .None }
+        let left = std.num.min(all, 20000u64)
+        let had = left
+        let got = either(p, 0, p.len(), s, i, mut g, mut left)
+        all -= had - left
+        if got is .Some(to) { return .Some(Hit { from: i, to, groups: move g }) }
         if i >= s.len() { return .None }
         i = after(s, i)
     }
@@ -27,8 +59,9 @@ pub fn find(p: str, s: str, from: u64) -> Option<Hit> {
 pub fn replace(p: str, s: str, with: str, all: bool) -> str {
     let out: str = ""
     let at: u64 = 0
+    let left = effort(s)
     while at <= s.len() {
-        let .Some(m) = find(p, s, at) else { break }
+        let .Some(m) = search(p, s, at, mut left) else { break }
         out.push(s[at..m.from])
         let i: u64 = 0
         while i < with.len() {

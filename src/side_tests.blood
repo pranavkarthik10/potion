@@ -155,7 +155,7 @@ test "out of a page to Private, and onto Favorites" {
         let s = begin()
         drag(mut s, row(s, "private", "C"), row(s, "private", ""), 0.5, 100.0)
         assert seen(s) == "[Favorites] E A .B .D [Private] A .B .D C E F [Shared] G"
-        assert sent(mut s) == "block,id:a},path:[content],command:removeChild,args:{id:c}}\nblock,id:c},path:[],command:update,args:{parent_id:sp,parent_table:space,alive:true}}\nblock,id:c},path:[permissions],command:set,args:[{type:user_permission,role:editor,user_id:me}]}\nspace_view,id:vw},path:[private_pages],command:listBefore,args:{id:c}}"
+        assert sent(mut s) == "block,id:a},path:[content],command:removeChild,args:{id:c}}\nblock,id:c},path:[],command:update,args:{parent_id:sp,parent_table:space,alive:true}}\nblock,id:c},path:[permissions],command:set,args:[{type:user_permission,role:editor,user_id:me}]}\nspace,id:sp},path:[pages],command:listAfter,args:{id:c}}\nspace_view,id:vw},path:[private_pages],command:listBefore,args:{id:c}}"
         send(mut s, .Cmd { id: potion.cmd.UNDO })
         assert seen(s) == "[Favorites] E A .B .C .D [Private] A .B .C .D E F [Shared] G"
         let _ = sent(mut s)

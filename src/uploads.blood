@@ -263,7 +263,7 @@ priv fn give_file(mut s: potion.app.State, u: Upload) needs { std.sys.Fs } {
         if art is .Some(a) { if e.blocks.any({ b => b.src == u.block }) { e.give_art(u.block, a) } else { tell_file(mut s, u, art); return } } else { e.wear(u.what, u.url) }
         let p = potion.push.page(mut s.net.maker, x, e.blocks, e.links, s.net.user, s.now.ns / 1_000_000)
         potion.push.dress(mut p, e.look, s.now.ns / 1_000_000)
-        let _ = s.net.hoped.put(u.page.clone(), p.item.print)
+        let _ = s.net.hoped.put(u.page.clone(), p.item.said_print())
         let ops = p.ops.clone()
         let (bases, ups) = potion.clash.made_from(mut s, x, ops)
         s.lib.put_live(p.item.clone())
@@ -334,7 +334,7 @@ priv fn save_grids(mut s: potion.app.State, now: i64) needs { std.sys.Fs } {
         let p = potion.push.table(mut s.net.maker, x, t, s.net.user, now)
         if p.ops.is_empty() { continue }
         if p.item.table is .Some(done) { let _ = s.ed.grids.put(id.clone(), done.clone()) }
-        let _ = s.net.hoped.put(id.clone(), p.item.print)
+        let _ = s.net.hoped.put(id.clone(), p.item.said_print())
         let space = x.space.clone()
         let (bases, ups) = potion.clash.made_from(mut s, x, p.ops)
         s.lib.put_live(p.item.clone())

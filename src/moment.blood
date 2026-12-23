@@ -83,6 +83,8 @@ pub fn Moment.part(m: Moment) -> str {
 // ---- how they read
 
 priv fn hour_text(time: str, format: str) -> str {
+    // Whatever someone else's app wrote there.
+    for i in 0..std.num.min(5u64, time.len()) { if time.byte(i) >= 0x80 { return time.clone() } }
     let h: Option<u64> = try std.text.parse_u64(time[..std.num.min(2u64, time.len())])
     let .Some(x) = h else { return time.clone() }
     if time.len() < 5 || format == "H:mm" || format == "HH:mm" { return time.clone() }

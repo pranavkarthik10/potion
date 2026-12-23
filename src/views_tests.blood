@@ -217,3 +217,30 @@ test "a new row takes on who the view is about" {
     potion.alter.prefill(mut t, 4, p, today())
     assert t.rows[4].cells[1] == "Sam" && potion.views.refs(t, 4, 1)[0].0 == "u2"
 }
+
+test "a number typed any way is written as Notion can read it, and settings that can't be read wipe nothing" {
+    for (typed, wire) in [(".5", "0.5"), ("+5", "5"), ("05", "5"), ("1.", "1"), ("-05", "-5"), ("1,200", "1200"), ("7", "7"), ("2.50", "2.50")] {
+        let got = potion.tree.typed(typed)
+        assert got.write() == wire && !potion.tree.parse(got.write()).none()
+    }
+    assert potion.tree.typed("abc").none()
+    let v = potion.views.View {}
+    potion.alter.filter(mut v, "f", crowd().columns.filter({ c => c.kind is .Number })[0], "number_equals", [("exact", ".5")])
+    assert !potion.tree.parse("${v.format}").none() && v.format.contains("0.5")
+}
+
+test "a pattern made to run forever, or to go too deep, only finds nothing" {
+    assert potion.pattern.find("(a+)+b", "a".repeat(3000), 0) is .None
+    assert potion.pattern.replace("(a|a)*c", "a".repeat(3000), "", true) == "a".repeat(3000)
+    assert potion.pattern.find("${"(".repeat(5000)}a${")".repeat(5000)}", "a", 0) is .None
+    assert potion.pattern.find("${"(".repeat(40)}a${")".repeat(40)}", "ba", 0) is .Some(_)
+    // A long text is still searched to its end.
+    assert potion.pattern.find("z\\d", "${"word ".repeat(20_000)}z7", 0) is .Some(_)
+    assert potion.pattern.replace("o", "o ".repeat(5000), "a", true) == "a ".repeat(5000)
+}
+
+test "a time that is no time is shown as it is" {
+    for odd in ["12\u{2026}", "\u{e9}1:00", "1\u{2026}00", "12"] {
+        assert potion.props.date_text("2026-12-22T$odd", "", "h:mm a", potion.when.Now {}).contains(odd)
+    }
+}

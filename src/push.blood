@@ -621,6 +621,8 @@ priv fn view_settings(mut ops: Vec<str>, id: str, space: str, under: str, was: s
     if was == now_is { return }
     let a = potion.tree.parse(was)
     let b = potion.tree.parse(now_is)
+    // Settings that can't be read are not settings that were all taken away.
+    if b.none() && now_is != "" { return }
     // Nothing can be set inside what isn't there.
     if a.none() { ops.push(see(id, space, "[${q(under)}]", "set", now_is)); return }
     for k in b.keys() { if a.at(k) != b.at(k) { ops.push(see(id, space, "[${q(under)},${q(k)}]", "set", b.at(k).write())) } }
