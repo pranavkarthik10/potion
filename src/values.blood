@@ -160,8 +160,10 @@ pub fn value(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t: pot
         "checkbox" => { tick(p, mut v, text == "1", x, y + (h - 16.0) / 2.0); return }
         "button" => {
             let wide = std.num.min(v.measure_text(k.name, ui.Font.sized(13.0, ui.FACE_REGULAR)) + 18.0, w)
-            outline(mut v, x, y + (h - 24.0) / 2.0, wide, 24.0, ui.Color.clear(), p.ink.rule, 1.0, 6.0)
-            line_in(mut v, k.name, x + 9.0, y, wide - 16.0, h, p.ink.soft, 13.0, ui.FACE_REGULAR)
+            // On a card, a press opens the card.
+            let hot = h > 21.5 && s.x >= x_ && s.x < x + wide && s.y >= y && s.y < y + h
+            outline(mut v, x, y + (h - 24.0) / 2.0, wide, 24.0, if hot { p.ink.hover } else { ui.Color.clear() }, p.ink.rule, 1.0, 6.0)
+            line_in(mut v, k.name, x + 9.0, y, wide - 16.0, h, if hot { p.ink.text } else { p.ink.soft }, 13.0, ui.FACE_REGULAR)
             return
         }
         "title" => {

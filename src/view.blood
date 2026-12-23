@@ -677,6 +677,20 @@ priv fn media(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
         if m.note != "" || writes { caption(s, p, mut v, b, m.note, x, top + 114.0, cw) }
         return
     }
+    if m.kind == "button" {
+        // The page's own shape for it: words in a box that answers to the pointer.
+        let (name, icon) = potion.buttons.label(s, b)
+        let w = potion.buttons.wide(v.measure_text(name, ui.Font.sized(14.0, ui.FACE_MEDIUM)), icon != "", cw)
+        let py = top + 7.0
+        let tall = potion.buttons.TALL
+        // The block starts a little below the top of its room.
+        let hot = s.x >= x && s.x < x + w && s.y >= py && s.y < py + tall
+        let going = potion.buttons.busy(s, bl.src)
+        outline(mut v, x, py, w, tall, if hot && !on { p.ink.hover } else { ui.Color.clear() }, p.ink.rule, 1.0, 6.0)
+        write(mut v, name, x + 12.0 + (if icon != "" { 24.0 } else { 0.0 }), py, w - 20.0, tall, if going { p.ink.faint } else { p.ink.text }, 14.0, ui.FACE_MEDIUM)
+        if icon != "" { glyph(s, p, mut v, icon, false, x + 11.0, py + 7.0, 18.0) }
+        return
+    }
     let symbol = match m.kind { "video" => "play.rectangle", "audio" => "waveform", "pdf" => "doc.richtext", "maps" => "map", "button" => "cursorarrow.click", "embed" => "rectangle.on.rectangle", "file" => "paperclip", _ => "arrow.up.forward.app" }
     let own = if m.note != "" || writes { h - 26.0 } else { h }
     if !on { fill(mut v, x, top + 3.0, cw, own - 6.0, p.ink.code, 6.0) }

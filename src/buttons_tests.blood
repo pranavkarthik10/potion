@@ -1,0 +1,147 @@
+/// Buttons on a made-up Notion: what they turn into, what they refuse, and that a refused one does nothing at all.
+namespace potion.buttons_tests
+
+priv const PAGE: str = "{\\\"global\\\":\\\"button_page\\\",\\\"source\\\":\\\"global\\\"}"
+
+priv fn ops(s: potion.app.State) -> str { let out: str = ""; for t in s.net.out { for o in t.ops { out.push(o); out.push("\n") } }; out }
+priv fn tick(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { potion.around_tests.send(mut s, .Tick) }
+
+/// The page or the database with buttons, open.
+priv fn world(root: str, id: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.templates_tests.online(root, "")
+    potion.jobs.show_buttons(mut s, id)
+    s.net.out = []
+    s
+}
+priv fn block_at(s: potion.app.State, raw: str) -> u64 { s.ed.blocks.find_index({ b => b.src == raw }) ?? 999 }
+
+/// Answers every question about a pressed button, from its automation and other records of Notion's.
+priv fn answer(mut s: potion.app.State, auto: str, body: str, more: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    tick(mut s)
+    let all = if more == "" { body.clone() } else { "${body[0..body.len() - 2]},${more["{\"recordMap\":{".len()..more.len()]}" }
+    for _ in 0..6 { potion.sync.heard(mut s, "around press $auto 200\n$all") }
+}
+
+test "a button shows its own name, and only the button answers to the pointer" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = world("/b1", potion.jobs.PG)
+        let b = block_at(s, potion.jobs.B1)
+        let (name, icon) = potion.buttons.label(s, b)
+        assert name == "Add a meeting note" && icon == "📝"
+        let (cx, w) = s.column()
+        let y = s.lay.tops[b] + s.doc_top() - s.scroll + 20.0
+        assert potion.buttons.under(s, cx + s.lay.blocks[b].left + 5.0, y) is .Some(k) && k == b
+        assert potion.buttons.under(s, cx + w - 4.0, y) is .None && potion.buttons.beside(s, cx + w - 4.0, y)
+        // Looking at it sends nothing.
+        potion.around_tests.send(mut s, .Dismiss)
+        let _ = s.save()
+        assert s.net.out.is_empty()
+    }
+}
+
+test "blocks are inserted after the button, copied by Notion" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = world("/b2", potion.jobs.PG)
+        let b = block_at(s, potion.jobs.B1)
+        potion.buttons.press(mut s, b)
+        let auto = potion.jobs.button("a1", "Add", "", [("duplicate_blocks", "{}", "\"box\"")])
+        let box = potion.jobs.rec("box", 1, "\"type\":\"copy_indicator\",\"content\":[\"k1\"]")
+        let kid = potion.jobs.rec("k1", 1, "\"type\":\"to_do\",\"properties\":{\"title\":[[\"Do it\"]]}")
+        let page = potion.jobs.rec(potion.jobs.PG, 3, "\"type\":\"page\",\"parent_id\":\"sp\",\"parent_table\":\"space\",\"content\":[\"${potion.jobs.B1}\"]")
+        let me = potion.jobs.rec(potion.jobs.B1, 3, "\"type\":\"button\",\"parent_id\":\"${potion.jobs.PG}\",\"parent_table\":\"block\"")
+        answer(mut s, "a1", auto, "{\"recordMap\":{\"block\":{$page,$me,$box,$kid}}}")
+        assert s.notice == ""
+        tick(mut s)
+        let all = ops(s)
+        assert all.contains("\"type\":\"to_do\"") && all.contains("insertChildrenAfter") && all.contains("\"after\":\"${potion.jobs.B1}\"")
+        assert s.around.shelf.fills.len() == 1 && s.frozen() && s.around.rack.run is .None
+        // Pressed again while Notion copies: nothing.
+        let n = s.net.out.len()
+        potion.buttons.press(mut s, b)
+        assert s.around.rack.run is .None && s.net.out.len() == n
+    }
+}
+
+test "one step that reaches somebody stops the whole button" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let bad: [str; 8] = ["send_gmail_notification", "slack_notification", "send_in_app_notification", "send_agent_message", "http_request", "worker", "archive_pages", "never_heard_of"]
+        for kind in bad {
+            let s = world("/b3$kind", potion.jobs.PG)
+            potion.buttons.press(mut s, block_at(s, potion.jobs.B2))
+            // The harmless step comes first, and still isn't done.
+            let auto = potion.jobs.button("a2", "Mail", "", [("create_page", "{\"target\":{\"type\":\"private_space\"},\"properties\":[],\"values\":{}}", ""), (kind.clone(), "{}", "")])
+            answer(mut s, "a2", auto, "")
+            tick(mut s)
+            tick(mut s)
+            assert s.notice.contains("can only be run in Notion") && s.net.out.is_empty() && s.around.rack.run is .None
+        }
+    }
+}
+
+/// What a button in the row `ROW` turns into.
+priv fn planned(steps: [(str, str, str)], row: str) -> potion.recipes.Plan {
+    let k = potion.recipes.Known {}
+    let body = potion.jobs.button("a3", "Finish", "", steps)
+    let seat = potion.recipes.Seat { auto: "a3", page: potion.jobs.ROW, space: "sp" }
+    let coll = "\"parent_id\":\"d\",\"parent_table\":\"block\",\"schema\":{\"title\":{\"name\":\"Name\",\"type\":\"title\"},\"nu\":{\"name\":\"Cost\",\"type\":\"number\"},\"ok\":{\"name\":\"Done\",\"type\":\"checkbox\"},\"st\":{\"name\":\"Tag\",\"type\":\"select\",\"options\":[{\"value\":\"Work\"}]},\"mu\":{\"name\":\"Tags\",\"type\":\"multi_select\",\"options\":[{\"value\":\"a\"},{\"value\":\"b \\\"q\\\"\"},{\"value\":\"c\"}]},\"da\":{\"name\":\"When\",\"type\":\"date\"},\"wh\":{\"name\":\"Who\",\"type\":\"person\"},\"re\":{\"name\":\"Rel\",\"type\":\"relation\"}}"
+    let more = "{\"recordMap\":{\"block\":{${potion.jobs.rec(potion.jobs.ROW, 2, "\"type\":\"page\",\"parent_id\":\"cc\",\"parent_table\":\"collection\",\"properties\":{$row}")}},\"collection\":{${potion.jobs.rec("cc", 1, coll)}}}}"
+    let left: u64 = 9
+    loop {
+        let all = potion.recipes.wanting(k, seat)
+        if all.is_empty() || left == 0 { break }
+        left -= 1
+        for (table, id) in all { let _ = k.recs.put(id.clone(), potion.notion.record_in(if table.starts_with("automation") { body } else { more }, table, id)) }
+    }
+    let mk = potion.push.Maker { seed: 7 }
+    potion.recipes.plan(k, seat, potion.push.Moment { who: "u1", day: "2026-12-23", clock: "09:05", zone: "UTC" }, mut mk)
+}
+priv fn edit(id: str, how: str, value: str) -> (str, str, str) { ("update_pages", "{\"target\":{\"type\":\"variable\",\"id\":\"$PAGE\"},\"properties\":[\"$id\"],\"values\":{\"$id\":{\"action\":\"$how\",\"value\":{\"type\":\"simple\",\"value\":$value}}}}", "") }
+priv fn wrote(p: potion.recipes.Plan) -> str { if p.why != "" { return "no: ${p.why}" }; let out: str = ""; for d in p.steps { if d is .Edit { props, .. } { for (k, t) in props { out.push("$k=${t.write()};") } } else { out.push("other;") } }; out }
+
+test "values are written as Notion holds them" {
+    assert wrote(planned([edit("ok", "replace", "[[\"true\"]]")], "")) == "ok=[[\"Yes\"]];"
+    assert wrote(planned([edit("nu", "replace", "[[\"12.5\"]]")], "\"nu\":[[\"1\"]]")) == "nu=[[\"12.5\"]];"
+    assert wrote(planned([edit("st", "replace", "[[\"[\"],[\"\\\"Work\\\"\"],[\"]\"]]")], "")) == "st=[[\"Work\"]];"
+    // A choice that is gone, and one it already has, change nothing.
+    assert wrote(planned([edit("st", "replace", "[[\"[\\\"Gone\\\"]\"]]")], "")) == ""
+    assert wrote(planned([edit("st", "replace", "[[\"[\\\"Work\\\"]\"]]")], "\"st\":[[\"Work\"]]")) == ""
+    assert wrote(planned([edit("mu", "append", "[[\"[\\\"b \\\\\\\"q\\\\\\\"\\\"]\"]]")], "\"mu\":[[\"a\"]]")) == "mu=[[\"a,b \\\"q\\\"\"]];"
+    assert wrote(planned([edit("mu", "toggle", "[[\"[\\\"a\\\", \\\"c\\\"]\"]]")], "\"mu\":[[\"a\"]]")) == "mu=[[\"c\"]];"
+    assert wrote(planned([edit("mu", "remove", "[[\"[\\\"a\\\"]\"]]")], "\"mu\":[[\"a\"]]")) == "mu=[];"
+    assert wrote(planned([edit("da", "replace", "[[\"‣\",[[\"tv\",{\"type\":\"today\"}]]]]")], "")) == "da=[[\"‣\",[[\"d\",{\"start_date\":\"2026-12-23\",\"type\":\"date\"}]]]];"
+    assert wrote(planned([edit("wh", "append", "[[\"[\"],[\"‣\",[[\"fv\",\"{\\\"global\\\":\\\"current_user\\\",\\\"source\\\":\\\"global\\\"}\"]]],[\"]\"]]")], "\"wh\":[[\"‣\",[[\"u\",\"u0\"]]]]")) == "wh=[[\"‣\",[[\"u\",\"u0\"]]],[\",\"],[\"‣\",[[\"u\",\"u1\"]]]];"
+}
+
+test "what isn't fully understood refuses all of it" {
+    assert wrote(planned([edit("ok", "replace", "[[\"true\"]]"), edit("nu", "replace", "[[\"1+1\"]]")], "")).starts_with("no: ")
+    assert wrote(planned([edit("ok", "replace", "[[\"true\"]]"), ("update_pages", "{\"target\":{\"type\":\"collection\",\"collection\":{\"id\":\"cc\"}},\"properties\":[],\"values\":{}}", "")], "")).starts_with("no: ")
+    assert wrote(planned([edit("ok", "replace", "[[\"true\"]]").clone(), ("duplicate_blocks", "{}", "\"x\"")], "")).starts_with("no: ")
+    assert wrote(planned([("update_pages", "{\"target\":{\"type\":\"variable\",\"id\":\"$PAGE\"},\"properties\":[\"nu\"],\"values\":{\"nu\":{\"value\":{\"type\":\"formula\",\"value\":[[\"1\"]]}}}}", "")], "")).starts_with("no: ")
+    assert wrote(planned([], "")).starts_with("no: ")
+}
+
+test "a button in a row edits that row, adds a page and opens it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = world("/b5", potion.jobs.CC)
+        let k = s.desk.t.columns.find_index({ c => c.id == "bt" }) ?? 99
+        potion.buttons.press_cell(mut s, s.desk_note(), s.desk.t.columns[k].id, s.desk.t.rows[0].id)
+        let add = ("create_page", "{\"target\":{\"type\":\"collection\",\"collection\":{\"id\":\"${potion.jobs.CC}\"}},\"properties\":[\"title\",\"nu\"],\"values\":{\"title\":{\"value\":{\"type\":\"simple\",\"value\":[[\"Next\"]]}},\"nu\":{\"value\":{\"type\":\"simple\",\"value\":[[\"5\"]]}}}}", "")
+        let open = ("open_page", "{\"target\":{\"type\":\"variable\",\"id\":\"{\\\"action_id\\\":\\\"a3-1\\\",\\\"action_output_type\\\":\\\"page\\\",\\\"source\\\":\\\"action\\\"}\"}}", "")
+        let auto = potion.jobs.button("a3", "Finish", "", [edit("nu", "replace", "[[\"42\"]]"), add, open])
+        let rest = potion.jobs.world("")
+        answer(mut s, "a3", auto, rest)
+        assert s.notice == ""
+        tick(mut s)
+        let all = ops(s)
+        assert all.contains("{\"nu\":[[\"42\"]]}") && all.contains("\"title\":[[\"Next\"]],\"nu\":[[\"5\"]]")
+        assert all.contains("\"parent_id\":\"${potion.jobs.CC}\",\"parent_table\":\"collection\"")
+        // It opens once Notion has it.
+        let was = s.open.clone()
+        assert s.around.rack.run is .Some(_)
+        for _ in 0..4 { for _ in 0..s.net.out.len() { potion.sync.heard(mut s, "save 200\n{}") }; tick(mut s) }
+        assert s.around.rack.run is .None && s.open != was
+    }
+}

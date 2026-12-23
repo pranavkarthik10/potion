@@ -110,3 +110,45 @@ pub fn clear_room(up: str, kids: [str], space: str) -> Vec<str> {
     for id in kids { ops.push(remove(up, id, space)); ops.push(update(id, space, "{\"alive\":false}")) }
     ops
 }
+
+// ---- what buttons do
+
+/// Room in a page for blocks Notion will copy, each of the type it waits for. Gives the operations and the new ids.
+pub fn room(mut mk: Maker, up: str, from: [(str, str)], place: potion.recipes.Place, space: str, who: str, now: i64) -> (Vec<str>, Vec<str>) {
+    let ops: Vec<str> = []
+    let ids: Vec<str> = []
+    let named: Vec<str> = []
+    for (_of, kind) in from {
+        let id = mk.uuid()
+        ops.push(create(id, space, kind, up, "block", "{}", "", who, now))
+        named.push(q(id))
+        ids.push(move id)
+    }
+    let all = list(named)
+    ops.push(match place {
+        .Before(b) => op("block", up, space, "[\"content\"]", "insertChildrenBefore", "{\"ids\":$all,\"before\":${q(b)}}")
+        .After(b) => op("block", up, space, "[\"content\"]", "insertChildrenAfter", "{\"ids\":$all,\"after\":${q(b)}}")
+        .First => op("block", up, space, "[\"content\"]", "insertChildrenBefore", "{\"ids\":$all}")
+        .Last => op("block", up, space, "[\"content\"]", "insertChildrenAfter", "{\"ids\":$all}")
+    })
+    (move ops, move ids)
+}
+
+/// Values given to a page, as Notion holds them. Its name is text of its own, which others may be typing in.
+pub fn give_all(id: str, space: str, props: [(str, potion.tree.Tree)]) -> Vec<str> {
+    let ops: Vec<str> = []
+    let each: Vec<str> = []
+    for (k, v) in props { if k == "title" { ops.push(set_text(id, space, v.write())) } else { each.push("${q(k)}:${v.write()}") } }
+    if !each.is_empty() { let all = list(each); ops.push(set_props(id, space, "{${all[1..all.len() - 1]}}")) }
+    ops
+}
+
+/// A new page in a database, or a private one, with its values.
+pub fn add_page(id: str, coll: str, space: str, props: [(str, potion.tree.Tree)], who: str, now: i64) -> Vec<str> {
+    let each: Vec<str> = []
+    for (k, v) in props { if !v.items().is_empty() { each.push("${q(k)}:${v.write()}") } }
+    let all = list(each)
+    let held = "{${all[1..all.len() - 1]}}"
+    if coll != "" { return [create(id, space, "page", coll, "collection", held, "", who, now)] }
+    [create(id, space, "page", space, "space", held, mine("space", who), who, now), listed(space, id)]
+}

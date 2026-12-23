@@ -40,3 +40,44 @@ pub fn show(mut s: potion.app.State, id: str) needs { potion.layout.Metrics, pot
     s.show(potion.notion.note_id(id))
     s.arrange()
 }
+
+// ---- buttons
+
+pub const B1: str = "aaaaaaaa-0000-4000-8000-00000000000b"
+pub const B2: str = "aaaaaaaa-0000-4000-8000-00000000000c"
+
+/// An automation with its steps, each as `(type, config, blocks)`.
+pub fn button(id: str, name: str, icon: str, steps: [(str, str, str)]) -> str {
+    let ids: str = ""
+    let all: str = ""
+    for i in 0..steps.len() {
+        let (kind, config, blocks) = steps[i].clone()
+        if i > 0 { ids.push(","); all.push(",") }
+        ids.push("\"$id-$i\"")
+        all.push(rec("$id-$i", 1, "\"type\":\"$kind\",\"parent_id\":\"$id\",\"parent_table\":\"automation\",\"config\":$config,\"blocks\":[$blocks]"))
+    }
+    let head = rec(id, 1, "\"status\":\"active\",\"trigger\":{\"id\":\"t\",\"type\":\"button\"},\"action_ids\":[$ids],\"properties\":{\"name\":\"$name\",\"icon\":\"$icon\"}")
+    "{\"recordMap\":{\"automation\":{$head},\"automation_action\":{$all}}}"
+}
+
+/// The same page with two buttons in it, and a column of them in its database.
+pub fn pressable() -> str {
+    let one = rec(B1, 3, "\"type\":\"button\",\"parent_id\":\"$PG\",\"parent_table\":\"block\",\"format\":{\"automation_id\":\"a1\"}")
+    let two = rec(B2, 3, "\"type\":\"button\",\"parent_id\":\"$PG\",\"parent_table\":\"block\",\"format\":{\"automation_id\":\"a2\"}")
+    let page = rec(PG, 3, "\"type\":\"page\",\"parent_id\":\"sp\",\"parent_table\":\"space\",\"properties\":{\"title\":[[\"Home\"]]},\"content\":[\"$B1\",\"$B2\",\"$DB\"]")
+    let coll = rec(CC, 3, "\"parent_id\":\"$DB\",\"parent_table\":\"block\",\"name\":[[\"Jobs\"]],\"schema\":{\"title\":{\"name\":\"Name\",\"type\":\"title\"},\"st\":{\"name\":\"Tag\",\"type\":\"select\",\"options\":[{\"id\":\"o\",\"value\":\"Work\",\"color\":\"red\"}]},\"nu\":{\"name\":\"Cost\",\"type\":\"number\"},\"bt\":{\"name\":\"Finish\",\"type\":\"button\",\"automation_id\":\"a3\"}}")
+    "{\"recordMap\":{\"block\":{$one,$two,$page},\"collection\":{$coll}}}"
+}
+
+pub fn show_buttons(mut s: potion.app.State, id: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    // The other one first: what is open isn’t read again.
+    show(mut s, if id == CC { PG } else { CC })
+    let _ = s.net.over.absorb(pressable())
+    let _ = potion.sync.fresh_items(mut s)
+    let _ = s.net.loaded.put(potion.notion.note_id(id), s.now.ns)
+    potion.buttons.heard(mut s, "buttons", true, button("a1", "Add a meeting note", "📝", []))
+    potion.buttons.heard(mut s, "buttons", true, button("a2", "Mail the team", "", []))
+    s.list()
+    s.show(potion.notion.note_id(id))
+    s.arrange()
+}

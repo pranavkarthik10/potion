@@ -1,0 +1,457 @@
+/// What a Notion button does, worked out before anything is done. A button runs only when every one of its
+/// steps is one this app fully understands and none of them reaches anybody: no mail, messages,
+/// notifications or webhooks. Otherwise nothing of it runs.
+namespace potion.recipes
+
+/// Everything read from Notion that a button needs, by id. One that isn't there is `Null`.
+pub struct Known { pub recs: Map<str, potion.tree.Tree> = Map.new() }
+
+pub fn Known.at(k: Known, id: str) -> potion.tree.Tree { k.recs.lookup(id) ?? potion.tree.Tree.Null }
+
+/// Where the button is: its automation, the block that draws it (nothing for a cell), the page around it, and the workspace.
+pub struct Seat { pub auto: str = "", pub block: str = "", pub page: str = "", pub space: str = "" }
+
+/// Where blocks go: next to a block, or at an end of what they go in.
+pub enum Place { Before(str), After(str), First, Last }
+
+pub enum Do {
+    Ask { text: str, ok: str }
+    /// Copies blocks, as `(id, type)`, into `up`.
+    Insert { from: Vec<(str, str)>, up: str, place: Place }
+    /// A page in a database, or in the private pages when `coll` is empty, with values as Notion holds them.
+    Add { id: str, coll: str, props: Vec<(str, potion.tree.Tree)>, stencil: str }
+    Edit { id: str, props: Vec<(str, potion.tree.Tree)> }
+    Go(str)
+    Web(str)
+}
+
+pub struct Plan { pub why: str = "", pub steps: Vec<Do> = [] }
+
+priv fn stop(why: str) -> Plan { Plan { why: why.clone() } }
+
+/// Why a step can't run here, by its type; nothing for one that may. Whatever isn't named is refused.
+pub fn barred(kind: str) -> str {
+    match kind {
+        "duplicate_blocks" | "create_page" | "update_pages" | "open_page" | "modal_confirmation" | "define_variables" => ""
+        "send_gmail_notification" => "it sends mail"
+        "slack_notification" => "it sends a Slack message"
+        "send_in_app_notification" => "it sends a notification"
+        "send_agent_message" => "it sends a message"
+        "http_request" => "it sends a webhook"
+        "worker" => "it runs a program"
+        "archive_pages" => "it deletes pages"
+        _ => "one of its steps is new to Potion"
+    }
+}
+
+priv fn table_of(t: str) -> str { if t == "" { "block" } else { t.clone() } }
+
+/// What still has to be read, as `(table, id)`. Nothing when all is known.
+pub fn wanting(k: Known, s: Seat) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let first: [(str, str); 1] = [("automation", s.auto.clone())]
+    ask(k, mut out, first)
+    if !out.is_empty() { return out }
+    let ids = k.at(s.auto).at("action_ids").items()
+    for i in ids { want(k, mut out, "automation_action", i.text()) }
+    if !out.is_empty() { return out }
+    // Nothing more is read for a button that won't run.
+    if refused(k, s) != "" { return out }
+    want(k, mut out, "block", s.page)
+    if s.block != "" { want(k, mut out, "block", s.block) }
+    let page = k.at(s.page)
+    if page.word("parent_table") == "collection" { want(k, mut out, "collection", page.word("parent_id")) }
+    for i in ids {
+        let a = k.at(i.text())
+        let config = a.at("config")
+        match a.word("type") {
+            "create_page" => {
+                let coll = target_coll(config)
+                if coll == "" { continue }
+                want(k, mut out, "collection", coll)
+                let stencil = stencil_of(k, config)
+                if stencil != "" { want(k, mut out, "block", stencil) }
+            }
+            "open_page" => if config.at("target").word("type") == "page" { want(k, mut out, "block", config.at("target").at("page").word("id")) }
+            "duplicate_blocks" => {
+                // All of it, down to the last block: one it can't copy would spoil the rest.
+                let due: Vec<str> = []
+                if first_block(a) != "" { due.push(first_block(a)) }
+                let n: u64 = 0
+                while n < due.len() && n < MOST {
+                    let id = due[n].clone()
+                    n += 1
+                    want(k, mut out, "block", id)
+                    for one in k.at(id).at("content").items() { due.push(one.text()) }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+/// How many blocks a button may insert.
+priv const MOST: u64 = 600
+priv fn ask(k: Known, mut out: Vec<(str, str)>, all: [(str, str)]) { for (t, id) in all { want(k, mut out, t, id) } }
+priv fn want(k: Known, mut out: Vec<(str, str)>, table: str, id: str) { if id != "" && !k.recs.contains(id) && !out.any({ o => o.1 == id }) { out.push((table.clone(), id.clone())) } }
+
+priv fn first_block(a: potion.tree.Tree) -> str { let all = a.at("blocks").items(); if all.is_empty() { "" } else { all[0].text() } }
+
+/// The database a new page goes in. Older buttons say it without a target.
+priv fn target_coll(config: potion.tree.Tree) -> str {
+    let t = config.at("target")
+    if t.none() { config.at("collection").word("id") } else if t.word("type") == "collection" { t.at("collection").word("id") } else { "" }
+}
+
+/// The template a new page starts from: the one the button names, or the database's own first.
+priv fn stencil_of(k: Known, config: potion.tree.Tree) -> str {
+    if config.word("template_page_id") != "" { return config.word("template_page_id") }
+    let coll = k.at(target_coll(config))
+    coll.at("format").at("collection_default_template").word("template_page_id")
+}
+
+/// Why a button can't run, as far as its steps' types say; nothing when they may.
+pub fn refused(k: Known, s: Seat) -> str {
+    let auto = k.at(s.auto)
+    if auto.none() || !auto.yes("alive", true) { return "Notion doesn’t have it any more" }
+    if auto.word("status") != "active" { return "it is switched off" }
+    if auto.at("trigger").word("type") != "button" { return "it isn’t a button to Notion" }
+    let ids = auto.at("action_ids").items()
+    if ids.is_empty() { return "it has no steps" }
+    for i in ids {
+        let a = k.at(i.text())
+        if a.none() || a.at("alive") == potion.tree.Tree.Yes(false) { return "one of its steps can’t be read" }
+        let why = barred(a.word("type"))
+        if why != "" { return why }
+    }
+    ""
+}
+
+/// Turns a button into steps, or says why it can't run. Everything it needs has been read.
+pub fn plan(k: Known, s: Seat, m: potion.push.Moment, mut mk: potion.push.Maker) -> Plan {
+    let no = refused(k, s)
+    if no != "" { return stop(no) }
+    let out = Plan {}
+    // Pages made by earlier steps, by the step that made them.
+    let made: Vec<(str, str)> = []
+    for i in k.at(s.auto).at("action_ids").items() {
+        let a = k.at(i.text())
+        let config = a.at("config")
+        let g = Given { me: m.clone(), page: s.page.clone(), space: s.space.clone(), made: made.clone() }
+        match a.word("type") {
+            // Only used by the steps after it, which are refused when they use one.
+            "define_variables" => {}
+            "modal_confirmation" => {
+                let .Some(text) = words_only(config.at("text")) else { return stop("its question uses a formula") }
+                out.steps.push(.Ask { text: move text, ok: config.at("continue_button").word("text") })
+            }
+            "open_page" => match opening(config.at("target"), g) { .Some(d) => out.steps.push(move d), .None => return stop("it opens a page that is worked out by a formula") }
+            "duplicate_blocks" => {
+                if s.block == "" { return stop("only a button in a page can insert blocks") }
+                let from: Vec<(str, str)> = []
+                let why = inside(k, first_block(a), mut from)
+                if why != "" { return stop(why) }
+                if from.is_empty() { continue }
+                let b = k.at(s.block)
+                if b.word("parent_table") != "block" { return stop("Notion says it is somewhere else") }
+                let up = b.word("parent_id")
+                out.steps.push(match config.word("insertion_point") {
+                    "before" => .Insert { from: move from, up: move up, place: .Before(s.block.clone()) }
+                    "" | "after" => .Insert { from: move from, up: move up, place: .After(s.block.clone()) }
+                    "topOfPage" => .Insert { from: move from, up: s.page.clone(), place: .First }
+                    "bottomOfPage" => .Insert { from: move from, up: s.page.clone(), place: .Last }
+                    _ => return stop("it inserts blocks somewhere new to Potion")
+                })
+            }
+            "create_page" => {
+                let coll = target_coll(config)
+                let own = config.at("target").word("type") == "private_space"
+                if coll == "" && !own { return stop("it adds a page to a place that is worked out by a formula") }
+                if !own && !k.at(coll).yes("alive", false) { return stop("the database it adds to is gone") }
+                let schema = if own { potion.tree.parse("{\"title\":{\"type\":\"title\"}}") } else { k.at(coll).at("schema") }
+                let props: Vec<(str, potion.tree.Tree)> = []
+                let why = values(config, schema, potion.tree.Tree.Null, g, mut props)
+                if why != "" { return stop(why) }
+                let id = mk.uuid()
+                let stencil = if own { "" } else { stencil_of(k, config) }
+                if stencil != "" { if !k.at(stencil).yes("alive", false) { stencil = "" } }
+                made.push((i.text(), id.clone()))
+                out.steps.push(.Add { id: move id, coll: move coll, props: move props, stencil: move stencil })
+            }
+            "update_pages" => {
+                let t = config.at("target")
+                if t.word("type") != "variable" { return stop("it changes many pages at once") }
+                let .Some(id) = page_named(t.word("id"), g) else { return stop("it changes a page that is worked out by a formula") }
+                if id != s.page { return stop("it changes a page it has just added") }
+                let page = k.at(id)
+                if page.word("parent_table") != "collection" || !page.yes("alive", false) { return stop("this page isn’t in a database") }
+                let props: Vec<(str, potion.tree.Tree)> = []
+                let why = values(config, k.at(page.word("parent_id")).at("schema"), page.at("properties"), g, mut props)
+                if why != "" { return stop(why) }
+                if !props.is_empty() { out.steps.push(.Edit { id, props: move props }) }
+            }
+            _ => return stop("one of its steps is new to Potion")
+        }
+    }
+    out
+}
+
+/// The blocks a button inserts, or why it can't.
+priv fn inside(k: Known, top: str, mut from: Vec<(str, str)>) -> str {
+    if top == "" { return "" }
+    if !k.at(top).yes("alive", false) { return "the blocks it inserts are gone" }
+    let due: Vec<str> = []
+    for one in k.at(top).at("content").items() { let r = k.at(one.text()); if r.yes("alive", false) { from.push((one.text(), r.word("type"))); due.push(one.text()) } }
+    let n: u64 = 0
+    while n < due.len() {
+        if n >= MOST { return "it inserts too many blocks" }
+        let r = k.at(due[n])
+        n += 1
+        // Words that are worked out when the button is pressed: Notion's servers don't work them out.
+        let said = r.at("properties").write()
+        if said.contains("[\"fv\",") || said.contains("[\"fpp\",") || said.contains("[\"pv\",") { return "its blocks use variables" }
+        for one in r.at("content").items() { due.push(one.text()) }
+    }
+    ""
+}
+
+/// What stands for something else in a value: who pressed, when, and which pages.
+struct Given { me: potion.push.Moment, page: str, space: str, made: Vec<(str, str)> }
+
+/// What a name of Notion's stands for: `global` and which, or `page` and the step that made it.
+priv fn sense(id: str) -> (str, str) {
+    let t = potion.tree.parse(if id.starts_with("%") { unescaped(id) } else { id.clone() })
+    match t.word("source") {
+        "global" => ("global", t.word("global"))
+        "action" => if t.word("action_output_type") == "page" { ("page", t.word("action_id")) } else { ("", "") }
+        _ => ("", "")
+    }
+}
+
+/// `%7B` and the like, as they were.
+priv fn unescaped(t: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < t.len() {
+        if t.byte(i) == '%' && i + 2 < t.len() { let a = digit(t.byte(i + 1)); let b = digit(t.byte(i + 2)); if a < 16 && b < 16 { out.push(a * 16 + b); i += 3; continue } }
+        out.push(t.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+priv fn digit(b: u8) -> u8 { if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { 99 } }
+
+priv fn page_named(id: str, g: Given) -> Option<str> {
+    let (from, what) = sense(id)
+    if from == "global" && what == "button_page" { return .Some(g.page.clone()) }
+    if from == "page" { if g.made.find_index({ x => x.0 == what }) is .Some(i) { return .Some(g.made[i].1.clone()) } }
+    .None
+}
+
+priv fn opening(t: potion.tree.Tree, g: Given) -> Option<Do> {
+    match t.word("type") {
+        "page" => if t.at("page").word("id") == "" { .None } else { .Some(.Go(t.at("page").word("id"))) }
+        "url" => if t.word("url").starts_with("http://") || t.word("url").starts_with("https://") { .Some(.Web(t.word("url"))) } else { .None }
+        "variable" => match page_named(t.word("id"), g) { .Some(id) => .Some(.Go(id.clone())), .None => .None }
+        _ => .None
+    }
+}
+
+/// Text with nothing in it that has to be worked out.
+priv fn words_only(v: potion.tree.Tree) -> Option<str> {
+    if v.none() { return .Some("") }
+    if v.word("type") != "simple" { return .None }
+    let out: str = ""
+    for p in v.at("value").items() { let bits = p.items(); if bits.is_empty() { continue }; if bits[0].text() == "‣" { return .None }; out.push(bits[0].text()) }
+    .Some(move out)
+}
+
+// ---- values
+
+/// Works out the values a step gives, or says why it can't. `now` is what the page has.
+priv fn values(config: potion.tree.Tree, schema: potion.tree.Tree, now: potion.tree.Tree, g: Given, mut out: Vec<(str, potion.tree.Tree)>) -> str {
+    for p in config.at("properties").items() {
+        let id = p.text()
+        let c = schema.at(id)
+        // Notion passes over a column that is gone.
+        if c.none() { continue }
+        let v = config.at("values").at(id)
+        if v.none() || v.at("value").word("type") != "simple" { return "“${c.word("name")}” is worked out by a formula" }
+        let how = if v.word("action") == "" { "replace" } else { v.word("action") }
+        match value(c, v.at("value").at("value"), how, now.at(id), g) {
+            .Same => {}
+            .Put(t) => out.push((id, t.clone()))
+            .Odd => return "“${if c.word("name") == "" { "Title" } else { c.word("name") }}” gets a value Potion doesn’t understand"
+        }
+    }
+    ""
+}
+
+pub enum Value { Same, Put(potion.tree.Tree), Odd }
+
+/// One value as Notion would hold it.
+priv fn value(c: potion.tree.Tree, v: potion.tree.Tree, how: str, now: potion.tree.Tree, g: Given) -> Value {
+    let kind = c.word("type")
+    let many = kind == "multi_select" || kind == "person" || kind == "relation"
+    if !many && how != "replace" { return .Odd }
+    match kind {
+        "title" | "text" | "url" | "email" | "phone_number" => {
+            let out: Vec<potion.tree.Tree> = []
+            for p in v.items() {
+                let bits = p.items()
+                if bits.is_empty() || bits[0].text() == "" { continue }
+                if bits[0].text() == "‣" { return .Odd }
+                if bits.len() > 1 { for a in bits[1].items() { let name = a.items(); if name.is_empty() || !["b", "i", "s", "c", "_", "h", "a"].any({ x => x == name[0].text() }) { return .Odd } } }
+                out.push(p.clone())
+            }
+            put(.List(move out), now)
+        }
+        "number" => {
+            let .Some(t) = plain(v) else { return .Odd }
+            if t == "" { return put(.List([]), now) }
+            let fine = true
+            for i in 0..t.len() { let b = t.byte(i); if !((b >= '0' && b <= '9') || b == '.' || (b == '-' && i == 0)) { fine = false } }
+            if !fine || potion.table.number(t) is .None { .Odd } else { put(one(t), now) }
+        }
+        "checkbox" => match plain(v) { .Some("true") => put(one("Yes"), now), .Some("false") | .Some("") => put(one("No"), now), _ => .Odd }
+        "select" | "status" => {
+            let .Some(all) = tokens(v) else { return .Odd }
+            if all.is_empty() { return put(.List([]), now) }
+            if all.len() > 1 || !(all[0] is .Text(_)) { return .Odd }
+            // A choice that is gone changes nothing, as in Notion.
+            if !choices(c).contains(all[0].text()) { .Same } else { put(one(all[0].text()), now) }
+        }
+        "date" => {
+            let .Some(all) = marks(v, g) else { return .Odd }
+            if all.is_empty() { return put(.List([]), now) }
+            if all.len() > 1 || all[0].items()[0].text() != "d" { return .Odd }
+            put(.List([.List([potion.tree.words("‣"), .List([all[0].clone()])])]), now)
+        }
+        "multi_select" => {
+            let .Some(all) = tokens(v) else { return .Odd }
+            let known = choices(c)
+            let next: Vec<str> = []
+            for t in all { if !(t is .Text(_)) { return .Odd }; if known.contains(t.text()) { next.push(t.text()) } }
+            let had: Vec<str> = []
+            for x in potion.views.parts(flat(now)) { if known.find_index({ o => std.text.lower(o.trim()) == std.text.lower(x.trim()) }) is .Some(i) { had.push(known[i].clone()) } }
+            let .Some(to) = mixed(had, next, how, 0) else { return .Odd }
+            if to == had { return .Same }
+            let text: str = ""
+            for i in 0..to.len() { if i > 0 { text.push(",") }; text.push(to[i]) }
+            .Put(if text == "" { potion.tree.Tree.List([]) } else { one(text) })
+        }
+        "person" | "relation" => {
+            let mark = if kind == "person" { "u" } else { "p" }
+            let .Some(all) = marks(v, g) else { return .Odd }
+            let next: Vec<str> = []
+            for t in all { let bits = t.items(); if bits.len() < 2 || bits[0].text() != mark { return .Odd }; next.push(bits[1].text()) }
+            let had: Vec<str> = []
+            for p in now.items() { let bits = p.items(); if bits.len() > 1 { for a in bits[1].items() { let x = a.items(); if x.len() > 1 && x[0].text() == mark { had.push(x[1].text()) } else { return .Odd } } } }
+            let .Some(to) = mixed(had, next, how, c.num("limit").to_u64()) else { return .Odd }
+            if to == had { return .Same }
+            let out: Vec<potion.tree.Tree> = []
+            for id in to {
+                if !out.is_empty() { out.push(.List([potion.tree.words(",")])) }
+                out.push(potion.tree.parse(if mark == "u" { "[\"‣\",[[\"u\",${q(id)}]]]" } else { "[\"‣\",[[\"p\",${q(id)},${q(g.space)}]]]" }))
+            }
+            .Put(.List(move out))
+        }
+        _ => .Odd
+    }
+}
+
+priv fn q(s: str) -> str { std.json.encode(s.clone()) }
+priv fn one(t: str) -> potion.tree.Tree { .List([.List([potion.tree.words(t)])]) }
+priv fn put(move t: potion.tree.Tree, now: potion.tree.Tree) -> Value { if t == now || (t.items().is_empty() && now.none()) { .Same } else { .Put(move t) } }
+priv fn flat(v: potion.tree.Tree) -> str { let out: str = ""; for p in v.items() { let bits = p.items(); if !bits.is_empty() { out.push(bits[0].text()) } }; out }
+priv fn choices(c: potion.tree.Tree) -> Vec<str> { let out: Vec<str> = []; for o in c.at("options").items() { out.push(o.word("value")) }; out }
+
+/// Words with nothing special about them, or nothing.
+priv fn plain(v: potion.tree.Tree) -> Option<str> {
+    for p in v.items() { let bits = p.items(); if bits.len() > 1 || (bits.len() == 1 && bits[0].text() == "‣") { return .None } }
+    .Some(flat(v).trim())
+}
+
+/// What is there after some are added, taken away or switched. `most` is how many fit, 0 for any number.
+fn mixed(had: Vec<str>, next: Vec<str>, how: str, most: u64) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    match how {
+        "replace" => for x in next { if !out.contains(x) { out.push(x.clone()) } }
+        "append" => { out = had.clone(); for x in next { if !out.contains(x) { out.push(x.clone()) } } }
+        "remove" => for x in had { if !next.contains(x) { out.push(x.clone()) } }
+        "toggle" => {
+            if most > 0 { return .None }
+            for x in had { if !next.contains(x) { out.push(x.clone()) } }
+            for x in next { if !had.contains(x) && !out.contains(x) { out.push(x.clone()) } }
+        }
+        _ => return .None
+    }
+    // Only what is new is left out for want of room.
+    if most > 0 && how != "remove" { let keep = if how == "append" { std.num.max(most, had.len()) } else { most }; while out.len() > keep { let _ = out.try_pop() } }
+    .Some(move out)
+}
+
+/// The things listed in a value. Notion writes words in quotes, with brackets and commas around them.
+priv fn tokens(v: potion.tree.Tree) -> Option<Vec<potion.tree.Tree>> {
+    let out: Vec<potion.tree.Tree> = []
+    for p in v.items() {
+        let bits = p.items()
+        if bits.is_empty() { continue }
+        let t = bits[0].text()
+        if bits.len() > 1 {
+            let all = bits[1].items()
+            if t != "‣" || all.len() != 1 { return .None }
+            out.push(all[0].clone())
+            continue
+        }
+        let i: u64 = 0
+        while i < t.len() {
+            let b = t.byte(i)
+            i += 1
+            if b == ' ' || b == ',' || b == '[' || b == ']' { continue }
+            if b != '"' { return .None }
+            let word: Vec<u8> = []
+            loop {
+                if i >= t.len() { return .None }
+                let x = t.byte(i)
+                i += 1
+                if x == '"' { break }
+                if x == '\\' { if i >= t.len() { return .None }; word.push(t.byte(i)); i += 1 } else { word.push(x) }
+            }
+            out.push(potion.tree.words(std.text.from_utf8_lossy(word)))
+        }
+    }
+    .Some(move out)
+}
+
+/// The same when all of them are people, pages or days, with what stands for one worked out.
+priv fn marks(v: potion.tree.Tree, g: Given) -> Option<Vec<potion.tree.Tree>> {
+    let out: Vec<potion.tree.Tree> = []
+    let .Some(all) = tokens(v) else { return .None }
+    for t in all {
+        let bits = t.items()
+        if bits.len() < 2 { return .None }
+        match bits[0].text() {
+            "u" | "p" | "d" => out.push(t.clone())
+            "tv" => match potion.push.settle_words(t, g.me) { .Some(x) => out.push(bare(x)), .None => return .None }
+            "fv" => {
+                let (from, what) = sense(bits[1].text())
+                let of = if from != "global" { "" } else if what == "current_user" { "me" } else { what.clone() }
+                if of == "me" || of == "today" || of == "now" { match potion.push.settle_words(potion.tree.parse("[\"tv\",{\"type\":${q(of)}}]"), g.me) { .Some(x) => out.push(bare(x)), .None => return .None } }
+                else if page_named(bits[1].text(), g) is .Some(id) { out.push(potion.tree.parse("[\"p\",${q(id)},${q(g.space)}]")) }
+                else { return .None }
+            }
+            _ => return .None
+        }
+    }
+    .Some(move out)
+}
+
+/// A day in a property is written out, not as "Today".
+priv fn bare(t: potion.tree.Tree) -> potion.tree.Tree {
+    let bits = t.items()
+    if bits.len() != 2 || bits[0].text() != "d" { return t.clone() }
+    let day = bits[1].clone()
+    day.drop("date_format")
+    .List([bits[0].clone(), move day])
+}

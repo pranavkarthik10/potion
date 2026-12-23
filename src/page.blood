@@ -34,7 +34,7 @@ pub fn past_wide(s: potion.app.State) -> f32 { if s.around.page.past is .Some(_)
 pub fn why_frozen(s: potion.app.State, x: potion.notion.Item) -> str {
     if s.around.page.past is .Some(p) { if p.shown != "" { return "This is an old version of the page. It can be read and copied, not changed." } }
     if copying(s, x.id) { return "Notion is copying the page…" }
-    if potion.templates.filling(s, x.id) { return "Notion is filling in the template…" }
+    if potion.templates.filling(s, x.id) { return potion.templates.why(s, x.id) }
     if x.locked { return "This page is locked. Unlock it in the … menu to make changes." }
     ""
 }

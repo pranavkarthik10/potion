@@ -1377,6 +1377,7 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
         s.ed.blocks[b].open = !s.is_open(b)
         return
     }
+    if potion.buttons.under(s, ev.x, ev.y) is .Some(b) { if clicks == 1 && !ev.mods.shift { potion.buttons.press(mut s, b) }; return }
     if s.on_page(ev.x, ev.y) is .Some(b) && s.ed.blocks[b].kind is .Media {
         // A picture is picked by a click and opened by two.
         let still = s.ed.blocks[b].art is .Some(m) && m.kind == "image"
@@ -1438,7 +1439,7 @@ priv fn State.body_move(mut s: State, ev: ui.InputEvent) needs { potion.layout.M
     if s.block_move(ev) { return }
     if s.over_frame(ev.x, ev.y) is .Some(b) { s.cursor = s.frame_cursor(b, ev.x, ev.y); return }
     if !(potion.panel.hit(s, ev.x, ev.y) is .None) { s.cursor = .Pointer; return }
-    let hand = !(s.on_tick(ev.x, ev.y) is .None) || !(s.on_fold(ev.x, ev.y) is .None) || !(s.on_page(ev.x, ev.y) is .None) || s.on_link(ev.x, ev.y) != "" || potion.talk.on_badge(s, ev.x, ev.y) != ""
+    let hand = !(s.on_tick(ev.x, ev.y) is .None) || !(s.on_fold(ev.x, ev.y) is .None) || !(s.on_page(ev.x, ev.y) is .None || potion.buttons.beside(s, ev.x, ev.y)) || s.on_link(ev.x, ev.y) != "" || potion.talk.on_badge(s, ev.x, ev.y) != ""
     s.cursor = if hand { .Pointer } else if s.open == "" || ev.x > s.body_w() - 14.0 { .Default } else { .Text }
 }
 
@@ -1730,6 +1731,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             potion.strip.keep(mut s)
             potion.page.tick(mut s)
             potion.templates.tick(mut s)
+            potion.buttons.tick(mut s, mut c)
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }
         .Wake => {

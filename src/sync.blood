@@ -62,6 +62,9 @@ pub struct Net {
     sent: u64 = 0
 }
 
+/// Has the rows of a database be read again, when there is time.
+pub fn Net.again_rows(mut n: Net, db: str) { if !n.line.contains(db) { n.line.push(db.clone()) } }
+
 /// Everything still to be sent, each save as a line: its workspace and its operations.
 pub fn Net.unsent(n: Net) -> str {
     let out: str = ""

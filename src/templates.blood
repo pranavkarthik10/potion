@@ -4,7 +4,7 @@ namespace potion.templates
 
 /// A row being made from a template. `step` counts what was done: waiting for the row to be in Notion, asked
 /// what both hold, making room for the copy, and copying.
-pub struct Fill { pub raw: str = "", pub db: str = "", pub space: str = "", pub of: str = "", pub step: u8 = 0, at: i64 = 0, tries: u64 = 0, from: Vec<str> = [], pub kids: Vec<str> = [], row: potion.tree.Tree = potion.tree.Tree.Null, whole: potion.tree.Tree = potion.tree.Tree.Null }
+pub struct Fill { pub raw: str = "", pub db: str = "", pub space: str = "", pub of: str = "", pub step: u8 = 0, at: i64 = 0, tries: u64 = 0, from: Vec<str> = [], pub kids: Vec<str> = [], pub up: str = "", key: str = "", apart: bool = false, row: potion.tree.Tree = potion.tree.Tree.Null, whole: potion.tree.Tree = potion.tree.Tree.Null }
 
 pub struct Shelf {
     pub fills: Vec<Fill> = []
@@ -149,7 +149,7 @@ pub fn made(mut s: potion.app.State, n: u64) {
 
 pub fn filling(s: potion.app.State, note: str) -> bool { s.around.shelf.fills.any({ f => potion.notion.note_id(f.raw) == note }) }
 
-priv fn moment(s: potion.app.State) -> potion.push.Moment needs { potion.mac.Mac } {
+pub fn moment(s: potion.app.State) -> potion.push.Moment needs { potion.mac.Mac } {
     let t = std.time.at_offset(std.time.Timestamp { ns: s.now.ns }, s.now.offset)
     potion.push.Moment { who: s.net.user.clone(), day: std.time.format_date(t.date), clock: std.time.format_time(t.time)[0..5].clone(), zone: potion.mac.Mac.zone() }
 }
@@ -178,8 +178,25 @@ priv fn look(mut s: potion.app.State) needs { potion.mac.Mac } {
     potion.sync.look_up(all)
 }
 
+/// Has Notion copy blocks into room made for them in a page, once that has been sent.
+pub fn copy_in(mut s: potion.app.State, page: str, up: str, space: str, from: [str], kids: [str]) {
+    s.around.shelf.fills.push(Fill { raw: page.clone(), space: space.clone(), up: up.clone(), key: (if kids.is_empty() { page.clone() } else { kids[0].clone() }), step: 2, from: from.to_vec(), kids: kids.to_vec() })
+}
+
+/// Starts a page that was just sent from a template. It isn't in the database on show here yet.
+pub fn begin_apart(mut s: potion.app.State, raw: str, db: str, space: str, stencil: str) {
+    s.around.shelf.fills.push(Fill { raw: raw.clone(), db: db.clone(), space: space.clone(), of: stencil.clone(), apart: true })
+}
+
+/// What a page that is being filled says.
+pub fn why(s: potion.app.State, note: str) -> str {
+    let .Some(k) = s.around.shelf.fills.find_index({ f => potion.notion.note_id(f.raw) == note }) else { return "" }
+    if s.around.shelf.fills[k].up != "" { "Notion is adding the button’s blocks…" } else { "Notion is filling in the template…" }
+}
+
 /// Where a row is: waiting to be sent, in Notion, or gone again.
 priv fn sent(s: potion.app.State, f: Fill) -> Option<bool> {
+    if f.apart { return .Some(!s.net.out.any({ t => t.page == potion.notion.note_id(f.raw) })) }
     let known = if s.lib.live.get_view(f.db) is .Some(x) { if x.table is .Some(t) { t.rows.any({ r => r.id == f.raw }) } else { false } } else { false }
     if known { return .Some(!s.net.out.any({ t => t.page == f.db })) }
     if s.desk_note() == f.db && s.desk.t.rows.any({ r => r.id == f.raw }) { return .Some(false) }
@@ -212,7 +229,7 @@ priv fn forward(mut s: potion.app.State, mut f: Fill) -> bool needs { potion.mac
     if f.step == 2 {
         if s.net.out.any({ t => t.page == me }) { return true }
         if f.kids.is_empty() { done(mut s, f); return false }
-        let _ = potion.mac.Mac.notion_post("duplicateSubtree", potion.push.copy_blocks(f.space, f.from, f.raw, f.kids, moment(s)), "around filled ${f.raw}")
+        let _ = potion.mac.Mac.notion_post("duplicateSubtree", potion.push.copy_blocks(f.space, f.from, if f.up == "" { f.raw } else { f.up }, f.kids, moment(s)), "around filled ${tag_of(f)}")
         f.step = 3
         f.tries = 0
         f.at = s.now.ns + 2 * SECOND
@@ -224,14 +241,19 @@ priv fn forward(mut s: potion.app.State, mut f: Fill) -> bool needs { potion.mac
     if f.tries > 80 { s.notice = "Notion is taking long to copy the template. It will show up when it’s done."; done(mut s, f); return false }
     let each: Vec<(str, str, str)> = []
     for k in f.kids { each.push(("block", k.clone(), f.space.clone())) }
-    potion.sync.ask(each, "around kids ${f.raw}")
+    potion.sync.ask(each, "around kids ${tag_of(f)}")
     true
 }
+
+/// What answers for a copy are known by: a button can make several in one page.
+priv fn tag_of(f: Fill) -> str { if f.key == "" { f.raw.clone() } else { f.key.clone() } }
+priv fn failed(f: Fill) -> str { if f.up == "" { "Notion couldn’t copy what is in this template." } else { "Notion couldn’t insert this button’s blocks." } }
 
 /// Reads the row again, with all that is in it now.
 priv fn done(mut s: potion.app.State, f: Fill) {
     let id = potion.notion.note_id(f.raw)
     potion.sync.recheck(mut s, "block", f.raw, f.space)
+    if f.up != "" && f.up != f.raw { potion.sync.recheck(mut s, "block", f.up, f.space) }
     let _ = s.net.loaded.remove(id)
     if s.open == id { s.net.want = id; s.net.load_at = 0 }
     s.net.stale = true
@@ -258,9 +280,10 @@ priv fn begin(mut s: potion.app.State, k: u64, kinds: [(str, str)]) needs { poti
 pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let gap = (try tag.find(" ")).ok() ?? 0
     let what = tag[0..gap].clone()
-    let raw = tag[gap + 1..].clone()
-    let .Some(k) = s.around.shelf.fills.find_index({ f => f.raw == raw }) else { return }
+    let key = tag[gap + 1..].clone()
+    let .Some(k) = s.around.shelf.fills.find_index({ f => tag_of(f) == key }) else { return }
     let f = s.around.shelf.fills[k].clone()
+    let raw = f.raw.clone()
     if what == "fill" {
         if f.step != 1 || !good { return }
         let row = potion.notion.record_in(body, "block", raw)
@@ -289,8 +312,8 @@ pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { p
     } else if what == "filled" {
         if good { return }
         let _ = s.around.shelf.fills.try_remove(k)
-        s.notice = "Notion couldn’t copy what is in this template."
-        potion.sync.send(mut s, potion.notion.note_id(raw), f.space, potion.push.clear_room(raw, f.kids, f.space))
+        s.notice = failed(f)
+        potion.sync.send(mut s, potion.notion.note_id(raw), f.space, potion.push.clear_room(if f.up == "" { raw } else { f.up }, f.kids, f.space))
         done(mut s, f)
     } else if good && f.step == 3 {
         // Notion marks a copy with what it is a copy of.
@@ -298,7 +321,7 @@ pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { p
         for id in f.kids { let r = potion.notion.record_in(body, "block", id); if r.at("alive") == potion.tree.Tree.Yes(false) { lost = true }; if !lost && r.word("copied_from") == "" && r.at("format").at("copied_from_pointer").none() { return } }
         let _ = s.around.shelf.fills.try_remove(k)
         // It can also give up and delete them all.
-        if lost { s.notice = "Notion couldn’t copy what is in this template." }
+        if lost { s.notice = failed(f) }
         let _ = s.net.over.absorb(body)
         done(mut s, f)
     }

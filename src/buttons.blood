@@ -1,0 +1,208 @@
+/// Buttons in pages and in databases. What one does is read from Notion each time it is pressed, checked
+/// whole by `recipes.blood`, and then done one step after another.
+namespace potion.buttons
+
+pub struct Run {
+    pub seat: potion.recipes.Seat = potion.recipes.Seat {}
+    known: potion.recipes.Known = potion.recipes.Known {}
+    /// Being read, and until when that is waited for.
+    asked: Vec<(str, str)> = []
+    at: i64 = 0
+    rounds: u64 = 0
+    pub plan: Option<potion.recipes.Plan> = .None
+    next: u64 = 0
+}
+
+pub struct Rack {
+    /// What each button is called, and its icon.
+    names: Map<str, (str, str)> = Map.new()
+    asked: Map<str, i64> = Map.new()
+    pub run: Option<Run> = .None
+}
+
+priv const SECOND: i64 = 1_000_000_000
+
+pub fn name_of(s: potion.app.State, auto: str) -> (str, str) { s.around.rack.names.lookup(auto) ?? ("", "") }
+/// What stands on a button in a page.
+pub fn label(s: potion.app.State, b: u64) -> (str, str) {
+    let .Some(m) = s.ed.blocks[b].art else { return ("Button", "") }
+    let (name, icon) = name_of(s, m.about)
+    (if name != "" { name } else if m.name != "" { m.name.clone() } else { "Button" }, icon)
+}
+/// Whether the button in a block is being pressed right now.
+pub fn busy(s: potion.app.State, block: str) -> bool { if s.around.rack.run is .Some(r) { r.seat.block == block && block != "" } else { false } }
+
+/// How wide a button is, for a name as wide as `text`.
+pub fn wide(text: f32, icon: bool, room: f32) -> f32 { std.num.min(text + 24.0 + (if icon { 24.0 } else { 0.0 }), room) }
+pub const TALL: f32 = 32.0
+
+/// The button of a page under the pointer.
+pub fn under(s: potion.app.State, x: f32, y: f32) -> Option<u64> needs { potion.layout.Metrics } {
+    let .Some(b) = s.on_page(x, y) else { return .None }
+    let .Some(m) = s.ed.blocks[b].art else { return .None }
+    if m.kind != "button" { return .None }
+    let (cx, _w) = s.column()
+    let left = cx + s.lay.blocks[b].left
+    let top = s.lay.tops[b] + s.doc_top() - s.scroll + 7.0
+    let (name, icon) = label(s, b)
+    let w = wide(potion.layout.Metrics.width(name, 14.0, ui.FACE_MEDIUM), icon != "", s.lay.slots[b].wide)
+    if x >= left && x < left + w && y >= top && y < top + TALL { .Some(b) } else { .None }
+}
+
+/// Beside a button, where a press does nothing.
+pub fn beside(s: potion.app.State, x: f32, y: f32) -> bool needs { potion.layout.Metrics } {
+    let .Some(b) = s.on_page(x, y) else { return false }
+    let .Some(m) = s.ed.blocks[b].art else { return false }
+    m.kind == "button" && under(s, x, y) is .None
+}
+
+// ---- pressing
+
+pub fn press(mut s: potion.app.State, b: u64) needs { potion.mac.Mac } {
+    let .Some(m) = s.ed.blocks[b].art else { return }
+    let .Some(x) = s.lib.live.get_view(s.open) else { return }
+    let seat = potion.recipes.Seat { auto: m.about.clone(), block: s.ed.blocks[b].src.clone(), page: x.raw.clone(), space: x.space.clone() }
+    start(mut s, move seat)
+}
+
+/// A button column, pressed in the row of a database.
+pub fn press_cell(mut s: potion.app.State, db: str, col: str, row: str) needs { potion.mac.Mac } {
+    let .Some(x) = s.lib.live.get_view(db) else { potion.mac.Mac.beep(); return }
+    let auto = potion.tree.parse(x.defs.lookup(col) ?? "").word("automation_id")
+    let seat = potion.recipes.Seat { auto: move auto, page: row.clone(), space: x.space.clone() }
+    if row == "" { potion.mac.Mac.beep(); return }
+    start(mut s, move seat)
+}
+
+priv fn start(mut s: potion.app.State, move seat: potion.recipes.Seat) needs { potion.mac.Mac } {
+    if s.frozen() || s.around.rack.run is .Some(_) { potion.mac.Mac.beep(); return }
+    if seat.auto == "" { s.notice = "This button hasn’t been set up. That can be done in Notion."; return }
+    if !potion.sync.on(s) { s.notice = "Buttons only work with a connection to Notion."; return }
+    // It is read on the next tick, once what was typed before it has been sent.
+    s.around.rack.run = .Some(Run { seat: move seat, at: s.now.ns + 15 * SECOND })
+}
+
+/// Whether everything done here is in Notion.
+priv fn sent(s: potion.app.State) -> bool { !s.dirty && !s.hub.dirty && s.net.out.is_empty() && !s.net.busy }
+
+/// Asks for what is still missing. False when nothing is.
+priv fn ask(mut s: potion.app.State, mut r: Run) -> bool needs { potion.mac.Mac } {
+    let all = potion.recipes.wanting(r.known, r.seat)
+    if all.is_empty() { return false }
+    r.asked = all.clone()
+    r.at = s.now.ns + 15 * SECOND
+    r.rounds += 1
+    let each: Vec<(str, str, str)> = []
+    for (table, id) in all { each.push((table.clone(), id.clone(), r.seat.space.clone())) }
+    potion.sync.ask(each, "around press ${r.seat.auto}")
+    true
+}
+
+/// Answers to what was asked here.
+pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { potion.mac.Mac } {
+    if tag == "buttons" { if good { learn(mut s, body) }; return }
+    let .Some(r) = std.mem.take(mut s.around.rack.run) else { return }
+    if tag != "press ${r.seat.auto}" || r.asked.is_empty() { s.around.rack.run = .Some(move r); return }
+    if !good || r.rounds > 40 { s.notice = "Notion can’t be reached, so the button did nothing."; return }
+    learn(mut s, body)
+    for (table, id) in r.asked { let _ = r.known.recs.put(id.clone(), potion.notion.record_in(body, table, id)) }
+    r.asked = []
+    let _ = s.net.over.absorb(body)
+    if ask(mut s, mut r) { s.around.rack.run = .Some(move r); return }
+    let p = potion.recipes.plan(r.known, r.seat, potion.templates.moment(s), mut s.net.maker)
+    if p.why != "" { s.notice = "This button can only be run in Notion: ${p.why}. Nothing was done."; return }
+    r.plan = .Some(move p)
+    r.at = 0
+    s.around.rack.run = .Some(move r)
+}
+
+priv fn learn(mut s: potion.app.State, body: str) {
+    let all = potion.tree.parse(body).at("recordMap").at("automation")
+    for id in all.keys() {
+        let p = potion.notion.record_in(body, "automation", id).at("properties")
+        if !p.none() { let _ = s.around.rack.names.put(id.clone(), (p.word("name"), p.word("icon"))) }
+    }
+}
+
+// ---- doing it
+
+pub fn tick(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if !potion.sync.on(s) { return }
+    look(mut s)
+    let .Some(r) = std.mem.take(mut s.around.rack.run) else { return }
+    let .Some(p) = r.plan.clone() else {
+        if s.now.ns > r.at { s.notice = "Notion can’t be reached, so the button did nothing."; return }
+        if r.rounds == 0 {
+            if s.dirty || s.hub.dirty { let _ = s.save() }
+            if sent(s) { let _ = ask(mut s, mut r) }
+        }
+        s.around.rack.run = .Some(move r)
+        return
+    }
+    if s.dirty || s.hub.dirty { let _ = s.save() }
+    while r.next < p.steps.len() {
+        // A page can only be opened once Notion has it.
+        if p.steps[r.next] is .Go(_) && !sent(s) { s.around.rack.run = .Some(move r); return }
+        r.next += 1
+        if !step(mut s, r, p.steps[r.next - 1], mut c) { return }
+    }
+}
+
+/// Does one step. False when the rest are not wanted.
+priv fn step(mut s: potion.app.State, r: Run, d: potion.recipes.Do, mut c: ui.Cmds<potion.app.Msg>) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let space = r.seat.space.clone()
+    let now = s.now.ns / 1_000_000
+    let who = s.net.user.clone()
+    match d {
+        .Ask { text, ok } => return potion.mac.Mac.confirm(if text == "" { "Go on?" } else { text.clone() }, "", if ok == "" { "Continue" } else { ok.clone() })
+        .Insert { from, up, place } => {
+            let (ops, kids) = potion.push.room(mut s.net.maker, up, from, place, space, who, now)
+            let of: Vec<str> = []
+            for (id, _kind) in from { of.push(id.clone()) }
+            potion.sync.send(mut s, potion.notion.note_id(r.seat.page), space, move ops)
+            potion.templates.copy_in(mut s, r.seat.page, up, space, of, kids)
+        }
+        .Add { id, coll, props, stencil } => {
+            let db = if coll == "" { "" } else { potion.notion.note_id(coll) }
+            potion.sync.send(mut s, potion.notion.note_id(id), space, potion.push.add_page(id, coll, space, props, who, now))
+            if stencil != "" { potion.templates.begin_apart(mut s, id, db, space, stencil) }
+            if db != "" { fresh(mut s, db) }
+        }
+        .Edit { id, props } => {
+            potion.sync.send(mut s, potion.notion.note_id(id), space, potion.push.give_all(id, space, props))
+            if s.lib.live.get_view(s.desk_note()) is .Some(x) { let db = x.id.clone(); fresh(mut s, db) }
+        }
+        .Web(url) => { if !potion.mac.Mac.open_url(url) { s.notice = "This can’t be opened: $url" } }
+        .Go(id) => {
+            if id == r.seat.page { return true }
+            let spot = potion.strip.Spot { id: potion.notion.note_id(id), block: id.clone(), space: space.clone(), name: "" }
+            // A page made just now isn't known by name yet, and a database goes by the id of its rows.
+            if s.net.over.glance(id) is .Some(g) { spot.id = g.note.clone(); spot.name = g.name.clone(); spot.icon = g.icon.clone(); spot.table = g.table }
+            potion.around.visit(mut s, spot, false, true, mut c)
+        }
+    }
+    true
+}
+
+/// Has a database's rows read again.
+priv fn fresh(mut s: potion.app.State, db: str) {
+    let _ = s.net.loaded.remove(db)
+    if s.open == db { s.net.want = db.clone(); s.net.load_at = 0 } else if s.lib.live.contains(db) { s.net.again_rows(db) }
+}
+
+/// Asks what the buttons of the open page are called, now and then.
+priv fn look(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.open == "" || s.is_table() { return }
+    let .Some(x) = s.lib.live.get_view(s.open) else { return }
+    let space = x.space.clone()
+    let all: Vec<(str, str, str)> = []
+    for b in s.ed.blocks {
+        let .Some(m) = b.art else { continue }
+        if m.kind != "button" || m.about == "" { continue }
+        if s.around.rack.asked.lookup(m.about) is .Some(t) { if s.now.ns - t < 120 * SECOND { continue } }
+        all.push(("automation", m.about.clone(), space.clone()))
+    }
+    if all.is_empty() { return }
+    for (_t, id, _s) in all { let _ = s.around.rack.asked.put(id.clone(), s.now.ns) }
+    potion.sync.ask(all, "around buttons")
+}

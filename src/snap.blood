@@ -65,6 +65,8 @@ pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>)
 priv fn stage_page(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if scene.starts_with("every") { potion.sample.stage(mut s, scene, mut c); return }
     if scene == "jobs" { potion.jobs.show(mut s, potion.jobs.CC); return }
+    if scene == "buttons" { potion.jobs.show_buttons(mut s, potion.jobs.PG); return }
+    if scene == "buttoncol" { potion.jobs.show_buttons(mut s, potion.jobs.CC); return }
     if scene == "stencil" { potion.jobs.show(mut s, potion.jobs.TPL); return }
     if scene == "quiet" {
         // Draws nothing of interest: it says what saving your real pages untouched would send.

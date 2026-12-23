@@ -124,6 +124,7 @@ priv fn value(mut s: potion.app.State, i: u64, open: bool) needs { potion.layout
     let wire = potion.props.wire(t.columns[p.c])
     let had = t.rows[r].cells[p.c].clone()
     if open && follow(wire, had) { return }
+    if wire == "button" { potion.buttons.press_cell(mut s, db, t.columns[p.c].id, t.rows[r].id); return }
     if t.columns[p.c].locked || wire == "file" { return }
     if !potion.base.can(s, db) { potion.mac.Mac.beep(); return }
     let (cx, _w) = s.column()

@@ -167,12 +167,23 @@ priv fn begin(mut s: potion.app.State, r: u64, c: u64, text: str) {
     s.edit = .Some(potion.app.Edit { at: .Cell { r, c }, f: potion.field.Field.new(text) })
 }
 
+/// How much of a cell its button takes, from the cell's left edge.
+pub fn button_w(s: potion.app.State, c: u64, room: f32) -> f32 needs { potion.layout.Metrics } { std.num.min(potion.layout.Metrics.width(s.desk.t.columns[c].name, 13.0, ui.FACE_REGULAR) + 18.0, room - PAD * 2.0) + PAD }
+
+priv fn press_button(mut s: potion.app.State, r: u64, c: u64) needs { potion.mac.Mac } {
+    let db = s.desk_note()
+    let col = s.desk.t.columns[c].id.clone()
+    let row = s.desk.t.rows[r].id.clone()
+    potion.buttons.press_cell(mut s, db, col, row)
+}
+
 /// Opens whatever edits this cell: typing, a list of choices, a calendar, or just a tick.
 priv fn activate(mut s: potion.app.State, r: u64, c: u64) needs { potion.mac.Mac } {
     let had = s.desk.t.rows[r].cells[c].clone()
     let wire = potion.props.wire(s.desk.t.columns[c])
     if wire == "file" { s.notice = "Files can be added in Notion."; return }
     if wire == "multi_select" || wire == "person" || wire == "relation" { edit_in(mut s, r, c, ""); return }
+    if wire == "button" { press_button(mut s, r, c); return }
     if s.desk.t.columns[c].locked { potion.mac.Mac.beep(); s.notice = if potion.props.kinds().contains(wire) && wire != "button" && wire != "location" { "“${s.desk.t.columns[c].name}” is worked out by itself." } else { "“${s.desk.t.columns[c].name}” can only be changed in Notion." }; return }
     match s.desk.t.columns[c].kind {
         .Text | .Number => begin(mut s, r, c, had)
@@ -502,6 +513,7 @@ pub fn down(mut s: potion.app.State, ev: ui.InputEvent, right: bool, clicks: u32
             let wire = potion.props.wire(s.desk.t.columns[k])
             if ev.mods.cmd && potion.panel.follow(wire, s.desk.t.rows[n].cells[k]) { return }
             if locked { return }
+            if wire == "button" { if clicks == 1 && ev.x < col_x(s, col) + button_w(s, k, col_w(s, col)) { press_button(mut s, n, k) }; return }
             if tick || (clicks == 2 && !picked(s, k)) { activate(mut s, n, k) } else { s.drag = .Cells }
         }
         .Card(i) => {
