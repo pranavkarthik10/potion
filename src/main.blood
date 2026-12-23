@@ -58,6 +58,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
         // Timing opens every page, and must neither send nor fetch anything.
         s.net.mute = std.sys.Env.var_non_empty("POTION_BENCH") is .Some(_)
         potion.sync.wake(mut s)
+        if !s.net.mute { if std.sys.Env.var_non_empty("TMPDIR") is .Some(tmp) { sweep_pastes(tmp, s.net.files) } }
         potion.strip.wake(mut s)
         potion.side.wake(mut s)
         potion.settings.wake(mut s)
@@ -167,6 +168,22 @@ pub fn fonts(mut r: ui.app.Runner<ui.app.Main, potion.app.Msg>) needs { ui.Windo
     for i in 0..5u8 {
         r.font(potion.layout.FACE_SERIF + i, serif[i.to_u64()], 0)
         r.font(potion.layout.FACE_FIXED + i, fixed[i.to_u64()], 0)
+    }
+}
+
+/// Removes temporary folders left by pasted pictures in earlier runs, unless a queued upload still needs one.
+pub fn sweep_pastes(tmp: str, kept: [potion.sync.Upload]) needs { std.sys.Fs } {
+    let base = tmp.clone()
+    while base.len() > 1 && base.ends_with("/") { base = base[..base.len() - 1].clone() }
+    if base == "" { return }
+    let .Ok(entries) = (try std.sys.Fs.list(base)) else { return }
+    for e in entries {
+        if !e.name.starts_with("potion-") { continue }
+        let dir = "$base/${e.name}"
+        let prefix = "$dir/"
+        if kept.any({ u => u.file.path == dir || u.file.path.starts_with(prefix) }) { continue }
+        let _ = try std.sys.Fs.remove("$dir/image.png")
+        let _ = try std.sys.Fs.remove(dir)
     }
 }
 

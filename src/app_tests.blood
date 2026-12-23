@@ -190,3 +190,23 @@ test "a workspace shows ten pages, the rest under View all, and the others when 
         assert s.net.space == potion.sync.ALL
     }
 }
+
+test "old pasted picture folders are swept at start unless an upload still needs them" {
+    provide { std.sys.Host } {
+        let d = std.test.TempDir.new()?
+        let root = d.path().clone()
+        let _ = try std.sys.Fs.make_dir_all("$root/potion-old")
+        let _ = try std.sys.Fs.write_atomic("$root/potion-old/image.png", "png1")
+        let _ = try std.sys.Fs.make_dir_all("$root/potion-live")
+        let _ = try std.sys.Fs.write_atomic("$root/potion-live/image.png", "png2")
+        let _ = try std.sys.Fs.make_dir_all("$root/other")
+        let _ = try std.sys.Fs.write_atomic("$root/other/image.png", "png3")
+        let kept = [potion.sync.Upload { file: potion.sync.File { path: "$root/potion-live/image.png" } }]
+        potion.sweep_pastes("$root/", kept)
+        let old_gone = (try std.sys.Fs.exists("$root/potion-old")) is .Ok(false)
+        let live_kept = (try std.sys.Fs.exists("$root/potion-live/image.png")) is .Ok(true)
+        let other_kept = (try std.sys.Fs.exists("$root/other/image.png")) is .Ok(true)
+        d.close()?
+        assert old_gone && live_kept && other_kept
+    }
+}

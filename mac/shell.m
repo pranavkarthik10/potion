@@ -867,7 +867,7 @@ static NSString *files_on(NSPasteboard *b) {
     }
     if (!png) return @"";
     NSURL *dir = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:[@"potion-" stringByAppendingString:NSUUID.UUID.UUIDString]];
-    [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil];
     NSURL *file = [dir URLByAppendingPathComponent:@"image.png"];
     return [png writeToURL:file atomically:YES] ? told_files(@[file]) : @"";
 }
