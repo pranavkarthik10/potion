@@ -43,8 +43,8 @@ priv fn b(kind: potion.doc.Kind, indent: u64, words: str) -> potion.doc.Block { 
 priv fn begin(blocks: [potion.doc.Block]) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     let s = potion.app.State {}
     if (try potion.store.Library.open("/n")) is .Ok(l) { s.lib = l.clone() }
-    potion.sample.sign_in(mut s)
-    potion.sample.open(mut s, "Page", blocks)
+    potion.showcase.sign_in(mut s)
+    potion.showcase.open(mut s, "Page", blocks)
     s
 }
 
@@ -119,7 +119,7 @@ test "mentions of a day, a person and a page" {
         let out = sent(s)
         assert out.contains("\"start_date\"") && out.contains("[\"u\",\"33333333")
         let first = s.open.clone()
-        potion.sample.open(mut s, "Other", [b(.Body, 0, "")])
+        potion.showcase.open(mut s, "Other", [b(.Body, 0, "")])
         s.caret_to(potion.doc.Pos { b: 1, o: 0 }, false)
         text(mut s, "[[pag")
         assert s.slash is .Some(p) && p.found.len() == 1
@@ -203,7 +203,7 @@ test "the handle adds, moves and puts beside" {
 
 test "a drag that goes nowhere changes nothing" {
     provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
-        let s = begin(potion.sample.every())
+        let s = begin(potion.showcase.every())
         let was = drawn(s)
         let (cx, _w) = s.column()
         for i in 1..s.ed.blocks.len() {
@@ -226,8 +226,8 @@ test "a drag that goes nowhere changes nothing" {
 
 test "every block's menu, and one step back from each" {
     provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
-        let n = potion.sample.every().len() + 1
-        let s = begin(potion.sample.every())
+        let n = potion.showcase.every().len() + 1
+        let s = begin(potion.showcase.every())
         let was = drawn(s)
         let ids: Vec<i32> = [potion.cmd.DELETE_BLOCK, potion.cmd.DUPLICATE, potion.cmd.UP, potion.cmd.DOWN, potion.cmd.INK + 3, potion.cmd.BACK_INK + 4]
         for k in 0..15i32 { ids.push(potion.cmd.TURN + k) }
@@ -326,7 +326,7 @@ test "blocks go to another page, and Undo fetches them back" {
         let s = begin([b(.Body, 0, "There")])
         let there = s.open.clone()
         let raw = s.ed.blocks[0].src.clone()
-        potion.sample.open(mut s, "Here", [b(.Toggle, 0, "Goes"), b(.Body, 1, "with it"), b(.Body, 0, "Stays")])
+        potion.showcase.open(mut s, "Here", [b(.Toggle, 0, "Goes"), b(.Body, 1, "with it"), b(.Body, 0, "Stays")])
         s.move_to(1, 3, there)
         assert drawn(s) == "0 Body Stays"
         // Made anew there and deleted here, in one go.

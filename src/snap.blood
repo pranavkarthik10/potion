@@ -101,8 +101,8 @@ pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>
             s.arrange()
         }
         "kinds" | "kinds2" | "emoji" | "sum-panel" | "grip" | "turn" => {
-            potion.sample.sign_in(mut s)
-            potion.sample.open(mut s, "Every kind", potion.sample.every())
+            potion.showcase.sign_in(mut s)
+            potion.showcase.open(mut s, "Every kind", potion.showcase.every())
             s.ed.look.icon = "🧪"
             s.arrange()
             s.y = 300.0

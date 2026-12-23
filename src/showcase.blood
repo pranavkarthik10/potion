@@ -1,5 +1,5 @@
 /// A made-up page in a made-up workspace with every kind of block, for tests and snapshots.
-namespace potion.sample
+namespace potion.showcase
 
 /// Signs in to nowhere: nothing is ever sent, as there is no Mac to send it.
 pub fn sign_in(mut s: potion.app.State) {
