@@ -154,6 +154,11 @@ select r.t||json_quote(r.id)||':{\"value\":'||r.json||'}' from rec r left join n
 select r.t||json_quote(r.id)||':{\"value\":'||r.json||'}' from rec r left join n.collection_view b on b.id=r.id where r.t='v' and (b.id is null or b.version<r.ver);
 detach n"
 
+priv const AROUND: str = "
+with recursive at(id,n) as (select ?1,0 union all select x.up,n+1 from at join rec x on x.id=at.id where n<60)
+select json_object('name',coalesce((select text from line where rec=r.id and col='title' limit 1),''),'icon',coalesce(r.json->>'$.format.page_icon',r.json->>'$.icon',''),'space',r.space,'block',case r.t when 'c' then r.up else r.id end,'table',case r.t when 'c' then '1' else '' end,'edited',r.edited)
+ from at join rec r on r.id=at.id where r.t='c' or r.kind='page' order by at.n"
+
 /// Lines with up to three words, and the page each is on. A line under something deleted has none.
 priv const FIND: str = "
 with hit as (select rec, col, text from line where instr(coalesce(low,text),fold(?1))>0 and instr(coalesce(low,text),fold(?2))>0 and instr(coalesce(low,text),fold(?3))>0 limit 600)
@@ -444,6 +449,20 @@ pub fn has(s: potion.app.State, raw: str) -> bool needs { potion.mac.Mac } { s.c
 /// One line of a page, or a cell of a row, that has the words.
 pub struct Line { pub page: str = "", pub block: str = "", pub col: str = "", pub text: str = "", pub title: bool = false }
 
+/// A page in the copy, or one it is in.
+pub struct Card { pub name: str = "", pub icon: str = "", pub space: str = "", pub block: str = "", pub table: bool = false, pub edited: i64 = 0 }
+
+/// A page and the ones it is in, from the inside out.
+pub fn around(raw: str) -> Vec<Card> needs { potion.mac.Mac } {
+    let out: Vec<Card> = []
+    for l in get(AROUND, raw).split("\n") {
+        if l == "" { continue }
+        let t = potion.tree.parse(l.clone())
+        out.push(Card { name: t.word("name"), icon: t.word("icon"), space: t.word("space"), block: t.word("block"), table: t.word("table") == "1", edited: t.num("edited").to_i64() })
+    }
+    out
+}
+
 /// Lines in all pages that have every word, in no order.
 pub fn find(mut s: potion.app.State, words: [str]) -> Vec<Line> needs { potion.mac.Mac } {
     let out: Vec<Line> = []
@@ -455,7 +474,7 @@ pub fn find(mut s: potion.app.State, words: [str]) -> Vec<Line> needs { potion.m
     for l in (potion.mac.Mac.store("get", FIND, by[0], by[1], by[2]) ?? "").split("\n") {
         if l == "" { continue }
         let t = potion.tree.parse(l.clone())
-        let x = Line { page: t.word("page"), block: t.word("rec"), col: t.word("col"), text: t.word("text"), title: t.word("title") == "1" }
+        let x = Line { page: t.word("page"), block: t.word("rec"), col: t.word("col"), text: t.word("text"), title: t.word("title") == "1" && t.word("rec") == t.word("page") }
         if x.page != "" { out.push(move x) }
     }
     out

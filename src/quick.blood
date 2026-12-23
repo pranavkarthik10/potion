@@ -11,6 +11,8 @@ pub struct Hit {
     pub snip_on: Vec<(u64, u64)> = []
     pub when: i64 = 0
     pub head: str = ""
+    /// The block or row the words are in.
+    pub block: str = ""
 }
 
 @derive(Copy, Eq)
@@ -56,10 +58,14 @@ pub fn split(q: str) -> Vec<str> {
 
 /// Where any of the words are in `text`, in order and not overlapping.
 pub fn marks(text: str, words: [str]) -> Vec<(u64, u64)> {
+    if text.is_ascii() { return marks_plain(std.text.lower(text), words) }
+    let bare: Vec<str> = []
+    for w in words { if fold(w) != "" { bare.push(fold(w)) } }
+    marks_folded(text, bare)
+}
+
+priv fn marks_plain(low: str, words: [str]) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
-    let low = std.text.lower(text)
-    // Some letters change length with their case, and then places can't be told.
-    if low.len() != text.len() { return out }
     let at: u64 = 0
     while at < low.len() {
         let near = low.len()
@@ -82,18 +88,6 @@ priv fn rank(title: str, whole: str, words: [str]) -> u64 {
     if low.contains(" $whole") { return 2 }
     if words.all({ w => low.contains(w) }) { return 3 }
     4
-}
-
-/// The line of a page that has the words, cut to start near them.
-pub fn snippet(blocks: [potion.doc.Block], words: [str]) -> str {
-    for i in 1..blocks.len() {
-        let b = blocks[i]
-        if b.text == "" { continue }
-        let low = std.text.lower(b.text)
-        if !words.any({ w => low.contains(w) }) { continue }
-        return cut(b.text, words)
-    }
-    ""
 }
 
 /// One line of about 140 letters around the first match.
@@ -189,7 +183,7 @@ priv fn lately(s: potion.app.State, what: For) -> Vec<Hit> {
 }
 
 /// Works out the lines for what has been typed.
-pub fn look(mut s: potion.app.State) needs { std.sys.Fs } {
+pub fn look(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
     let .Some(p) = s.around.quick.clone() else { return }
     let q = p.field.value.trim()
     if q == "" { p.hits = lately(s, p.what); p.pick = 0; p.scroll = 0.0; s.around.quick = .Some(move p); return }
@@ -207,29 +201,42 @@ pub fn look(mut s: potion.app.State) needs { std.sys.Fs } {
     let picked = if p.pick < p.hits.len() && p.pick > 0 { p.hits[p.pick].at.id.clone() } else { "" }
     let hits: Vec<Hit> = []
     let have = Map.new<str, bool>()
-    let inside: Vec<Hit> = []
+    let inner: Vec<Hit> = []
     for (r, _u, i) in order {
-        if hits.len() + inside.len() >= MOST { break }
+        if hits.len() + inner.len() >= MOST { break }
         let id = s.lib.notes[i].id.clone()
         let h = Hit { at: potion.strip.spot(s, id), path: path_of(s, id), when: s.lib.notes[i].updated }
         h.name_on = marks(h.at.name, words)
         if r == 4 {
-            if s.lib.live.get_view(id) is .Some(x) { if x.table is .None { h.snip = snippet(x.blocks, words) } }
-            else if !s.lib.notes[i].table { if s.lib.read_note(i) is .Some(n) { h.snip = snippet(n.blocks, words) } }
-            h.snip_on = marks(h.snip, words)
-            inside.push(move h)
+            if s.lib.live.get_view(id) is .Some(x) { h.shows(x, words) }
+            else if s.lib.notes[i].table { if s.lib.read_table(i) is .Some(t) { h.shows(potion.notion.Item { id: id.clone(), table: .Some(t.clone()) }, words) } }
+            else if s.lib.read_note(i) is .Some(n) { h.shows(potion.notion.Item { id: id.clone(), blocks: n.blocks.clone() }, words) }
+            inner.push(move h)
         } else { hits.push(move h); let _ = have.put(id, true) }
     }
-    // Names that match here, then what Notion found, then words inside pages here.
+    // Names that match here, then what Notion found, then words inside pages here. A page is there once, with
+    // its line from here when there is one, as that is where opening it leads.
+    let deep = if p.what == .Open { inside(mut s, q, words) } else { [] }
     if p.asked == q {
-        for h in p.found {
+        for f in p.found {
             if hits.len() >= MOST { break }
-            if have.contains(h.at.id) || (p.what == .Move && (h.at.table || !takes(s, h.at.id))) { continue }
+            if have.contains(f.at.id) || (p.what == .Move && (f.at.table || !takes(s, f.at.id))) { continue }
+            let h = f.clone()
+            for from in [inner[..], deep[..]] {
+                let .Some(k) = from.find_index({ d => d.at.id == h.at.id }) else { continue }
+                if from[k].snip != "" { h.snip = from[k].snip.clone(); h.snip_on = from[k].snip_on.clone(); h.block = from[k].block.clone(); break }
+            }
             let _ = have.put(h.at.id.clone(), true)
-            hits.push(h.clone())
+            hits.push(move h)
         }
     }
-    for h in inside { if hits.len() < MOST && !have.contains(h.at.id) { hits.push(h.clone()) } }
+    for h in deep { if hits.len() < MOST + 20 && !have.contains(h.at.id) { let _ = have.put(h.at.id.clone(), true); hits.push(h.clone()) } }
+    for h in inner {
+        if hits.len() >= MOST + 20 || have.contains(h.at.id) { continue }
+        // The rows of a database are there themselves.
+        if h.at.table { let rows = rows_of(s, h.at.id); if deep.any({ d => rows.contains(d.at.id) }) { continue } }
+        hits.push(h.clone())
+    }
     p.hits = move hits
     // What arrives late never moves the choice off a page.
     p.pick = if picked != "" { p.hits.find_index({ h => h.at.id == picked }) ?? 0 } else { 0 }

@@ -193,6 +193,14 @@ priv fn found(p: Pen, on: bool) -> ui.Color {
 }
 
 priv fn seek_marks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u64, ln: potion.layout.Line, x: f32, y: f32, h: f32) {
+    for (from, to) in potion.around.glowing(s, b) {
+        let lo = std.num.max(from, ln.lo)
+        let hi = std.num.min(to, ln.hi)
+        if lo >= hi { continue }
+        let a = line_x(s, mut v, b, ln, lo)
+        let z = line_x(s, mut v, b, ln, hi)
+        fill(mut v, x + a - 1.0, y + 2.0, z - a + 2.0, h - 4.0, found(p, true), 3.0)
+    }
     let .Some(k) = s.around.seek else { return }
     for i in 0..k.hits.len() {
         let t = k.hits[i]

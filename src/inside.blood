@@ -1,0 +1,148 @@
+/// Quick find's lines from inside pages: words in the text and the cells of every page that is on
+/// this Mac, and the way from a result to its place in the page.
+namespace potion.quick
+
+/// Pages found by what is in them, at most.
+priv const DEEP: u64 = 40
+
+/// Letters with their accents, each group after the plain letter it stands for.
+priv const ACCENTS: [str; 21] = ["aàáâãäåāăąǎ", "cçćĉċč", "dďđ", "eèéêëēĕėęěẽ", "gĝğġģ", "hĥħ", "iìíîïĩīĭįı", "jĵ", "kķ", "lĺļľŀł", "nñńņňŉ", "oòóôõöøōŏőơ", "rŕŗř", "sśŝşšș", "tţťŧț", "uùúûüũūŭůűųư", "wŵ", "yýÿŷ", "zźżž", "aạảấầẩẫậắằẳẵặ", "eẹẻếềểễệ"]
+
+/// One letter as it is searched. Nothing for a mark that belongs to the letter before it.
+priv fn plain(c: std.text.Char, one: str) -> str {
+    let low = std.text.lower(one)
+    if c >= 0x300 && c < 0x370 { return "" }
+    for g in ACCENTS { if g[1..].contains(low) { return g[..1].clone() } }
+    low
+}
+
+/// Text without capitals and accents, and for each byte of it, and its end, the place it came from.
+priv fn folded(text: str) -> (str, Vec<u64>) {
+    let out: str = ""
+    let from: Vec<u64> = []
+    let at: u64 = 0
+    for c in text.chars() {
+        let end = at + (if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 })
+        let one = plain(c, text[at..end])
+        for _ in 0..one.len() { from.push(at) }
+        out.push(one)
+        at = end
+    }
+    from.push(text.len())
+    (move out, move from)
+}
+
+priv fn fold(text: str) -> str { if text.is_ascii() { std.text.lower(text) } else { folded(text).0 } }
+
+/// Whether every word is somewhere in a text, whatever its accents.
+/// Where any of the words are in a text with accents or odd capitals.
+priv fn marks_folded(text: str, words: [str]) -> Vec<(u64, u64)> {
+    let (t, from) = folded(text)
+    let out: Vec<(u64, u64)> = []
+    for (a, b) in marks_plain(t, words) {
+        // Up to the letter after the last one, and any mark that belongs to it.
+        let end = from[b]
+        if out.is_empty() || out[out.len() - 1].1 <= from[a] { out.push((from[a], end)) }
+    }
+    out
+}
+
+pub fn has_all(text: str, words: [str]) -> bool { let t = fold(text); words.all({ w => t.contains(fold(w)) }) }
+
+/// The first block below the title that has every word, or else any of them.
+pub fn line_of(blocks: [potion.doc.Block], words: [str]) -> Option<u64> {
+    let some: Option<u64> = .None
+    for i in 1..blocks.len() {
+        if blocks[i].text == "" { continue }
+        let t = fold(blocks[i].text)
+        if words.all({ w => t.contains(fold(w)) }) { return .Some(i) }
+        if some is .None && words.any({ w => t.contains(fold(w)) }) { some = .Some(i) }
+    }
+    some
+}
+
+/// The first cell with the words, as its row and column.
+pub fn cell_of(t: potion.table.Table, words: [str]) -> Option<(u64, u64)> {
+    for r in 0..t.rows.len() { for c in 0..t.rows[r].cells.len() { if t.rows[r].cells[c] != "" && has_all(t.rows[r].cells[c], words) { return .Some((r, c)) } } }
+    .None
+}
+
+/// Puts the line that has the words under a result.
+priv fn Hit.says(mut h: Hit, col: str, text: str, block: str, words: [str]) {
+    let line = cut(text.trim(), words)
+    // The name of a column leads, but isn't what was found.
+    let lead = if col == "" { "" } else { "$col: " }
+    h.snip_on = []
+    for (a, b) in marks(line, words) { h.snip_on.push((a + lead.len(), b + lead.len())) }
+    h.snip = "$lead$line"
+    h.block = block.clone()
+}
+
+/// The line of a page in memory that has the words.
+pub fn Hit.shows(mut h: Hit, x: potion.notion.Item, words: [str]) {
+    if x.table is .Some(t) {
+        if cell_of(t, words) is .Some((r, c)) { h.says(if c < t.columns.len() { t.columns[c].name } else { "" }, t.rows[r].cells[c], t.rows[r].id, words) }
+    } else if line_of(x.blocks, words) is .Some(i) { h.says("", x.blocks[i].text, x.blocks[i].src, words) }
+}
+
+/// Pages with the words in one line or cell, from the offline copy. The best line of each page is shown, and
+/// pages with the words just as typed come first, then those edited last.
+priv fn inside(mut s: potion.app.State, q: str, words: [str]) -> Vec<Hit> needs { potion.mac.Mac } {
+    let plainly: Vec<str> = []
+    for w in words { plainly.push(fold(w)) }
+    let whole = fold(q)
+    let best: Vec<(u64, potion.copy.Line)> = []
+    let at = Map.new<str, u64>()
+    for l in potion.copy.find(mut s, plainly) {
+        let text = fold(l.text)
+        if !plainly.all({ w => text.contains(w) }) || old(s, l, plainly) { continue }
+        let r: u64 = if l.title { 0 } else if text.starts_with(whole) || text.contains(" $whole") { 1 } else if text.contains(whole) { 2 } else { 3 }
+        if at.lookup(l.page) is .Some(k) { if r < best[k].0 { best[k] = (r, l.clone()) } }
+        else { let _ = at.put(l.page.clone(), best.len()); best.push((r, l.clone())) }
+    }
+    let when: Vec<i64> = []
+    for (_r, l) in best { when.push(if s.lib.index(potion.notion.note_id(l.page)) is .Some(i) { s.lib.notes[i].updated } else { 0 }) }
+    let order: Vec<u64> = []
+    for k in 0..best.len() { order.push(k) }
+    order.sort_by({ a, b => if (best[a].0 == 3) != (best[b].0 == 3) { if best[b].0 == 3 { .Less } else { .Greater } } else if when[a] != when[b] { if when[a] > when[b] { .Less } else { .Greater } } else { std.text.cmp(best[a].1.page, best[b].1.page) } })
+    let out: Vec<Hit> = []
+    for k in order {
+        if out.len() >= DEEP { break }
+        let l = best[k].1.clone()
+        let h = known(s, l.page)
+        if h.at.id == "" { continue }
+        if l.title { h.name_on = marks(h.at.name, words) } else { h.says(l.col, l.text, if l.col == "" { l.block } else { "" }, words) }
+        out.push(move h)
+    }
+    out
+}
+
+/// The pages of a database's rows.
+priv fn rows_of(s: potion.app.State, id: str) -> Map<str, bool> {
+    let out = Map.new<str, bool>()
+    if s.lib.live.get_view(id) is .Some(x) { if x.table is .Some(t) { for r in t.rows { let _ = out.put(if r.page != "" { r.page.clone() } else { potion.notion.note_id(r.id) }, true) } } }
+    out
+}
+
+/// Whether a line from the copy no longer says that in the page as it is here.
+priv fn old(s: potion.app.State, l: potion.copy.Line, words: [str]) -> bool {
+    let id = potion.notion.note_id(l.page)
+    if s.lib.index(id) is .Some(i) { if s.lib.notes[i].trashed { return true } }
+    let .Some(x) = s.lib.live.get_view(id) else { return false }
+    if x.dead { return true }
+    if l.title { return s.lib.index(id) is .Some(i) && !has_all(s.lib.notes[i].title, words) }
+    l.col == "" && x.blocks.find_index({ b => b.src == l.block && b.src != "" && b.text != "" && !has_all(b.text, words) }) is .Some(_)
+}
+
+/// A page as a result: from the pages here, or as the copy has it.
+priv fn known(s: potion.app.State, raw: str) -> Hit needs { potion.mac.Mac } {
+    let id = potion.notion.note_id(raw)
+    if s.lib.index(id) is .Some(i) { return Hit { at: potion.strip.spot(s, id), path: path_of(s, id), when: s.lib.notes[i].updated } }
+    let h = Hit { at: potion.strip.Spot {} }
+    for t in potion.copy.around(raw) {
+        if h.at.id == "" { h.at = potion.strip.Spot { id: id.clone(), name: t.name.clone(), icon: t.icon.clone(), block: t.block.clone(), space: t.space.clone(), table: t.table }; h.when = t.edited * 1_000_000; continue }
+        h.path = if h.path == "" { t.name.clone() } else { "${t.name} / ${h.path}" }
+    }
+    if h.at.id != "" && h.at.name == "" { h.at.name = "Untitled" }
+    h
+}

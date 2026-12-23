@@ -265,7 +265,7 @@ test "words are found in lines and cells, whatever their accents, with the page 
         let s = begin(root)
         talk(mut s, mut w, 60)
         let a = potion.copy.find(mut s, ["cafe"])
-        assert a.len() == 1 && a[0].page == HOME && a[0].block == DEEP && a[0].text == "Café by the harbour" && !a[0].title == false
+        assert a.len() == 1 && a[0].page == HOME && a[0].block == DEEP && a[0].text == "Café by the harbour" && !a[0].title
         let b = potion.copy.find(mut s, ["oslo"])
         assert b.len() == 1 && b[0].page == ROW && b[0].col == "City"
         assert potion.copy.find(mut s, ["harbour", "by", "caf"]).len() == 1 && potion.copy.find(mut s, ["harbour", "oslo"]).is_empty()
@@ -333,4 +333,52 @@ test "only this user can read it, and a broken file is made again" {
         let _ = potion.mac.Mac.store("shut", "", "", "", "")
         d.close()?
     }
+}
+
+test "quick find looks inside every page, shows each once, and leads to the line" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        let s = begin(root)
+        talk(mut s, mut w, 60)
+        // A new run knows no pages but those of the copy, and has no connection.
+        let t = begin(root)
+        potion.sync.heard(mut t, "net 200\noff")
+        find_here(mut t, "CAFE")
+        let .Some(p) = t.around.quick.clone() else { assert false; return }
+        assert p.hits.len() == 1 && p.hits[0].at.name == "Plans" && p.hits[0].snip == "Café by the harbour" && p.hits[0].snip_on == [(0, 5)] && p.hits[0].block == DEEP
+        potion.around_tests.send(mut t, .Around { m: .QuickGo { tab: false } })
+        for _ in 0..4 { potion.around_tests.send(mut t, .Tick) }
+        assert t.open == potion.notion.note_id(HOME)
+        let .Some(b) = t.ed.blocks.find_index({ x => x.src == DEEP }) else { assert false; return }
+        assert potion.around.glowing(t, b) == [(0, 5)]
+        // A cell shows its column, and leads to the row's page, which is named with what it is in.
+        find_here(mut t, "oslo")
+        let .Some(q) = t.around.quick.clone() else { assert false; return }
+        assert q.hits.len() == 1 && q.hits[0].at.id == potion.notion.note_id(ROW) && q.hits[0].snip == "City: Oslo" && q.hits[0].snip_on == [(6, 10)] && q.hits[0].path.starts_with("Plans / ")
+        potion.around_tests.send(mut t, .Around { m: .Shut })
+        // Notion finds the same page: it is there once, with the line from here.
+        potion.sync.heard(mut t, "net 200\non")
+        find_here(mut t, "harbour")
+        if t.around.quick.clone() is .Some(x) { x.asked = "harbour"; t.around.quick = .Some(move x) }
+        potion.quick.heard(mut t, true, "{\"results\":[{\"id\":\"$HOME\",\"highlight\":{\"text\":\"by the <gzkNfoUU>harbour</gzkNfoUU>\"}}],\"recordMap\":{\"block\":{${potion.notion.a_page(HOME, "Plans", "sp", [LINE.clone()], 100)}}}}")
+        let .Some(r) = t.around.quick.clone() else { assert false; return }
+        assert r.hits.len() == 1 && r.hits[0].snip == "Café by the harbour" && r.hits[0].block == DEEP
+        // Moving a page asks for a place, not for words.
+        t.around.quick = .None
+        potion.around_tests.cmd(mut t, potion.cmd.MOVE_TO)
+        if t.around.quick.clone() is .Some(x) { x.field.set("harbour"); t.around.quick = .Some(move x); potion.quick.look(mut t); assert t.around.quick is .Some(y) && y.hits.is_empty() }
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+priv fn find_here(mut s: potion.app.State, q: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    if s.around.quick is .None { potion.around_tests.cmd(mut s, potion.cmd.QUICK) }
+    if s.around.quick.clone() is .Some(p) { p.field.set(q); s.around.quick = .Some(move p) }
+    potion.quick.look(mut s)
 }

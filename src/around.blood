@@ -36,6 +36,8 @@ pub struct Around {
     pub move_due: bool = false
     pub live: potion.live.Live = potion.live.Live {}
     pub tabs_due: bool = false
+    /// The place in the page that a search result leads to.
+    pub jump: Option<Jump> = .None
     /// Where people have been in Notion on other devices, and when that was asked.
     pub visits: Vec<potion.strip.Visit> = []
     visits_at: i64 = 0
@@ -141,6 +143,10 @@ priv fn choose(mut s: potion.app.State, i: u64, tab: bool, mut c: ui.Cmds<potion
     s.around.quick = .None
     s.around.field = .None
     s.trash = false
+    // Only a result that shows a line leads to it.
+    let words = potion.quick.split(p.field.value)
+    if p.hits[i].snip == "" { words.clear() }
+    jump_to(mut s, x.id, p.hits[i].block, words)
     // In a new, empty tab the page goes there.
     visit(mut s, x, tab && s.open != "", true, mut c)
 }
@@ -274,6 +280,7 @@ pub fn after(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { po
     potion.live.pump(mut s)
     potion.talk.follow(mut s)
     potion.seek.follow(mut s)
+    follow_jump(mut s)
 }
 
 /// Answers to what was asked here. `tag` is what follows "around ".
