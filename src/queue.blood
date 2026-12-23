@@ -53,9 +53,11 @@ pub fn take_room(root: str) needs { std.sys.Fs } {
 /// Reads what the last run kept. A file that can't be read is put aside, never written over.
 priv fn kept_in(mut s: potion.app.State) -> Option<Kept> needs { std.sys.Fs } {
     let path = file(s)
-    if !((try std.sys.Fs.exists(path)) is .Ok(true)) { return .None }
+    // Not being able to tell is not the same as nothing there.
+    if (try std.sys.Fs.exists(path)) is .Ok(false) { return .None }
     let text: Option<str> = try std.sys.Fs.read_text(path)
     if text is .Some(t) { if (try std.json.decode<Kept>(t)) is .Ok(k) { return .Some(k.clone()) } }
+    if s.net.mute { return .None }
     let aside = "${s.lib.root}/.notion-unread-${s.now.ns / 1_000_000}.json"
     if (try std.sys.Fs.rename(path, aside)) is .Err(_) { s.net.sealed = true; s.notice = UNREAD }
     else { s.notice = "Potion couldn’t read the changes it had kept for Notion. The file was put aside in the notes folder." }
@@ -86,15 +88,20 @@ priv fn parked(s: potion.app.State, user: str) -> str { "${s.lib.root}/.notion-f
 pub fn part(mut s: potion.app.State) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     s.leave()
     if s.dirty { return false }
-    if s.net.user != "" && s.lib.root != "" && waits(s) {
-        if (try keep_whole(s.lib.root, parked(s, s.net.user), std.json.encode(all_kept(s)))) is .Err(e) {
+    if s.net.user != "" && s.lib.root != "" {
+        s.net.n += 1
+        let old = parked(s, s.net.user)
+        // One from before must not come back in the place of nothing.
+        if !waits(s) { let _ = try std.sys.Fs.remove(old) }
+        let there = !((try std.sys.Fs.exists(old)) is .Ok(false))
+        if (waits(s) || there) && (try keep_whole(s.lib.root, parked(s, s.net.user), std.json.encode(all_kept(s)))) is .Err(e) {
             s.notice = "You’re still signed in, as unsent changes couldn’t be kept on this Mac: ${if full(e) { "its disk is full" } else { "${e.kind}" }}."
             return false
         }
     }
     potion.copy.forget(mut s)
     potion.mac.Mac.live("")
-    let n = Net { maker: s.net.maker.clone(), local: s.net.local.clone(), sealed: s.net.sealed, mute: s.net.mute, stale: true }
+    let n = Net { maker: s.net.maker.clone(), local: s.net.local.clone(), sealed: s.net.sealed, mute: s.net.mute, stale: true, doubt: true, sent: s.net.sent }
     s.net = move n
     let off = s.around.live.off
     let next = potion.around.Around { kept: s.around.kept.clone(), tabs_due: true }
@@ -117,12 +124,27 @@ pub fn part(mut s: potion.app.State) -> bool needs { potion.layout.Metrics, poti
     true
 }
 
-/// Picks up what someone hadn't sent when they signed out here.
+/// Picks up what someone hadn't sent when they signed out here. What can't be read is put aside, never deleted.
 priv fn take_back(mut s: potion.app.State, user: str) needs { std.sys.Fs } {
-    if s.lib.root == "" { return }
+    let path = parked(s, user)
+    if s.lib.root == "" || (try std.sys.Fs.exists(path)) is .Ok(false) { return }
+    if parked_in(s, user) is .Some(k) { take_up(mut s, k); s.net.files_seen = false; return }
+    let _ = try std.sys.Fs.rename(path, "${s.lib.root}/.notion-unread-${s.now.ns / 1_000_000}.json")
+    s.notice = "Potion couldn’t read the changes it had kept for Notion. The file was put aside in the notes folder."
+}
+
+priv fn parked_in(s: potion.app.State, user: str) -> Option<Kept> needs { std.sys.Fs } {
     let text: Option<str> = try std.sys.Fs.read_text(parked(s, user))
-    let .Some(t) = text else { return }
-    if (try std.json.decode<Kept>(t)) is .Ok(k) { take_up(mut s, k); s.net.files_seen = false }
+    let .Some(t) = text else { return .None }
+    let got: Option<Kept> = try std.json.decode<Kept>(t)
+    got
+}
+
+/// Which of the two is the later one, when the app stopped halfway through signing out.
+priv fn latest(mut s: potion.app.State, k: Kept) -> Kept needs { std.sys.Fs } {
+    if k.user == "" { return k.clone() }
+    if parked_in(s, k.user) is .Some(p) { if p.n > k.n { return p.clone() } }
+    k.clone()
 }
 
 priv fn all_ops(txs: [Tx]) -> Vec<str> { let out: Vec<str> = []; for t in txs { for o in t.ops { out.push(o.clone()) } }; out }
@@ -149,6 +171,7 @@ priv fn take_up(mut s: potion.app.State, k: Kept) {
     s.net.out = k.out.clone()
     s.net.done = k.done.clone()
     s.net.clash = k.clash.clone()
+    s.net.n = std.num.max(s.net.n, k.n)
     s.net.files = k.files.clone()
     for u in mut s.net.files { u.sent = false; u.url = "" }
     for m in k.marks { if m.len() == 3 { s.net.marks.push((m[0].clone(), m[1].clone(), m[2].clone())) } }
@@ -201,7 +224,7 @@ pub fn send_with(mut s: potion.app.State, page: str, space: str, move ops: Vec<s
         let last = s.net.out[n - 1].clone()
         // The first in line may be on its way, or may have arrived.
         let still = n > 1 || (held(s) && !s.net.busy && !s.around.live.checking)
-        if still && !last.tried && (held(s) || n > 5) && last.page == page && last.space == space && last.ops.len() < FULL {
+        if still && !last.tried && !last.whole && (held(s) || n > 5) && last.page == page && last.space == space && last.ops.len() < FULL {
             fold(mut last, ops, bases, ups)
             s.net.out[n - 1] = move last
             if n == 1 { potion.live.recheck(mut s) }
@@ -215,6 +238,28 @@ pub fn send_with(mut s: potion.app.State, page: str, space: str, move ops: Vec<s
     keep(mut s)
 }
 
+/// Queues operations that only make sense together, such as taking something from one page to another.
+pub fn send_whole(mut s: potion.app.State, page: str, space: str, move ops: Vec<str>, bases: [potion.live.Base], ups: [str]) needs { std.sys.Fs } {
+    if ops.is_empty() { return }
+    let request = s.net.maker.uuid()
+    let id = s.net.maker.uuid()
+    s.net.out.push(Tx { page: page.clone(), space: space.clone(), request: move request, id: move id, ops: move ops, bases: bases.to_vec(), ups: ups.to_vec(), whole: true })
+    keep(mut s)
+}
+
+/// Gives up the first save in line, and has everything it was about read again.
+pub fn undone(mut s: potion.app.State) needs { std.sys.Fs } {
+    let .Some(t) = s.net.out.try_remove(0) else { return }
+    let _: Option<()> = try touched_by(t.ops, mut s.net.touched)
+    s.net.checks = 9
+    s.net.sync_at = 0
+    s.net.stale = true
+    if !s.net.redo.contains(t.page) { s.net.redo.push(t.page.clone()) }
+    let _ = s.net.hoped.remove(t.page)
+    s.lib.forget_print(t.page)
+    keep(mut s)
+}
+
 /// The first save in line is in Notion. It is read back before it is forgotten.
 pub fn passed(mut s: potion.app.State) needs { std.sys.Fs } {
     let .Some(t) = s.net.out.try_remove(0) else { return }
@@ -224,7 +269,7 @@ pub fn passed(mut s: potion.app.State) needs { std.sys.Fs } {
     let these: Vec<(str, str, str)> = []
     let _: Option<()> = try touched_by(t.ops, mut these)
     for (table, id, space) in these {
-        t.seen.push(Seen { id: id.clone(), ver: std.num.max(s.net.over.version(table, id), s.around.live.looked.lookup(id) ?? -1) })
+        t.seen.push(Seen { id: id.clone(), ver: s.around.live.looked.lookup(id) ?? s.net.over.version(table, id) })
         if !s.net.touched.any({ y => y.1 == id }) { s.net.touched.push((table.clone(), id.clone(), space.clone())) }
     }
     for x in std.mem.take(mut s.net.also) { if !s.net.touched.any({ y => y.1 == x.1 }) { s.net.touched.push(x.clone()) } }
@@ -273,7 +318,7 @@ priv fn gathered(mut s: potion.app.State) -> potion.notion.Haul {
         match haul.items.find_index({ x => x.id == t.page }) { .Some(k) => haul.items[k] = move old, .None => haul.items.push(move old) }
     }
     let still = Map.new<str, bool>()
-    if !mine.is_empty() && !s.net.over.before.is_empty() {
+    if !mine.is_empty() && !(s.net.over.before.is_empty() && s.net.over.born.is_empty()) {
         for x in haul.items {
             if !mine.contains(x.id) { continue }
             for id in [x.raw.clone(), x.block.id.clone(), x.view_id.clone()] { let _ = still.put(id.clone(), true) }

@@ -582,3 +582,85 @@ test "a file changed after it was added isn't sent, and a later choice stands" {
         assert s.ed.look.cover == "attachment:9:new.png"
     }
 }
+
+test "an answer that names nobody, or says the session is over, sends nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(four())
+        let s = boot("/aa", four(), PLAN)
+        s.net.doubt = true
+        add(mut s, line_id(0), " soon")
+        potion.sync.heard(mut s, "who 200\n{}")
+        assert s.net.doubt && s.around.live.who_at != 0 && saves(mut s, mut w) == ""
+        potion.sync.heard(mut s, "who 401\n")
+        assert s.net.expired && s.net.doubt && s.notice.contains("sign in again") && saves(mut s, mut w) == ""
+        assert s.net.out.len() == 1
+        potion.sync.heard(mut s, who("me"))
+        assert !s.net.expired && s.notice == "" && saves(mut s, mut w).contains("soon")
+    }
+}
+
+test "what was kept for someone is only deleted once it is back in the queue" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let s = boot("/bb", four(), PLAN)
+        off(mut s)
+        add(mut s, line_id(0), " of mine")
+        potion.around_tests.cmd(mut s, potion.cmd.SIGN_OUT)
+        let kept: Option<str> = try std.sys.Fs.read_text("/bb/.notion-for-me.json")
+        assert (kept ?? "").contains("of mine")
+        // One that can't be read is put aside.
+        let _ = try std.sys.Fs.write_atomic("/bb/.notion-for-me.json", "{\"user\":\"me\",\"out\":[{")
+        s.signed_in = true
+        potion.sync.heard(mut s, who("me"))
+        assert s.net.out.is_empty() && s.notice.contains("put aside")
+        let all: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list("/bb")
+        assert (all ?? []).any({ e => e.name.starts_with(".notion-unread") })
+        // The app stopped after putting them away and before saying so in its own file: the later of the two counts.
+        let two = boot("/cc", four(), PLAN)
+        off(mut two)
+        add(mut two, line_id(1), " again")
+        let before: Option<str> = try std.sys.Fs.read_text("/cc/.notion.json")
+        potion.around_tests.cmd(mut two, potion.cmd.SIGN_OUT)
+        let _ = try std.sys.Fs.write_atomic("/cc/.notion.json", before ?? "")
+        let three = boot_as("/cc", four(), PLAN, "")
+        assert three.net.user == "me" && three.net.out.len() == 1
+        assert !((try std.sys.Fs.exists("/cc/.notion-for-me.json")) is .Ok(true))
+    }
+}
+
+test "nothing goes over what Notion says nothing about" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let s = boot("/ee", four(), PLAN)
+        add(mut s, line_id(0), " more")
+        let sent = false
+        for _ in 0..60 {
+            for (name, tag, _body) in potion.copy_tests.posts() {
+                if name == "saveTransactionsFanout" { sent = true }
+                // Only its id is there, in another record.
+                if tag.starts_with("around check") { potion.sync.heard(mut s, "$tag 200\n{\"recordMap\":{\"block\":{${potion.notion.a_page(PLAN, "Plan", "sp", [line_id(0)], 100)}}}}") }
+            }
+            s.now.ns += 60_000_000_000
+            potion.around_tests.send(mut s, .Tick)
+        }
+        assert !sent && s.net.out.is_empty() && s.notice.contains("Your version is kept")
+    }
+}
+
+priv fn look(ver: u64, t: str) -> str { "{\"recordMap\":{\"block\":{${potion.notion.a_page(PLAN, "Plan", "sp", [line_id(0)], 100)},\"${line_id(0)}\":{\"value\":{\"value\":{\"id\":\"${line_id(0)}\",\"version\":$ver,\"type\":\"text\",\"alive\":true,\"properties\":{\"title\":[[\"$t\"]]},\"parent_id\":\"$PLAN\",\"parent_table\":\"block\",\"space_id\":\"sp\"}}}}}}" }
+
+test "a second look starts over from what was written here" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let s = boot("/ff", four(), PLAN)
+        add(mut s, line_id(0), " mine")
+        let id = s.net.out[0].id.clone()
+        potion.sync.heard(mut s, "around check $id 200\n${look(20, "wrong alpha beta gamma delta")}")
+        assert s.net.out[0].ops.any({ o => o.contains("wrong alpha beta gamma delta mine") })
+        // The save never went, and the word is gone again in Notion.
+        potion.sync.heard(mut s, "around check $id 200\n${look(21, "alpha beta gamma delta")}")
+        assert !s.net.out[0].ops.any({ o => o.contains("wrong") }) && s.net.out[0].ops.any({ o => o.contains("delta mine") })
+    }
+}

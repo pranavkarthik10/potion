@@ -6,6 +6,7 @@ pub fn online(root: str, first: str) -> potion.app.State needs { potion.layout.M
     s.net.user = "me"
     s.net.spaces = ["sp"]
     s.signed_in = true
+    s.net.doubt = false
     let _ = s.net.over.absorb(potion.jobs.world(first))
     let _ = potion.sync.fresh_items(mut s)
     let id = potion.notion.note_id(potion.jobs.CC)

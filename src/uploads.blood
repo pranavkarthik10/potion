@@ -235,7 +235,8 @@ priv fn told_done(mut s: potion.app.State, n: u64, code: str) needs { std.sys.Fs
     let _ = s.previews.remove(u.block)
     drop_file(mut s, n)
     if wanted(s, u) { give_file(mut s, u) }
-    // A block that comes back with Undo has its file.
+    // A block that comes back with Undo has its file. One that shows something else by now keeps that.
+    else if shows(s, u) is .Some(_) { s.notice = "“${u.file.name}” was uploaded, but something else was put in its place meanwhile, so that stays." }
     else if u.what == "art" && u.page == s.open && !s.ed.blocks.any({ b => b.src == u.block }) { if u.art is .Some(a) { s.ed.give_art(u.block, potion.doc.Art { url: u.url.clone(), ..a.clone() }) } }
     // What the block says now and the file's leaving the queue were written together, or are now.
     keep(mut s)
@@ -352,9 +353,9 @@ pub fn carry(mut s: potion.app.State, a: u64, z: u64, page: str) needs { std.sys
     let p = potion.push.give(mut s.net.maker, x, y.raw, a, z, s.net.user, s.now.ns / 1_000_000)
     let _ = s.net.hoped.remove(s.open)
     let space = x.space.clone()
-    // One that someone changed meanwhile stays where it was too, to choose from.
+    // If someone changed them meanwhile, they stay where they are.
     let (bases, ups) = potion.clash.made_from(mut s, x, p.ops)
     s.lib.put_live(p.item.clone())
-    send_with(mut s, s.open.clone(), space, p.ops.clone(), bases, ups)
+    send_whole(mut s, s.open.clone(), space, p.ops.clone(), bases, ups)
     s.ed.remove_blocks(a, z)
 }

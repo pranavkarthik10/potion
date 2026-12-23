@@ -268,6 +268,11 @@ priv fn rows(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, mu
             if same(t.columns[k].wire, had, has) || (had == "" && nothing(t.columns[k].wire, has) && !again) { continue }
             if t.columns[k].wire == "title" { ops.push(set_text(id, sp, if nothing("title", has) { "[]" } else { has })) } else { props.push("${q(t.columns[k].id)}:$has") }
         }
+        // What was just written is what the next change starts from, so a mention that was removed stays away.
+        for k in 0..t.columns.len() {
+            let w = potion.props.wire(t.columns[k])
+            if (w == "title" || w == "text") && !t.columns[k].locked { let _ = potion.props.changed(mut t.rows[r].rich, t.columns[k].id, t.rows[r].cells[k]) }
+        }
         if !props.is_empty() { let all = list(props); ops.push(set_props(id, sp, "{${all[1..all.len() - 1]}}")) }
     }
     for r in was.rows { if r.id != "" && !left.contains(r.id) { ops.push(update(r.id, sp, "{\"alive\":false}")); let _ = item.gone.put(r.id.clone(), potion.notion.Node {}) } }

@@ -156,7 +156,7 @@ pub fn moment(s: potion.app.State) -> potion.push.Moment needs { potion.mac.Mac 
 
 /// Runs on every tick. Cheap when no database is open and no row is being made.
 pub fn tick(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
-    if !potion.sync.on(s) { return }
+    if !potion.sync.sure(s) { return }
     look(mut s)
     if s.around.shelf.fills.is_empty() { return }
     let all = std.mem.take(mut s.around.shelf.fills)

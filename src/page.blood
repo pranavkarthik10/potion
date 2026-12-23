@@ -170,7 +170,7 @@ priv fn export(mut s: potion.app.State, i: u64, pdf: bool) needs { potion.mac.Ma
 
 /// Runs on every tick: starts copies whose page is in Notion, and looks at how far they are.
 pub fn tick(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
-    if s.around.page.copying.is_empty() || !potion.sync.on(s) { return }
+    if s.around.page.copying.is_empty() || !potion.sync.sure(s) { return }
     let left: Vec<Copying> = []
     let ready: Vec<Copying> = []
     for one in s.around.page.copying {

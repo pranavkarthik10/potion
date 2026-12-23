@@ -245,6 +245,19 @@ pub fn Over.absorb_whole(mut o: Over, answer: str) -> bool {
     let has = try records_in(answer)
     has is .Ok(true)
 }
+/// Every record an answer speaks of, as `table id`, also those it only says can't be seen.
+pub fn answered(answer: str) -> Map<str, bool> {
+    let out = Map.new<str, bool>()
+    let _: Option<()> = try answered_in(answer, mut out)
+    out
+}
+priv fn answered_in(answer: str, mut out: Map<str, bool>) fails { std.json.Bad } {
+    let .Some(all) = std.json.Cursor.new(answer).opt_field("recordMap")? else { return }
+    for table in ["block", "collection"] {
+        let .Some(recs) = all.opt_field(table)? else { continue }
+        while recs.next_field()? is .Some(f) { let _ = out.put("$table ${f.key_str()?}", true) }
+    }
+}
 priv fn records_in(answer: str) -> bool fails { std.json.Bad } { !(std.json.Cursor.new(answer).opt_field("recordMap")? is .None) }
 
 priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.json.Bad } {
@@ -261,7 +274,7 @@ priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.
             if r.id == "" { continue }
             let key = "$t ${r.id}"
             match o.at.lookup(key) {
-                .Some(i) => if o.recs[i].ver < r.ver { got.push(r.id.clone()); if !o.before.contains(key) { let _ = o.before.put(key.clone(), o.recs[i].clone()) }; o.recs[i] = move r }
+                .Some(i) => if o.recs[i].ver < r.ver { got.push(r.id.clone()); if !o.before.contains(key) && !o.born.contains(key) { let _ = o.before.put(key.clone(), o.recs[i].clone()) }; o.recs[i] = move r }
                 .None => { let _ = o.born.put(key.clone(), true); let _ = o.at.put(move key, o.recs.len()); got.push(r.id.clone()); o.recs.push(move r) }
             }
         }

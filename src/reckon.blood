@@ -447,7 +447,7 @@ priv fn plain(name: str, vs: [V], items: [potion.notion.Item], near: Near) -> V 
         "replace" | "replaceAll" => return .Str(potion.pattern.replace(text(b, items, near), text(a, items, near), text(arg(vs, 2), items, near), name == "replaceAll"))
         "substring" => { let cs = letters(text(a, items, near)); let to = std.num.min(whole(b, 0), cs.len()); let end = if vs.len() > 2 { std.num.min(whole(vs[2], 0), cs.len()) } else { cs.len() }; let out: str = ""; for i in to..std.num.max(to, end) { out.push(cs[i]) }; return .Str(move out) }
         "split" => { let out: Vec<V> = []; let by = text(b, items, near); if by == "" { for c in letters(text(a, items, near)) { out.push(.Str(c.clone())) } } else { for x in text(a, items, near).split(by) { out.push(.Str(x.clone())) } }; return .List(move out) }
-        "join" => { let out: str = ""; let by = text(b, items, near); let xs = listed(a); for i in 0..xs.len() { if i > 0 { out.push(by) }; out.push(text(xs[i], items, near)) }; return .Str(move out) }
+        "join" => { let out: str = ""; let by = text(b, items, near); let xs = listed(a); for i in 0..xs.len() { if i > 0 { out.push(by) }; if out.len() > 200_000 { break }; out.push(text(xs[i], items, near)) }; return .Str(move out) }
         "first" => { let xs = listed(a); return if xs.is_empty() { .Nil } else { xs[0].clone() } }
         "last" => { let xs = listed(a); return if xs.is_empty() { .Nil } else { xs[xs.len() - 1].clone() } }
         "at" => { let xs = listed(a); let x = num(b) ?? 0.0; let i = if x < 0.0 { x + xs.len().to_f64() } else { x }; return if i >= 0.0 && i < xs.len().to_f64() { xs[i.to_u64()].clone() } else { .Nil } }

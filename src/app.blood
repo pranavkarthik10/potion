@@ -840,7 +840,7 @@ pub fn State.ask_pic(mut s: State, url: str, block: str, space: str, max: f32, c
 /// Asks for every picture on show that isn't here yet.
 priv fn State.want_pics(mut s: State) needs { potion.mac.Mac } {
     s.pics_due = false
-    if !s.signed_in && s.net.user == "" { return }
+    if (!s.signed_in && s.net.user == "") || s.net.mute { return }
     // Start again rather than keep every picture of the day.
     if s.pics_size > 160_000_000 { s.pics = Map.new(); s.asked = Map.new(); s.pics_size = 0 }
     let icons: Vec<(str, str, str)> = []
@@ -998,7 +998,7 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
     match id {
         potion.cmd.NEW => s.make(false, mut c)
         potion.cmd.NEW_TABLE => s.make(true, mut c)
-        potion.cmd.SIGN_IN => if potion.mac.Mac.notion_ready() { let _ = potion.sync.ask_who(); s.notice = "You’re signed in to Notion." } else { potion.mac.Mac.notion_sign_in() }
+        potion.cmd.SIGN_IN => if s.net.expired { potion.mac.Mac.notion_sign_out(); s.signed_in = false; potion.mac.Mac.notion_sign_in() } else if potion.mac.Mac.notion_ready() { let _ = potion.sync.ask_who(); s.notice = "You’re signed in to Notion." } else { potion.mac.Mac.notion_sign_in() }
         potion.cmd.SIGN_OUT => {
             // What is being typed counts too.
             s.leave()
@@ -1734,7 +1734,9 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             potion.copy.pump(mut s)
             potion.sync.keep_again(mut s)
             if s.copy.free > potion.copy.KEEP_FREE && !s.net.unkept { potion.sync.take_room(s.lib.root) }
-            if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
+            if s.net.quit_at != 0 && s.now.ns > s.net.quit_at {
+                if s.net.unkept && potion.sync.waits(s) && !potion.mac.Mac.confirm("Quit without saving?", s.notice, "Quit") { s.net.quit_at = 0 } else { c.quit() }
+            }
         }
         .Wake => {
             let was = s.ed.edits

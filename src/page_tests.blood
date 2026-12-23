@@ -17,6 +17,7 @@ pub fn online(root: str) -> potion.app.State needs { potion.layout.Metrics, poti
     s.net.user = "me"
     s.net.spaces = ["sp"]
     s.signed_in = true
+    s.net.doubt = false
     let _ = s.net.over.absorb("{\"recordMap\":{\"block\":{${page(SRC, 3, "Plan", "sp", "\"$LINE\"")},${text_block(LINE, 2, "Now", SRC)},${page(TWO, 3, "Work", "sp", "")}}}}")
     let _ = potion.sync.fresh_items(mut s)
     for id in [SRC.clone(), TWO.clone()] { let _ = s.net.loaded.put(potion.notion.note_id(id), s.now.ns) }

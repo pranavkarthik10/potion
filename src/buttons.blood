@@ -114,7 +114,7 @@ pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { p
     let p = potion.recipes.plan(r.known, r.seat, potion.templates.moment(s), mut s.net.maker)
     if p.why != "" { s.notice = "This button can only be run in Notion: ${p.why}. Nothing was done."; return }
     // Only the first time, and again when someone has changed what it does.
-    let mark = potion.recipes.mark(r.known, r.seat.auto)
+    let mark = potion.recipes.mark(r.known, r.seat.auto, s.net.user)
     if !s.around.kept.pressed.contains(mark) {
         let note = potion.recipes.summary(r.known, r.seat, p)
         if note != "" {
@@ -138,7 +138,7 @@ priv fn learn(mut s: potion.app.State, body: str) {
 // ---- doing it
 
 pub fn tick(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
-    if !potion.sync.on(s) { return }
+    if !potion.sync.sure(s) { return }
     look(mut s)
     let .Some(r) = std.mem.take(mut s.around.rack.run) else { return }
     let .Some(p) = r.plan.clone() else {

@@ -3,7 +3,7 @@
 namespace potion.clash
 
 /// One of them. `key` says what of the record it is, as `Rec.value` reads it.
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Clash {
     pub id: str = ""
     pub table: str = "block"
@@ -129,11 +129,21 @@ priv fn add(mut s: potion.app.State, mut out: Vec<potion.live.Base>, table: str,
 /// A block that is deleted, and all in it. Pages go to the Trash, where nothing is lost.
 priv fn going(mut s: potion.app.State, mut out: Vec<potion.live.Base>, top: str, id: str, ahead: [str], deep: u64) {
     if deep > 200 || out.len() > 5000 { return }
-    let .Some(r) = shown(mut s, "block", id, ahead) else { return }
+    // Something in it that was never seen here is only deleted when it turns out to be empty.
+    let .Some(r) = shown(mut s, "block", id, ahead) else { out.push(potion.live.Base { id: id.clone(), key: "alive\x01$top" }); return }
     if space_record(r.kind_of()) { return }
     let ver = match shown(mut s, "block", id, []) { .Some(z) => z.version_of(), .None => 0i64 }
     out.push(potion.live.Base { id: id.clone(), was: r.value("alive"), key: "alive\x01$top", ver })
     for k in r.kid_ids() { going(mut s, mut out, top, k, ahead, deep + 1) }
+}
+
+/// The same of a block as Notion last said it is.
+priv fn as_seen(s: potion.app.State, mut out: Vec<potion.live.Base>, top: str, id: str, deep: u64) {
+    if deep > 200 || out.len() > 5000 { return }
+    let .Some(r) = s.net.over.record("block", id) else { out.push(potion.live.Base { id: id.clone(), key: "alive\x01$top" }); return }
+    if space_record(r.kind_of()) || (r.gone() && deep > 0) { return }
+    out.push(potion.live.Base { id: id.clone(), was: r.value("alive"), key: "alive\x01$top", ver: r.version_of() })
+    for k in r.kid_ids() { as_seen(s, mut out, top, k, deep + 1) }
 }
 
 /// A block and those around it, up to its page.
@@ -171,7 +181,15 @@ pub fn settle(mut s: potion.app.State, fresh: potion.notion.Over) needs { std.sy
     s.around.live.hopes = []
     let was = t.ops.clone()
     let clashes = s.net.clash.len()
+    let before = s.net.clash.clone()
     for b in t.bases.clone() { one(mut s, fresh, mut t, b) }
+    if t.whole && s.net.clash != before {
+        // Half a move would leave an old copy in the other page.
+        s.net.clash = move before
+        potion.sync.undone(mut s)
+        s.notice = "Someone changed these blocks in Notion while you moved them, so they stay where they were."
+        return
+    }
     let first = risen(mut s, fresh, t)
     if first.is_empty() && t.ops == was && s.net.clash.len() == clashes { return }
     // The page won't read back as it was left here.
@@ -227,6 +245,7 @@ priv fn one(mut s: potion.app.State, fresh: potion.notion.Over, mut t: potion.sy
     // The answer can lag behind what was heard already.
     let got = if ver < s.net.over.version(b.table, b.id) { s.net.over.record(b.table, b.id) } else { fresh.record(b.table, b.id) }
     let .Some(r) = got else { return }
+    ver = r.version_of()
     let theirs = if ver <= b.ver { if gone { b.was.clone() } else { s.around.live.sent.lookup(b.name()) ?? b.was } } else { r.value(key) }
     if gone {
         if r.gone() || potion.live.lags(s, b.id, ver) || as_left(b.was, theirs) || !t.ops.any({ o => o.contains(on) && o.contains("\"alive\":false") }) { return }
@@ -235,6 +254,11 @@ priv fn one(mut s: potion.app.State, fresh: potion.notion.Over, mut t: potion.sy
     }
     // It can also lag behind the save before this one. Then what was sent is what Notion has.
     if theirs != b.was && potion.live.lags(s, b.id, ver) { theirs = s.around.live.sent.lookup(b.name()) ?? b.was }
+    // What was put together with an earlier look at it starts over from what was written here.
+    if b.mixed && (!t.tried || same(theirs, b.was)) {
+        t.ops = put(t.ops, b, .Some(b.next.clone()))
+        if t.bases.find_index({ z => z.id == b.id && z.table == b.table && z.key == b.key }) is .Some(i) { t.bases[i].mixed = false }
+    }
     let will = b.next.clone()
     let n = s.around.live.hopes.len()
     s.around.live.hopes.push((b.name(), move will, theirs.clone()))
@@ -256,6 +280,7 @@ priv fn one(mut s: potion.app.State, fresh: potion.notion.Over, mut t: potion.sy
     if both == "" && (sort is .Words | .Whole) { let _ = s.around.live.hopes.try_pop(); raise(mut s, mut t, b, theirs); return }
     if both == b.next { return }
     t.ops = put(t.ops, b, .Some(both.clone()))
+    if t.bases.find_index({ z => z.id == b.id && z.table == b.table && z.key == b.key }) is .Some(i) { t.bases[i].mixed = true }
     s.around.live.hopes[n].1 = move both
     s.around.live.merged += 1
 }
@@ -389,6 +414,8 @@ pub fn choose(mut s: potion.app.State, i: u64, how: Pick) needs { std.sys.Fs } {
             let .Some(r) = got else { s.notice = "This line isn’t loaded yet. Open its page first."; return }
             let (up, within) = r.up_of()
             ops = potion.push.taken_out(c.id, c.space, up, within)
+            // Someone may add to it once more before this gets there.
+            as_seen(s, mut bases, c.id, c.id, 0)
         } else {
             let value = c.mine.clone()
             let line = false

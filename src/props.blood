@@ -242,19 +242,25 @@ priv fn stands(p: potion.table.Part) -> bool {
 /// A character, or a whole mention, date or equation. A line break shows as a space in the field.
 struct Letter { part: u64, text: str, shown: str, atom: bool }
 
+/// Whether what stands at `from`, or ends at `to`, is another and longer mention: “@Sam” begins “@Samir” too.
+priv fn mistaken(xs: [Letter], i: u64, cell: str, from: u64, to: u64) -> bool {
+    if !xs[i].atom { return false }
+    xs.any({ o => o.atom && o.shown.len() > xs[i].shown.len() && ((o.shown.starts_with(xs[i].shown) && cell[from..].starts_with(o.shown)) || (o.shown.ends_with(xs[i].shown) && cell[..to].ends_with(o.shown))) })
+}
+
 /// Where each letter survived, in bytes of the new cell.
 priv fn kept(xs: [Letter], cell: str) -> Vec<Option<u64>> {
     let out = Vec.filled<Option<u64>>(xs.len(), .None)
     let i: u64 = 0
     let at: u64 = 0
-    while i < xs.len() && cell[at..].starts_with(xs[i].shown) {
+    while i < xs.len() && cell[at..].starts_with(xs[i].shown) && !mistaken(xs, i, cell, at, at + xs[i].shown.len()) {
         out[i] = .Some(at)
         at += xs[i].shown.len()
         i += 1
     }
     let end = xs.len()
     let to = cell.len()
-    while end > i && cell[at..to].ends_with(xs[end - 1].shown) {
+    while end > i && cell[at..to].ends_with(xs[end - 1].shown) && !mistaken(xs, end - 1, cell, to - xs[end - 1].shown.len(), to) {
         end -= 1
         to -= xs[end].shown.len()
         out[end] = .Some(to)
@@ -265,12 +271,15 @@ priv fn kept(xs: [Letter], cell: str) -> Vec<Option<u64>> {
         while i < end {
             let start = i
             let word: str = ""
-            while i < end && i < start + 32 && xs[i].part == xs[start].part {
+            // A mention is looked for by itself.
+            if xs[i].atom { word.push(xs[i].shown); i += 1 }
+            while i < end && i < start + 32 && !xs[start].atom && !xs[i].atom && xs[i].part == xs[start].part {
                 if i > start && (xs[i].text == "\n" || xs[start].text == "\n") { break }
                 word.push(xs[i].shown)
                 i += 1
             }
             let .Ok(k) = try cell[at..to].find(word) else { continue }
+            if mistaken(xs, start, cell, at + k, at + k + word.len()) { continue }
             at += k
             for x in start..i { out[x] = .Some(at); at += xs[x].shown.len() }
         }
@@ -287,7 +296,7 @@ priv fn kept(xs: [Letter], cell: str) -> Vec<Option<u64>> {
             j -= 1
             let n = (x - i) * w + j - at
             best[n] = std.num.max(best[n + 1], best[n + w])
-            if cell.is_char_boundary(j) && cell[j..to].starts_with(xs[x].shown) {
+            if cell.is_char_boundary(j) && cell[j..to].starts_with(xs[x].shown) && !mistaken(xs, x, cell, j, j + xs[x].shown.len()) {
                 let len = xs[x].shown.len()
                 best[n] = std.num.max(best[n], len + best[n + w + len])
             }
@@ -297,7 +306,7 @@ priv fn kept(xs: [Letter], cell: str) -> Vec<Option<u64>> {
     while x < end && j < to {
         let n = (x - i) * w + j - at
         let len = xs[x].shown.len()
-        if cell.is_char_boundary(j) && cell[j..to].starts_with(xs[x].shown) && best[n] == len + best[n + w + len] {
+        if cell.is_char_boundary(j) && cell[j..to].starts_with(xs[x].shown) && !mistaken(xs, x, cell, j, j + len) && best[n] == len + best[n + w + len] {
             out[x] = .Some(j)
             j += len
             x += 1
@@ -323,7 +332,19 @@ priv fn add_run(mut runs: Vec<(u64, str)>, part: u64, text: str) {
     else { runs.push((part, text.clone())) }
 }
 
-/// New words take the style of the run they replace, never the identity of a mention.
+/// A part's marks without its address.
+priv fn unlinked(json: str) -> str {
+    let marks: Option<str> = try marks_of(json)
+    let left: Vec<str> = []
+    for m in potion.tree.parse(marks ?? "").items() { let p = m.items(); if p.is_empty() || p[0].text() != "a" { left.push(m.write()) } }
+    if left.is_empty() { return "[\"\"]" }
+    let all: str = ""
+    for m in left { if all != "" { all.push(",") }; all.push(m) }
+    "[\"\",[$all]]"
+}
+
+/// New words take the style of the run they replace, never the identity of a mention, and its address only
+/// when some of its own words are still there.
 priv fn mended(ps: [potion.table.Part], cell: str) -> Vec<potion.table.Part> {
     let xs: Vec<Letter> = []
     for k in 0..ps.len() {
@@ -338,6 +359,9 @@ priv fn mended(ps: [potion.table.Part], cell: str) -> Vec<potion.table.Part> {
     }
     let where = kept(xs, cell)
     let runs: Vec<(u64, str)> = []
+    let lives = Vec.filled<bool>(ps.len() + 1, false)
+    lives[ps.len()] = true
+    for n in 0..xs.len() { if where[n] is .Some(_) { lives[xs[n].part] = true } }
     let at: u64 = 0
     let from: u64 = 0
     for i in 0..=xs.len() {
@@ -347,7 +371,7 @@ priv fn mended(ps: [potion.table.Part], cell: str) -> Vec<potion.table.Part> {
                 else if from > 0 && !xs[from - 1].atom { xs[from - 1].part }
                 else if i < xs.len() && !xs[i].atom { xs[i].part }
                 else { ps.len() }
-            add_run(mut runs, part, cell[at..j].clone())
+            add_run(mut runs, if lives[part] { part } else { ps.len() + 1 + part }, cell[at..j].clone())
         }
         if i == xs.len() { break }
         add_run(mut runs, xs[i].part, xs[i].text)
@@ -357,7 +381,7 @@ priv fn mended(ps: [potion.table.Part], cell: str) -> Vec<potion.table.Part> {
     let out: Vec<potion.table.Part> = []
     for (k, text) in runs {
         if k < ps.len() && text == ps[k].shown { out.push(ps[k].clone()); continue }
-        let json = if k == ps.len() { "[${q(text)}]" } else { reworded(ps[k].json, text) }
+        let json = if k == ps.len() { "[${q(text)}]" } else if k > ps.len() { reworded(unlinked(ps[k - ps.len() - 1].json), text) } else { reworded(ps[k].json, text) }
         out.push(potion.table.Part { shown: text.clone(), json: move json })
     }
     out

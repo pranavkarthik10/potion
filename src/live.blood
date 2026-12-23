@@ -7,8 +7,9 @@ namespace potion.live
 /// What an edit was made to, so that it can be put together with a change made elsewhere. `key` is empty for a
 /// block's text, or says what else of the record it is, as `Rec.value` reads it. `ver` is the version it had, and
 /// `own` says that it had changes from here on top of that, which Notion's answers may not have yet.
+/// `mixed` when the save says more than `next`, as someone else's change was put together with it.
 @derive(std.Json)
-pub struct Base { pub id: str = "", pub was: str = "", pub next: str = "", pub table: str = "block", pub key: str = "", pub ver: i64 = 0, pub own: bool = false }
+pub struct Base { pub id: str = "", pub was: str = "", pub next: str = "", pub table: str = "block", pub key: str = "", pub ver: i64 = 0, pub own: bool = false, pub mixed: bool = false }
 
 pub struct Live {
     /// The store is listening, and the Mac has no network at all.
@@ -217,8 +218,13 @@ pub fn check(mut s: potion.app.State, id: str, code: str, body: str) needs { pot
     // An answer cut short, or without some of what was asked for, is no answer yet.
     let fresh = potion.notion.Over {}
     let whole = fresh.absorb_whole(body)
-    let about = potion.clash.asks(s.net.out[0])
-    if !whole || (s.net.tries < 3 && about.any({ a => !body.contains(a.1) })) { potion.sync.later(mut s); return }
+    let t = s.net.out[0].clone()
+    let about = potion.clash.asks(t)
+    let there = potion.notion.answered(body)
+    let blind = t.bases.any({ b => !there.contains("${b.table} ${b.id}") })
+    if !whole || (s.net.tries < 3 && (blind || t.ups.any({ u => !there.contains("block $u") }))) { potion.sync.later(mut s); return }
+    // Nothing goes over what Notion keeps saying nothing about.
+    if blind { potion.sync.turned_down(mut s); return }
     s.around.live.checked = id.clone()
     // What Notion had just before this save, to tell an answer from before it by.
     for (table, one) in about { let _ = s.around.live.looked.put(one.clone(), fresh.version(table, one)) }

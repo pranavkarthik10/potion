@@ -98,4 +98,22 @@ test "what is a clash, what has arrived, and lists of things" {
     assert potion.merge.lists(t("Red,Blue"), t("Blue"), t("Red,Blue,Green"), true) == t("Blue,Green")
     assert potion.merge.lists(t("Red"), "", "", true) == ""
     assert potion.merge.lists("[${who("a")}]", "[${who("a")},[\",\"],${who("b")}]", "[${who("c")}]", false) == "[${who("b")},[\",\"],${who("c")}]"
+    // Someone else formatting the same words, or an address taken away or changed, is not the same as nothing.
+    assert potion.merge.holds(t("a"), t("a and more"), "[[\"a and \"],[\"more\",[[\"b\"]]]]") != .No
+    let link = "[[\"site\",[[\"a\",\"https://a.b\"]]]]"
+    assert potion.merge.clash(link, t("site"), "[[\"site\",[[\"a\",\"https://c.d\"]]]]")
+    assert !potion.merge.clash(link, t("site"), link) && !potion.merge.clash(link, "[[\"site\",[[\"a\",\"https://a.b\"],[\"b\"]]]]", "[[\"site\",[[\"a\",\"https://c.d\"]]]]")
+}
+
+test "a mention that is removed takes its name with it" {
+    let sam = potion.table.Part { shown: "@Sam", json: "[\"‣\",[[\"u\",\"u1\"]]]" }
+    let samir = potion.table.Part { shown: "@Samir", json: "[\"‣\",[[\"u\",\"u2\"]]]" }
+    let gap = potion.table.Part { shown: " ", json: "[\" \"]" }
+    let two: Vec<potion.table.Rich> = [potion.table.Rich { col: "tx", text: "@Sam @Samir", parts: [sam.clone(), gap.clone(), samir.clone()] }]
+    let out = potion.props.changed(mut two, "tx", "@Samir")
+    assert out.contains("u2") && !out.contains("u1")
+    // New words where a link was aren't a link to the same place, but stay bold.
+    let site: Vec<potion.table.Rich> = [potion.table.Rich { col: "tx", text: "go site", parts: [potion.table.Part { shown: "go ", json: "[\"go \"]" }, potion.table.Part { shown: "site", json: "[\"site\",[[\"a\",\"https://a.b\"],[\"b\"]]]" }] }]
+    let new = potion.props.changed(mut site, "tx", "go 1234")
+    assert !new.contains("https://a.b") && new.contains("1234") && new.contains("\"b\"")
 }

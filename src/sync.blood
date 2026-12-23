@@ -3,9 +3,10 @@
 namespace potion.sync
 
 /// One save, waiting its turn. Notion takes all of its operations or none. `ups` are the blocks it changes and
-/// those around them, which must still be there. `tried` says it may have arrived already.
+/// those around them, which must still be there. `tried` says it may have arrived already, and
+/// `whole` that it goes as it is or not at all.
 @derive(std.Json)
-pub struct Tx { page: str = "", space: str = "", request: str = "", id: str = "", ops: Vec<str> = [], bases: Vec<potion.live.Base> = [], ups: Vec<str> = [], tried: bool = false, seen: Vec<Seen> = [] }
+pub struct Tx { page: str = "", space: str = "", request: str = "", id: str = "", ops: Vec<str> = [], bases: Vec<potion.live.Base> = [], ups: Vec<str> = [], tried: bool = false, seen: Vec<Seen> = [], whole: bool = false }
 
 /// The version a record had here when a save of it arrived. A newer one has that save in it.
 @derive(std.Json)
@@ -13,7 +14,7 @@ pub struct Seen { id: str = "", ver: i64 = 0 }
 
 /// What has to outlive the app: who we are, and edits Notion hasn't had yet.
 @derive(std.Json)
-pub struct Kept { user: str = "", spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [], done: Vec<Tx> = [], files: Vec<Upload> = [], clash: Vec<potion.clash.Clash> = [], marks: Vec<Vec<str>> = [], copying: Vec<potion.page.Copying> = [] }
+pub struct Kept { user: str = "", n: u64 = 0, spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [], done: Vec<Tx> = [], files: Vec<Upload> = [], clash: Vec<potion.clash.Clash> = [], marks: Vec<Vec<str>> = [], copying: Vec<potion.page.Copying> = [] }
 
 pub struct Net {
     pub maker: potion.push.Maker = potion.push.Maker {}
@@ -54,6 +55,10 @@ pub struct Net {
     pub doubt: bool = false
     /// Nothing is sent, read or kept, for timing only.
     pub mute: bool = false
+    /// The session isn't good any more, so signing in has to start over.
+    pub expired: bool = false
+    /// Goes up each time this is put on disk, to tell the later of two files.
+    n: u64 = 0
     /// Where each of the Notion app's records is in `local`.
     spots: Map<str, (u64, u64)> = Map.new()
     spots_of: u64 = 0
@@ -112,11 +117,14 @@ priv fn q(s: str) -> str { std.json.encode(s.clone()) }
 priv fn file(s: potion.app.State) -> str { "${s.lib.root}/.notion.json" }
 
 pub fn on(s: potion.app.State) -> bool { s.signed_in && s.net.user != "" }
+/// Whether Notion said that the session is ours, which it must before anything goes there.
+pub fn sure(s: potion.app.State) -> bool { on(s) && !s.net.doubt }
 
 /// Picks up where the last run stopped.
 pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
     s.wake_tabs()
-    let .Some(k) = kept_in(mut s) else { return }
+    let .Some(read) = kept_in(mut s) else { return }
+    let k = latest(mut s, read)
     s.net.user = k.user.clone()
     s.net.spaces = k.spaces.clone()
     s.net.names = k.names.clone()
@@ -126,10 +134,13 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
     s.net.icons = k.icons.clone()
     s.net.space = k.space.clone()
     take_up(mut s, k)
+    if s.net.mute || k.user == "" || (try std.sys.Fs.exists(parked(s, k.user))) is .Ok(false) { return }
+    keep(mut s)
+    if !s.net.unkept { let _ = try std.sys.Fs.remove(parked(s, k.user)) }
 }
 
 priv fn all_kept(s: potion.app.State) -> Kept {
-    let k = Kept { user: s.net.user.clone(), spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone(), copying: s.around.page.copying.clone() }
+    let k = Kept { user: s.net.user.clone(), n: s.net.n, spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone(), copying: s.around.page.copying.clone() }
     for (page, block, url) in s.net.marks { k.marks.push([page.clone(), block.clone(), url.clone()]) }
     k
 }
@@ -142,6 +153,7 @@ priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
         s.notice = UNREAD
         return
     }
+    s.net.n += 1
     let k = all_kept(s)
     s.net.unkept = false
     if (try keep_whole(s.lib.root, file(s), std.json.encode(k))) is .Err(e) {
@@ -196,8 +208,10 @@ priv fn post(name: str, body: str, tag: str) -> bool needs { potion.mac.Mac } { 
 
 /// Starts whatever is due. Cheap when nothing is.
 pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
-    if !on(s) || s.net.mute { return }
+    if s.net.mute { return }
     let now = s.now.ns
+    if s.signed_in && s.net.doubt && !s.around.live.off && s.around.live.who_at != 0 && now >= s.around.live.who_at { s.around.live.who_at = if ask_who() { 0 } else { now + SECOND } }
+    if !on(s) { return }
     if s.net.doubt { show_waiting(mut s); return }
     show_waiting(mut s)
     if s.around.live.off { return }
@@ -386,8 +400,13 @@ pub fn later(mut s: potion.app.State) {
     potion.live.recheck(mut s)
 }
 
+priv const AGAIN: str = "Notion wants you to sign in again"
+
 pub fn sign_in_again(mut s: potion.app.State) {
-    s.notice = "Notion wants you to sign in again. Your changes are kept and will be sent after that."
+    s.notice = "$AGAIN. Choose Sign In to Notion in the File menu. Your changes are kept and will be sent after that."
+    s.net.expired = true
+    s.net.doubt = true
+    s.around.live.who_at = s.now.ns + 60 * SECOND
     s.net.retry_at = s.now.ns + 60 * SECOND
     potion.live.recheck(mut s)
 }
@@ -403,6 +422,7 @@ pub fn again(mut s: potion.app.State) {
     s.net.retry_at = 0
     s.net.sync_at = 0
     s.net.file_at = 0
+    if s.net.doubt { s.around.live.who_at = s.now.ns }
     potion.live.recheck(mut s)
     reload(mut s, 0)
 }
@@ -483,23 +503,27 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
     if good { potion.copy.overheard(mut s, tag, body) }
     if tag == "who" {
         if !good {
-            if code != "0" { s.notice = "Notion didn’t accept this sign-in ($code)." }
+            if code == "401" { sign_in_again(mut s) } else if code != "0" { s.notice = "Notion didn’t accept this sign-in ($code)." }
             if s.net.doubt { s.around.live.who_at = s.now.ns + (if code == "0" { 5 } else { 60 }) * SECOND }
             return
         }
         let first = s.net.user == ""
         let one: Option<str> = try who_in(body)
         let id = one ?? ""
-        if id == "" { return }
+        // Whoever it was before, nothing goes out until this is done.
+        if id != s.net.user { s.net.doubt = true }
+        if id == "" { s.around.live.who_at = s.now.ns + 10 * SECOND; return }
         // Someone else signed in. What the last person hadn't sent waits for them.
-        if !first && id != s.net.user && !part(mut s) { return }
+        if !first && id != s.net.user && !part(mut s) { s.around.live.who_at = s.now.ns + 30 * SECOND; return }
         if s.net.user == "" { s.net.user = id.clone(); take_back(mut s, id) }
         let _: Option<()> = try learn_who(mut s, body)
         s.net.doubt = false
+        if s.net.expired { s.net.expired = false; s.net.retry_at = 0 }
+        if s.notice.starts_with(AGAIN) { s.notice = "" }
         keep(mut s)
         // The queue has it all now.
         if !s.net.unkept && s.lib.root != "" { let _ = try std.sys.Fs.remove(parked(s, id)) }
-        if first { s.notice = "Signed in to Notion." }
+        if first && !s.notice.contains("put aside") { s.notice = "Signed in to Notion." }
         s.net.stale = true
         find_pages(s)
     } else if tag == "save" { saved(mut s, code, body) }

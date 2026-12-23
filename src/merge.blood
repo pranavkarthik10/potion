@@ -121,13 +121,17 @@ priv fn looks(was: str, theirs: str, mine: str) -> (str, bool) {
     if theirs == was { return (mine.clone(), false) }
     let (a, t, m) = (marks(was), marks(theirs), marks(mine))
     let out = t.filter({ x => m.contains(x) || !a.contains(x) })
+    // Letters have one address and one colour. Each of us changing that in a way of their own, or one taking it
+    // away, can't be put together.
     let two = false
+    for name in ["a", "h"] {
+        let (x, y, z) = (only(a, name), only(t, name), only(m, name))
+        if x != y && x != z && y != z { two = true }
+    }
     for x in m {
         if a.contains(x) || out.contains(x) { continue }
-        // Bold and the like say no more than their name, so they are never two of one kind.
         let name = head(x)
-        if out.any({ y => head(y) == name && !a.contains(y) }) { two = true }
-        out.retain({ y => head(y) != name })
+        if name == "a" || name == "h" { out.retain({ y => head(y) != name }) }
         out.push(x.clone())
     }
     if out.is_empty() { return ("", two) }
@@ -136,6 +140,7 @@ priv fn looks(was: str, theirs: str, mine: str) -> (str, bool) {
     ("[$all]", two)
 }
 priv fn marks(how: str) -> Vec<str> { let out: Vec<str> = []; for x in potion.tree.parse(how).items() { out.push(x.write()) }; out }
+priv fn only(ms: [str], name: str) -> str { for x in ms { if head(x) == name { return x.clone() } }; "" }
 priv fn head(mark: str) -> str { let t = potion.tree.parse(mark).items(); if t.is_empty() { "" } else { t[0].text() } }
 
 /// The words alone, for tests and messages.
@@ -195,7 +200,12 @@ pub fn holds(was: str, next: str, now: str) -> Found {
     if plain(next) == plain(now) { return .Yes }
     let n = bits(next)
     let old = Vec.filled<bool>(n.len(), false)
-    for f in went(bits(was), n) { if f is .Some(k) { old[k] = true } }
+    // Only words that were added, and nothing else, can be told from someone else's going on with them.
+    let bare = true
+    let had = bits(was)
+    let to = went(had, n)
+    for i in 0..had.len() { if to[i] is .Some(k) { old[k] = true; if had[i].how != n[k].how { bare = false } } else { bare = false } }
+    for i in 0..n.len() { if !old[i] && n[i].how != "" { bare = false } }
     let (before, after) = (words(was), words(now))
     let (some, all, sure) = (false, true, true)
     let i: u64 = 0
@@ -226,7 +236,7 @@ pub fn holds(was: str, next: str, now: str) -> Found {
         i = to
     }
     // Taking the same words away twice does no harm.
-    if !some || !all { .No } else if sure { .Yes } else { .Unsure }
+    if !some || !all { .No } else if sure && bare { .Yes } else { .Unsure }
 }
 
 /// The things in a list of people, pages or choices. Choices are words with commas between them.

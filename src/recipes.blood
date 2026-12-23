@@ -460,9 +460,9 @@ priv fn bare(t: potion.tree.Tree) -> potion.tree.Tree {
 }
 
 /// What a button does, as one short key, so that it is asked about again once someone changes it.
-pub fn mark(k: Known, auto: str) -> str {
-    let all: str = auto.clone()
-    for i in k.at(auto).at("action_ids").items() { let a = k.at(i.text()); all.push("\n${a.word("type")} ${a.at("config").write()}") }
+pub fn mark(k: Known, auto: str, who: str) -> str {
+    let all: str = "$who $auto"
+    for i in k.at(auto).at("action_ids").items() { let a = k.at(i.text()); all.push("\n${a.word("type")} ${a.at("config").write()} ${a.at("blocks").write()}") }
     "${std.hash.xxh64(all, 3)}"
 }
 

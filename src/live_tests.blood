@@ -4,7 +4,7 @@ namespace potion.live_tests
 priv const SRC: str = "11111111-1111-4111-8111-111111111111"
 priv const LINE: str = "33333333-3333-4333-8333-333333333333"
 
-priv fn line(ver: u64, t: str, alive: bool) -> str { "{\"recordMap\":{\"block\":{${potion.page_tests.text_block(LINE, ver, t, SRC).replace("\"alive\":true", "\"alive\":$alive")}}}}" }
+priv fn line(ver: u64, t: str, alive: bool) -> str { "{\"recordMap\":{\"block\":{${potion.page_tests.page(SRC, 3, "Plan", "sp", "\"$LINE\"")},${potion.page_tests.text_block(LINE, ver, t, SRC).replace("\"alive\":true", "\"alive\":$alive")}}}}" }
 priv fn run(t: str) -> str { "[[\"$t\"]]" }
 priv fn both(was: str, theirs: str, mine: str) -> str { potion.merge.words(potion.merge.text(run(was), run(theirs), run(mine))) }
 
