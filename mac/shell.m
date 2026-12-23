@@ -519,6 +519,8 @@ static int32_t run_sql(NSString *file, NSString *query, NSData **got) {
 @property(assign) NSUInteger out;
 // The session's token, and whether it was replaced by another one the app hasn't heard of yet.
 @property(copy) NSString *token;
+// The last user its cookies named, also while they name nobody.
+@property(copy) NSString *last;
 @property(assign) BOOL swapped;
 @end
 static RNNotion *g_notion;
@@ -555,7 +557,6 @@ static BOOL notion_host(NSString *h) {
                 [mine addObject:k];
                 if ([k.name isEqualToString:@"token_v2"]) token = k;
             }
-            NSString *before = self.user;
             BOOL was = self.host != nil;
             self.cookies = mine;
             self.host = !token ? nil : [token.domain hasSuffix:@"notion.com"] ? @"app.notion.com" : @"www.notion.so";
@@ -563,8 +564,9 @@ static BOOL notion_host(NSString *h) {
             for (NSHTTPCookie *k in mine) if ([k.name isEqualToString:@"notion_user_id"]) self.user = k.value;
             // Someone else may have signed in. Nothing goes out for the app until it knows that.
             if (token) {
-                BOOL other = self.token && (![self.token isEqualToString:token.value] || (before && self.user && ![before isEqualToString:self.user]));
+                BOOL other = self.token && (![self.token isEqualToString:token.value] || (self.last && self.user && ![self.last isEqualToString:self.user]));
                 self.token = token.value;
+                if (self.user) self.last = self.user;
                 if (other && !self.swapped) {
                     self.swapped = YES;
                     self.turn += 1;
@@ -683,6 +685,7 @@ void rn_notion_sign_out(void) {
         g_notion.turn += 1;
         g_notion.out = g_notion.turn;
         g_notion.token = nil;
+        g_notion.last = nil;
         g_notion.swapped = NO;
         g_notion.cookies = @[];
         g_notion.host = nil;

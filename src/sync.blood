@@ -136,7 +136,7 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
     take_up(mut s, k)
     if s.net.mute || k.user == "" || (try std.sys.Fs.exists(parked(s, k.user))) is .Ok(false) { return }
     keep(mut s)
-    if !s.net.unkept { drop_parked(mut s, k.user) }
+    if !s.net.unkept { let _ = drop_parked(mut s, k.user) }
 }
 
 priv fn all_kept(s: potion.app.State) -> Kept {
@@ -528,7 +528,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
         if s.notice.starts_with(AGAIN) { s.notice = "" }
         keep(mut s)
         // The queue has it all now.
-        if !s.net.unkept && s.lib.root != "" { drop_parked(mut s, id) }
+        if !s.net.unkept && s.lib.root != "" { let _ = drop_parked(mut s, id) }
         if first && !s.notice.contains("put aside") { s.notice = "Signed in to Notion." }
         s.net.stale = true
         find_pages(s)
