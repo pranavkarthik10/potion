@@ -14,6 +14,8 @@ pub fn act(mut s: potion.app.State, move m: potion.app.Msg, mut c: ui.Cmds<potio
 pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let args = std.os.args()
     let snap = args.len() >= 3 && args[0] == "--snap"
+    // Without somewhere to draw to it would go on and open the real app.
+    if !snap && !args.is_empty() && args[0].starts_with("--") { std.sys.Stdio.eprintln("Usage: potion --snap SCENE OUT.png [dark]"); return 2 }
     let support = "${std.sys.Env.var_non_empty("HOME") ?? "."}/Library/Application Support"
     let home = std.sys.Env.var_non_empty("POTION_HOME") ?? "$support/Potion"
     let s = potion.app.State { now: potion.when.now(), notion_db: "$support/Notion/notion.db" }
