@@ -14,6 +14,7 @@ pub enum Msg {
     SeekShut
     Talk { m: potion.talk.Msg }
     Bin { m: potion.bin.Msg }
+    Page { m: potion.page.Msg }
     /// A click outside a panel, or Escape.
     Shut
 }
@@ -30,6 +31,10 @@ pub struct Around {
     pub talk: potion.talk.Side = potion.talk.Side {}
     pub bin: Option<potion.bin.Panel> = .None
     pub lately: potion.bin.Lately = potion.bin.Lately {}
+    pub page: potion.page.Pages = potion.page.Pages {}
+    /// Asked to move the open page, from a menu.
+    pub move_due: bool = false
+    pub live: potion.live.Live = potion.live.Live {}
     pub tabs_due: bool = false
     /// Where people have been in Notion on other devices, and when that was asked.
     pub visits: Vec<potion.tabs.Visit> = []
@@ -89,6 +94,9 @@ pub fn begin(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.
     s.arrange()
 }
 
+/// What panels beside the page take of the window.
+pub fn wide(s: potion.app.State) -> f32 { potion.talk.wide(s) + potion.page.past_wide(s) }
+
 // ---- panels
 
 pub fn open_quick(mut s: potion.app.State, what: potion.quick.For, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, std.sys.Fs } {
@@ -121,6 +129,14 @@ priv fn choose(mut s: potion.app.State, i: u64, tab: bool, mut c: ui.Cmds<potion
     let .Some(p) = s.around.quick.clone() else { return }
     if i >= p.hits.len() { return }
     let x = p.hits[i].at.clone()
+    if p.what == .Move {
+        potion.quick.learn(mut s)
+        s.around.quick = .None
+        s.around.field = .None
+        potion.page.move_to(mut s, x)
+        s.focus_body(mut c)
+        return
+    }
     potion.quick.learn(mut s)
     s.around.quick = .None
     s.around.field = .None
@@ -205,6 +221,7 @@ pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) 
         .SeekShut => { potion.seek.shut(mut s); s.focus_body(mut c) }
         .Talk { m } => potion.talk.on(mut s, move m, mut c)
         .Bin { m } => potion.bin.on(mut s, move m, mut c)
+        .Page { m } => potion.page.on(mut s, move m, mut c)
         .Shut => shut(mut s, mut c)
     }
 }
@@ -237,6 +254,7 @@ pub fn run(mut s: potion.app.State, id: i32, mut c: ui.Cmds<potion.app.Msg>) nee
         potion.cmd.TAB_NEXT | potion.cmd.TAB_PREV => { potion.tabs.step(mut s, id == potion.cmd.TAB_NEXT); s.focus_body(mut c) }
         potion.cmd.COMMENT => potion.talk.begin(mut s, mut c)
         potion.cmd.COMMENTS => if s.is_notion() { potion.talk.on(mut s, .Toggle, mut c) } else { potion.mac.Mac.beep() }
+        _ if id >= potion.cmd.COPY_LINK && id <= potion.cmd.HISTORY => { let on = s.open.clone(); if on == "" { potion.mac.Mac.beep() } else { s.note_command(id, on) } }
         potion.cmd.SEEK => {
             if s.open == "" { potion.mac.Mac.beep(); return }
             potion.seek.open(mut s)
@@ -249,7 +267,11 @@ pub fn run(mut s: potion.app.State, id: i32, mut c: ui.Cmds<potion.app.Msg>) nee
 }
 
 /// After every message.
-pub fn after(mut s: potion.app.State) needs { potion.mac.Mac } {
+pub fn after(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if s.around.move_due { s.around.move_due = false; if s.open != "" { open_quick(mut s, .Move, mut c) } }
+    potion.page.follow(mut s)
+    potion.live.follow(mut s)
+    potion.live.pump(mut s)
     potion.talk.follow(mut s)
     potion.seek.follow(mut s)
 }
@@ -258,6 +280,9 @@ pub fn after(mut s: potion.app.State) needs { potion.mac.Mac } {
 pub fn heard(mut s: potion.app.State, tag: str, code: str, body: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let good = code == "200"
     if tag == "quick" { potion.quick.heard(mut s, good, body) }
+    else if tag.starts_with("copy ") || tag == "printed" || tag.starts_with("links ") || tag.starts_with("past ") || tag.starts_with("then ") { potion.page.heard(mut s, tag, good, body) }
+    else if tag == "news" { potion.live.read(mut s, good, body) }
+    else if tag.starts_with("check ") { potion.live.check(mut s, tag[6..].clone(), code, body) }
     else if tag == "bin" { potion.bin.heard(mut s, good, body) }
     else if tag.starts_with("back ") { potion.bin.back(mut s, tag[5..].clone(), good, body) }
     else if tag.starts_with("wiped ") { potion.bin.wiped(mut s, tag[6..].clone(), good) }
@@ -336,7 +361,24 @@ pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>)
         else { let id = if potion.talk.shown(s, false).is_empty() { "" } else { potion.talk.shown(s, false)[0].id.clone() }; potion.talk.open(mut s, if more == "all" { "" } else { id }, mut c) }
         s.arrange()
     }
-    if what == "bin" { potion.bin.open(mut s, mut c); if more != "" { potion.bin.heard(mut s, true, (try std.sys.Fs.read_text(more)).ok() ?? "") } }
+    if what == "bin" {
+        // Any pages do for a picture of the Trash.
+        potion.bin.open(mut s, mut c)
+        if s.around.bin.clone() is .Some(b) {
+            b.waiting = false
+            for k in 0..std.num.min(s.lib.notes.len(), 14) { let id = s.lib.notes[k].id.clone(); b.rows.push(potion.bin.Row { hit: potion.quick.Hit { at: potion.tabs.spot(s, id), path: potion.quick.path_of(s, id) }, table: "block", can_wipe: k != 2 }) }
+            b.over = .Some((1, potion.bin.buttons().0 + 5.0))
+            s.around.bin = .Some(move b)
+        }
+    }
+    if what == "info" {
+        s.around.page.of = s.open.clone()
+        for k in 0..2u64 { s.around.page.links.push(potion.notion.Glance { note: "n$k", name: "Linked $k" }) }
+        if more == "past" { s.around.page.past = .Some(potion.page.Past { page: s.open.clone(), loading: false, pick: "2", shown: "2", all: [potion.notion.Version { at: s.now.ns, stamp: "1", by: "Ada" }, potion.notion.Version { at: s.now.ns - 90_000_000_000_000, stamp: "2", by: "Ada, Grace" }] }) }
+        else if more == "off" { s.around.live.off = true }
+        else { s.around.page.card = true }
+        s.arrange()
+    }
     if what == "seek" {
         potion.seek.open(mut s)
         if s.around.seek.clone() is .Some(k) { k.field.set(more); s.around.seek = .Some(move k) }

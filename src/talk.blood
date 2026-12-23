@@ -34,7 +34,7 @@ pub enum Msg {
 
 pub const WIDE: f32 = 320.0
 
-pub fn wide(s: potion.app.State) -> f32 { if s.around.talk.open && s.is_notion() { WIDE } else { 0.0 } }
+pub fn wide(s: potion.app.State) -> f32 { if s.around.talk.open && s.is_notion() && s.around.page.past is .None { WIDE } else { 0.0 } }
 
 /// The discussions of the open page, resolved or not.
 pub fn shown(s: potion.app.State, done: bool) -> Vec<potion.notion.Talk> {

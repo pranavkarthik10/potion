@@ -152,7 +152,7 @@ impl std.Default for Drag { fn default() -> Drag { .None } }
 // ---- questions the view asks too
 
 pub fn State.side_w(s: State) -> f32 { if s.side { SIDE } else { 0.0 } }
-pub fn State.body_w(s: State) -> f32 { std.num.max(s.w - s.side_w() - potion.talk.wide(s), 100.0) }
+pub fn State.body_w(s: State) -> f32 { std.num.max(s.w - s.side_w() - potion.around.wide(s), 100.0) }
 pub fn State.body_h(s: State) -> f32 { std.num.max(s.h - s.top_h(), 50.0) }
 /// Height of everything above the page.
 pub fn State.top_h(s: State) -> f32 { potion.tabs.HIGH + CRUMBS + s.banner_h() + (if s.open != "" && s.is_table() { DB_HEAD } else { 0.0 }) }
@@ -171,7 +171,7 @@ pub fn State.why_frozen(s: State) -> str {
     if x.twice { return "This page shows the same synced block twice, so it can only be changed in Notion." }
     if x.away { return if s.net.loaded.contains(m.id) { "This page couldn’t be loaded. It may have been deleted, or Notion can’t be reached." } else { "Loading this page from Notion…" } }
     if x.partial && !s.net.loaded.contains(m.id) { return "Loading the rest of this page from Notion…" }
-    ""
+    potion.page.why_frozen(s, x)
 }
 pub fn State.frozen(s: State) -> bool { s.why_frozen() != "" }
 
@@ -341,11 +341,11 @@ pub fn State.arrange(mut s: State) needs { potion.layout.Metrics } {
         let insets = Map.new<str, potion.shape.Inset>()
         for b in 0..s.ed.blocks.len() { if s.inset(b) is .Some(n) { let _ = insets.put(s.ed.blocks[b].src.clone(), n) } }
         let x = s.lib.live.get_view(s.open)
-        potion.layout.update_in(mut s.lay, s.ed, w, potion.shape.slots(s.ed, x, s.opened, insets, w))
+        potion.layout.update_in(mut s.lay, s.ed, w, potion.page.roomy(s, potion.shape.slots(s.ed, x, s.opened, insets, w)))
         // The caret is never left inside a closed toggle.
         if s.lay.blocks[s.ed.sel.caret.b].hidden {
             if x is .Some(item) { for f in potion.shape.folds_around(item, s.ed.blocks[s.ed.sel.caret.b].src) { let _ = s.opened.put(f.clone(), true) } }
-            potion.layout.update_in(mut s.lay, s.ed, w, potion.shape.slots(s.ed, x, s.opened, insets, w))
+            potion.layout.update_in(mut s.lay, s.ed, w, potion.page.roomy(s, potion.shape.slots(s.ed, x, s.opened, insets, w)))
         }
     }
     s.scroll = clamp(s.scroll, s.content_h() - s.body_h())
@@ -379,6 +379,8 @@ priv fn State.settle(mut s: State) {
 pub fn State.save(mut s: State) -> bool needs { std.sys.Fs } {
     if !s.dirty { return true }
     let .Some(i) = s.index() else { s.dirty = false; return true }
+    // An old version on show is never what gets saved.
+    if potion.page.in_past(s) { s.dirty = false; return true }
     if s.lib.notes[i].notion { potion.sync.save(mut s, i); s.dirty = false; return true }
     let done = if s.lib.notes[i].table {
         try s.lib.write_table(i, s.desk.t, .Some(s.changed_at))
@@ -771,8 +773,9 @@ priv fn State.trash_note(mut s: State, id: str) needs { potion.layout.Metrics, s
 pub fn State.note_command(mut s: State, id: i32, on: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     if on == s.open { let _ = s.save() }
     let .Some(i) = s.lib.index(on) else { potion.mac.Mac.beep(); return }
-    if s.lib.notes[i].notion && id != potion.cmd.EXPORT && id != potion.cmd.REVEAL && !potion.sync.on(s) { potion.mac.Mac.beep(); s.complain("Sign in to Notion first. It’s in the File menu."); return }
+    if s.lib.notes[i].notion && id != potion.cmd.EXPORT && id != potion.cmd.REVEAL && id != potion.cmd.COPY_LINK && id != potion.cmd.INFO && id != potion.cmd.EXPORT_HTML && id != potion.cmd.EXPORT_PDF && !potion.sync.on(s) { potion.mac.Mac.beep(); s.complain("Sign in to Notion first. It’s in the File menu."); return }
     match id {
+        _ if id >= potion.cmd.COPY_LINK && id <= potion.cmd.HISTORY => potion.page.run(mut s, id, on)
         potion.cmd.PIN if s.lib.notes[i].notion => { if !potion.sync.star(mut s, i) { potion.mac.Mac.beep() }; s.list() }
         potion.cmd.ERASE if s.lib.notes[i].notion => if s.lib.notes[i].trashed && potion.bin.sure(s.title_of(i)) { potion.bin.wipe(mut s, potion.tabs.spot(s, on), "block") }
         potion.cmd.RESTORE if s.lib.notes[i].notion => potion.bin.put_back(mut s, potion.tabs.spot(s, on), "block")
@@ -875,7 +878,7 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         potion.cmd.MENU_MORE => {
             if s.index() is .Some(i) {
                 let m = s.lib.notes[i]
-                let got = potion.mac.Mac.menu(potion.cmd.note_menu(m.pinned, m.trashed, m.table, m.notion), s.w - 200.0, BAR + CRUMBS - 6.0)
+                let got = potion.mac.Mac.menu(potion.cmd.note_menu(m.pinned, m.trashed, m.table, m.notion, s.lib.live.get_view(m.id) is .Some(x) && x.locked), s.w - 200.0, BAR + CRUMBS - 6.0)
                 if got != 0 { s.run(got, mut c) }
             }
         }
@@ -1380,7 +1383,7 @@ priv fn State.sidebar(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) need
             if button is .Left && ev.mods.cmd { potion.tabs.aside(mut s, id); return }
             if button is .Left { s.show(id); return }
             let m = s.lib.notes[s.rows[r].note].clone()
-            let got = potion.mac.Mac.menu(potion.cmd.note_menu(m.pinned, m.trashed, m.table, m.notion), ev.x, BAR + 42.0 + ev.y)
+            let got = potion.mac.Mac.menu(potion.cmd.note_menu(m.pinned, m.trashed, m.table, m.notion, s.lib.live.get_view(m.id) is .Some(x) && x.locked), ev.x, BAR + 42.0 + ev.y)
             if got == potion.cmd.SUBPAGE { s.show(id); let end = s.ed.end(); s.ed.go(end, false); s.run(got, mut c) }
             else if got != 0 { s.note_command(got, id) }
         }
@@ -1515,6 +1518,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             s.follow_notion()
             if s.dirty && s.now.ns - s.changed_at > SAVE_AFTER { let _ = s.save() }
             potion.tabs.keep(mut s)
+            potion.page.tick(mut s)
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }
         .Wake => {
@@ -1543,7 +1547,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
     s.catch_up()
     if s.net.quit_at != 0 && s.net.out.is_empty() { c.quit() }
     if s.pics_due { s.want_pics() }
-    potion.around.after(mut s)
+    potion.around.after(mut s, mut c)
 }
 
 /// Edit menu commands go to the search field while it has the keyboard.

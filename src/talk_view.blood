@@ -26,9 +26,11 @@ priv fn talk_side(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
 
 priv fn choice(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, name: str, on: bool, move m: potion.around.Msg) {
     let st = v.style(ui.Style { radius: 6.0, bg: .Some(if on { p.ink.well } else { ui.Color.clear() }), hover_bg: .Some(if on { p.ink.well } else { p.ink.hover }) })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: st, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => label(mut v, "t", name, .Hug, if on { p.ink.text } else { p.ink.soft }, 13.0, ui.FACE_MEDIUM) }
-    v.on_click(.Around { m: move m })
-    v.describe(0, name)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: st, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        v.on_click(.Around { m: move m })
+        v.describe(0, name)
+        label(mut v, "t", name, .Hug, if on { p.ink.text } else { p.ink.soft }, 13.0, ui.FACE_MEDIUM)
+    }
 }
 
 /// The words a comment is about, beside Notion's yellow.
@@ -46,6 +48,7 @@ priv fn talk_card(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t
     let on = s.around.talk.on == t.id
     let st = v.style(ui.Style { bg: .Some(p.ink.card), radius: 8.0, border_w: 1.0, border: .Some(if on { p.ink.accent.with_alpha(0.6) } else { p.ink.rule }), hover_border: .Some(if on { p.ink.accent } else { p.ink.faint }) })
     v.col_at("card", i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: st, pad: ui.Insets { left: 12.0, top: 10.0, right: 10.0, bottom: 10.0 } }) { mut v =>
+        if !t.done { v.on_click(.Around { m: .Talk { m: .Pick { id: t.id.clone() } } }) }
         v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
             if t.about != "" { about(p, mut v, t.about) } else { label(mut v, "on", if s.lib.live.get_view(s.open) is .Some(x) && x.raw == t.block { "On this page" } else { block_words(s, t.block) }, .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR) }
             if potion.sync.on(s) { small(mut v, p, "ok", if t.done { "arrow.uturn.backward" } else { "checkmark.circle" }, if t.done { "Reopen" } else { "Resolve" }, .Talk { m: .Resolve { id: t.id.clone(), done: !t.done } }) }
@@ -53,7 +56,6 @@ priv fn talk_card(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t
         for k in 0..t.notes.len() { remark(s, p, mut v, t, k) }
         if !t.missing.is_empty() { label(mut v, "more", if t.missing.len() == 1 { "Loading a comment…" } else { "Loading ${t.missing.len()} comments…" }, .Fill, p.ink.faint, 13.0, ui.FACE_REGULAR) }
     }
-    if !t.done { v.on_click(.Around { m: .Talk { m: .Pick { id: t.id.clone() } } }) }
 }
 
 priv fn block_words(s: potion.app.State, src: str) -> str {
@@ -94,9 +96,11 @@ priv fn talk_write(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) 
             v.text_field("q", if t.change != "" { "Edit comment" } else if t.on != "" { "Reply…" } else { "Add a comment…" }, t.field, ui.FieldSpec { h: .Fixed(30.0), style: field }, { move change => .Around { m: .Talk { m: .Field { change: move change } } } })
             let ready = t.field.value.trim() != ""
             let st = v.style(ui.Style { radius: 13.0, bg: .Some(if ready { p.ink.accent } else { p.ink.well }) })
-            v.row("send", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: st }) { mut v => v.system_symbol("i", "arrow.up", 16.0, 12.0, 2, ui.IconTint.Color { color: if ready { p.ink.on_accent } else { p.ink.faint } }) }
-            v.on_click(.Around { m: .Talk { m: .Send } })
-            v.describe(0, "Send")
+            v.row("send", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: st }) { mut v =>
+                v.on_click(.Around { m: .Talk { m: .Send } })
+                v.describe(0, "Send")
+                v.system_symbol("i", "arrow.up", 16.0, 12.0, 2, ui.IconTint.Color { color: if ready { p.ink.on_accent } else { p.ink.faint } })
+            }
         }
         if s.around.field == .Talk {
             v.key(.Enter, ui.Mods {}, .Around { m: .Talk { m: .Send } })

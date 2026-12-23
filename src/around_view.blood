@@ -38,10 +38,10 @@ priv fn strip(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
 priv fn arrow(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, symbol: str, name: str, on: bool, id: i32) {
     let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(if on { p.ink.hover } else { ui.Color.clear() }) })
     v.row(key, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        if on { v.on_click(.Cmd { id }) }
+        v.describe(0, name)
         v.system_symbol("i", symbol, 20.0, 14.0, 1, ui.IconTint.Color { color: if on { p.ink.soft } else { p.ink.faint.with_alpha(0.6) } })
     }
-    if on { v.on_click(.Cmd { id }) }
-    v.describe(0, name)
 }
 
 priv fn over_tab(s: potion.app.State, i: u64) -> bool {
@@ -82,6 +82,7 @@ priv fn tab_marks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i
 priv fn panels(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     if s.around.quick is .Some(q) { quick(s, p, mut v, q) }
     if s.around.bin is .Some(q) { bin(s, p, mut v, q) }
+    if s.around.page.card && s.open != "" { page_card(s, p, mut v) }
 }
 
 priv fn quick(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: potion.quick.Panel) {
@@ -90,8 +91,10 @@ priv fn quick(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: po
     let w = potion.quick.WIDE
     v.stack("quick", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
         let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, if p.dark { 0.45 } else { 0.18 })) })
-        v.stack("shade", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), style: shade }) { mut v => v.spacer("sp", .Fill, .Fill) }
-        v.on_click(.Around { m: .Shut })
+        v.stack("shade", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), style: shade }) { mut v =>
+            v.on_click(.Around { m: .Shut })
+            v.spacer("sp", .Fill, .Fill)
+        }
         v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
             let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 12.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.28, clip_children: true })
             v.col("panel", ui.Box { w: .Fixed(w), h: .Fixed(potion.quick.FIELD + list + potion.quick.FOOT + 4.0), style: st }) { mut v =>
@@ -239,7 +242,9 @@ priv fn seek(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
 /// A small round button of a panel.
 priv fn small(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, symbol: str, name: str, move m: potion.around.Msg) {
     let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover), pressed_bg: .Some(p.ink.well) })
-    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v => v.system_symbol("i", symbol, 18.0, 12.0, 1, ui.IconTint.Color { color: p.ink.soft }) }
-    v.on_click(.Around { m: move m })
-    v.describe(0, name)
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(.Around { m: move m })
+        v.describe(0, name)
+        v.system_symbol("i", symbol, 18.0, 12.0, 1, ui.IconTint.Color { color: p.ink.soft })
+    }
 }

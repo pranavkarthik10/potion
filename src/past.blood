@@ -1,0 +1,99 @@
+/// Old versions of a page, and the pages that link to one, out of Notion's answers.
+namespace potion.notion
+
+pub struct Version { pub at: i64 = 0, pub stamp: str = "", pub by: str = "" }
+
+/// How many blocks are in a block, and what kind it is. Empty when it isn't known.
+pub fn Over.kids(o: Over, id: str) -> u64 { if o.at.lookup("b $id") is .Some(k) { list_of(o.recs[k].kids).len() } else { 0 } }
+pub fn Over.kind(o: Over, id: str) -> str { if o.at.lookup("b $id") is .Some(k) { o.recs[k].kind.clone() } else { "" } }
+pub fn Over.name_of(o: Over, user: str) -> str { if o.at.lookup("u $user") is .Some(k) { o.recs[k].name.clone() } else { "" } }
+
+pub fn versions(answer: str, known: Over) -> Vec<Version> {
+    let out: Vec<Version> = []
+    let _: Option<()> = try versions_in(answer, known, mut out)
+    out
+}
+
+priv fn versions_in(answer: str, known: Over, mut out: Vec<Version>) fails { std.json.Bad } {
+    let .Some(all) = std.json.Cursor.new(answer).opt_field("snapshots")? else { return }
+    let each = all
+    while each.next_elem()? is .Some(r) {
+        let v = Version { stamp: r.str_or("timestamp", "")? }
+        v.at = ((try std.num.parse_f64(v.stamp)).ok() ?? 0.0).to_i64() * 1_000_000
+        if r.opt_field("authors")? is .Some(who) {
+            if who.kind()? is .Array {
+                let some = who
+                while some.next_elem()? is .Some(a) {
+                    if !(a.kind()? is .Object) { continue }
+                    let name = known.name_of(a.str_or("id", "")?)
+                    if name != "" { if v.by != "" { v.by.push(", ") }; v.by.push(name) }
+                }
+            }
+        }
+        if v.at > 0 { out.push(move v) }
+    }
+}
+
+/// The page as it was, from the answer with one version in it. Names of people come from what is known now.
+pub fn past_item(answer: str, known: Over, raw: str) -> Option<Item> {
+    let body: Option<str> = try past_in(answer)
+    let .Some(text) = body else { return .None }
+    let old = Over {}
+    let _ = old.absorb(text)
+    for r in known.recs { if r.t == "u" { let key = "u ${r.id}"; if !old.at.contains(key) { let _ = old.at.put(move key, old.recs.len()); old.recs.push(r.clone()) } } }
+    for x in gather("", old, [raw.clone()]).items { if x.raw == raw { return .Some(x.clone()) } }
+    .None
+}
+
+priv fn past_in(answer: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(answer).field("contentMap")?
+    "{\"recordMap\":${std.text.from_utf8_lossy(c.raw()?)}}"
+}
+
+/// The pages a page is linked from, each once.
+pub fn linking(answer: str) -> Vec<Glance> {
+    let over = Over {}
+    let _ = over.absorb(answer)
+    let from: Vec<str> = []
+    let _: Option<()> = try linking_in(answer, mut from)
+    let out: Vec<Glance> = []
+    for id in from {
+        let at = id.clone()
+        for _ in 0..60 {
+            let .Some(k) = over.at.lookup("b $at") else { break }
+            let r = over.recs[k].clone()
+            if r.dead { break }
+            let .Some(g) = over.glance(at) else { break }
+            if g.page { if !out.any({ o => o.note == g.note }) { g.up = at.clone(); out.push(move g) }; break }
+            at = r.up.clone()
+        }
+    }
+    out
+}
+
+priv fn linking_in(answer: str, mut out: Vec<str>) fails { std.json.Bad } {
+    let .Some(all) = std.json.Cursor.new(answer).opt_field("backlinks")? else { return }
+    let each = all
+    while each.next_elem()? is .Some(r) { if r.opt_field("mentioned_from")? is .Some(m) { let id = m.str_or("block_id", "")?; if id != "" { out.push(move id) } } }
+}
+
+// ---- what live.blood asks of a record
+
+priv fn letter(table: str) -> str { match table { "collection" => "c", "collection_view" => "v", "discussion" => "d", "comment" => "m", "notion_user" => "u", _ => "b" } }
+
+/// The version a record is here in, or -1.
+pub fn Over.version(o: Over, table: str, id: str) -> i64 { if o.at.lookup("${letter(table)} $id") is .Some(k) { o.recs[k].ver } else { -1 } }
+pub fn Over.is_dead(o: Over, id: str) -> bool { if o.at.lookup("b $id") is .Some(k) { o.recs[k].dead } else { false } }
+pub fn Over.parent_of(o: Over, id: str) -> str { if o.at.lookup("b $id") is .Some(k) { if o.recs[k].within == "block" { o.recs[k].up.clone() } else { "" } } else { "" } }
+/// A block's text as Notion wrote it.
+pub fn Over.title_of(o: Over, id: str) -> str {
+    let .Some(k) = o.at.lookup("b $id") else { return "" }
+    if o.recs[k].props == "" { return "" }
+    let got: Option<str> = try raw_of(std.json.Cursor.new(o.recs[k].props), "title")
+    got ?? ""
+}
+pub fn Over.unknown_kids(o: Over, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if o.at.lookup("b $id") is .Some(k) { for kid in list_of(o.recs[k].kids) { if !o.at.contains("b $kid") { out.push(kid.clone()) } } }
+    out
+}

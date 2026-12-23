@@ -7,8 +7,10 @@ priv fn bin(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: poti
     let (x, y) = potion.bin.place(s, tall)
     v.stack("bin", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
         let shade = v.style(ui.Style { overlay: true })
-        v.stack("shade", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), style: shade }) { mut v => v.spacer("sp", .Fill, .Fill) }
-        v.on_click(.Around { m: .Shut })
+        v.stack("shade", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), style: shade }) { mut v =>
+            v.on_click(.Around { m: .Shut })
+            v.spacer("sp", .Fill, .Fill)
+        }
         v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
             let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 12.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 32.0, shadow_dy: 10.0, shadow_alpha: 0.24, clip_children: true })
             v.col("panel", ui.Box { w: .Fixed(potion.bin.WIDE), h: .Fixed(tall), style: st }) { mut v =>

@@ -121,10 +121,12 @@ pub fn draw(s: potion.app.State, mut v: ui.View<potion.app.Msg>) {
                 // Beside the text and not inside it, or the text would take its clicks.
                 if s.slash is .Some(open) { slash(s, p, mut v, open) }
                 if s.shows_tools() { tools(s, p, mut v) }
+                page_links(s, p, mut v)
                 seek(s, p, mut v)
             }
         }
         if potion.talk.wide(s) > 0.0 { talk_side(s, p, mut v) }
+        if s.around.page.past is .Some(h) { past_side(s, p, mut v, h) }
     }
 }
 
@@ -273,7 +275,9 @@ priv fn toolbar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
                 gap(mut v, "g2", 8.0)
                 word_button(mut v, p, "erase", "Delete Forever…", potion.cmd.ERASE)
             } else {
-                label(mut v, "when", if s.dirty || !s.net.out.is_empty() { "Saving…" } else { "Edited ${potion.when.brief(s.now, m.updated)}" }, .Hug, p.ink.soft, 13.0, ui.FACE_REGULAR)
+                let trouble = potion.live.trouble(s)
+                if trouble != "" { v.system_symbol("cloud", "icloud.slash", 18.0, 12.5, 1, ui.IconTint.Color { color: p.ink.soft }); gap(mut v, "g4", 5.0) }
+                label(mut v, "when", if trouble != "" { trouble } else if s.dirty || !s.net.out.is_empty() { "Saving…" } else { "Edited ${potion.when.brief(s.now, m.updated)}" }, .Hug, p.ink.soft, 13.0, ui.FACE_REGULAR)
                 gap(mut v, "g3", 8.0)
                 if m.notion { tool(mut v, p, "talk", if potion.talk.count(s) > 0 { "text.bubble.fill" } else { "text.bubble" }, "Comments", s.around.talk.open, potion.cmd.COMMENTS) }
                 tool(mut v, p, "star", if m.pinned { "star.fill" } else { "star" }, if m.pinned { "Remove from Favorites" } else { "Add to Favorites" }, false, potion.cmd.PIN)

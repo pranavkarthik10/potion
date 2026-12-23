@@ -4,7 +4,7 @@ namespace potion.sync
 
 /// One save, waiting its turn. Notion takes all of its operations or none.
 @derive(std.Json)
-pub struct Tx { page: str = "", space: str = "", request: str = "", id: str = "", ops: Vec<str> = [] }
+pub struct Tx { page: str = "", space: str = "", request: str = "", id: str = "", ops: Vec<str> = [], bases: Vec<potion.live.Base> = [] }
 
 /// What has to outlive the app: who we are, and edits Notion hasn't had yet.
 @derive(std.Json)
@@ -103,10 +103,13 @@ pub fn save(mut s: potion.app.State, i: u64) needs { std.sys.Fs } {
         else { for k in 0..s.ed.blocks.len() { s.ed.blocks[k].src = next.blocks[k].src.clone() } }
     }
     let space = next.space.clone()
+    let bases = potion.live.bases(mut s, x, ops)
     let _ = s.net.hoped.put(id.clone(), next.print)
     s.lib.notes[i].seen_at = 1
     s.lib.put_live(move next)
+    let had = s.net.out.len()
     send(mut s, id, space, move ops)
+    if s.net.out.len() > had && !bases.is_empty() { s.net.out[had].bases = move bases; keep(mut s) }
 }
 
 priv fn post(name: str, body: str, tag: str) -> bool needs { potion.mac.Mac } { potion.mac.Mac.notion_post(name, body, tag) }
@@ -115,7 +118,8 @@ priv fn post(name: str, body: str, tag: str) -> bool needs { potion.mac.Mac } { 
 pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
     if !on(s) { return }
     let now = s.now.ns
-    if !s.net.busy && !s.net.out.is_empty() && now >= s.net.retry_at {
+    if s.around.live.off { return }
+    if !s.net.busy && !s.net.out.is_empty() && now >= s.net.retry_at && potion.live.ready(mut s) {
         let t = s.net.out[0].clone()
         s.net.busy = post("saveTransactionsFanout", potion.push.envelope(t.request, t.id, t.space, t.ops), "save")
     }
@@ -128,9 +132,15 @@ pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
         s.net.syncing = post("syncRecordValues", "{\"requests\":[$all]}", "sync")
     }
     let last = s.net.loaded.lookup(s.open) ?? 0
-    if s.net.want == "" && s.focused && s.is_notion() && now - last > LOOK_AGAIN * SECOND { s.net.want = s.open.clone() }
+    if s.net.want == "" && s.focused && s.is_notion() && now - last > (if s.around.live.open && !s.is_table() { 60 } else { LOOK_AGAIN }) * SECOND { s.net.want = s.open.clone() }
     if s.net.want != "" && !s.net.loading && now >= s.net.load_at { load(mut s) }
 }
+
+/// Has a record read again once every edit is in, when a change to it isn't in the edits themselves.
+pub fn recheck(mut s: potion.app.State, table: str, id: str, space: str) { if id != "" && !s.net.touched.any({ x => x.1 == id }) { s.net.touched.push((table.clone(), id.clone(), space.clone())) } }
+
+/// The record of a workspace's sidebar, or empty.
+pub fn view_of(s: potion.app.State, space: str) -> str { if s.net.views.find_index({ v => v.0 == space }) is .Some(k) { s.net.views[k].1.clone() } else { "" } }
 
 // ---- reading
 
@@ -234,16 +244,50 @@ priv fn saved(mut s: potion.app.State, code: str, body: str) needs { std.sys.Fs 
         keep(mut s)
         return
     }
-    if code == "401" {
-        s.notice = "Notion wants you to sign in again. Your changes are kept and will be sent after that."
-        s.net.retry_at = s.now.ns + 60 * SECOND
-        return
-    }
+    if code == "401" { sign_in_again(mut s); return }
     if (code == "400" || code == "403" || code == "404" || code == "413") && !body.contains("\"retryable\":true") { refused(mut s); return }
+    later(mut s)
+}
+
+/// Tries again a while from now.
+pub fn later(mut s: potion.app.State) {
     s.net.tries += 1
     s.net.retry_at = s.now.ns + wait(s.net.tries)
-    s.notice = "Couldn’t reach Notion. Your changes are kept and will be sent when it answers."
+    // Once may be nothing. The toolbar says so from the second time on.
+    potion.live.recheck(mut s)
 }
+
+pub fn sign_in_again(mut s: potion.app.State) {
+    s.notice = "Notion wants you to sign in again. Your changes are kept and will be sent after that."
+    s.net.retry_at = s.now.ns + 60 * SECOND
+    potion.live.recheck(mut s)
+}
+
+pub fn Net.struggling(n: Net) -> bool { n.tries > 1 && !n.out.is_empty() }
+
+/// Nothing is being sent or read back.
+pub fn quiet(s: potion.app.State) -> bool { s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() }
+
+/// The network is back.
+pub fn again(mut s: potion.app.State) {
+    s.net.tries = 0
+    s.net.retry_at = 0
+    s.net.sync_at = 0
+    potion.live.recheck(mut s)
+    reload(mut s, 0)
+}
+
+/// Reads the open page from the servers again, some seconds from now.
+pub fn reload(mut s: potion.app.State, after: i64) {
+    if s.net.want != "" || !s.is_notion() { return }
+    let last = s.net.loaded.lookup(s.open) ?? 0
+    s.net.want = s.open.clone()
+    s.net.load_at = std.num.max(s.now.ns + after * SECOND, if after == 0 { 0 } else { last + 3 * SECOND })
+}
+
+/// What a page reads back as is no longer known.
+pub fn expect_other(mut s: potion.app.State, page: str) { let _ = s.net.hoped.remove(page) }
+pub fn keep_out(mut s: potion.app.State) needs { std.sys.Fs } { keep(mut s) }
 
 /// Notion won't take an edit. The page goes back to what Notion has, and what was typed is kept as a note.
 priv fn refused(mut s: potion.app.State) needs { std.sys.Fs } {
@@ -298,6 +342,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
     let tag = head[0..gap].clone()
     let code = head[std.num.min(gap + 1, head.len())..].clone()
     let good = code == "200"
+    if tag == "live" || tag == "net" { potion.live.heard(mut s, tag, body); return }
     if tag == "who" {
         if !good {
             if code != "0" { s.notice = "Notion didn’t accept this sign-in ($code)." }
@@ -355,11 +400,12 @@ priv fn settled(s: potion.app.State) -> bool {
 
 /// Whether the notes can be brought up to date without getting in the way of an edit.
 pub fn calm(s: potion.app.State) -> bool {
-    s.net.stale && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.dirty && s.edit is .None && s.slash is .None && s.composing == 0 && s.drag == potion.app.Drag.None
+    s.net.stale && !potion.page.in_past(s) && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.dirty && s.edit is .None && s.slash is .None && s.composing == 0 && s.drag == potion.app.Drag.None
 }
 
 pub fn fresh_items(mut s: potion.app.State) -> Vec<str> {
     s.net.stale = false
+    s.around.live.sent = Map.new()
     let changed = s.lib.set_live(potion.notion.gather(s.net.local, s.net.over, s.net.keep).items)
     for m in mut s.lib.notes { if m.notion { if s.lib.live.lookup(m.id) is .Some(x) { m.pinned = s.net.stars.contains(x.block.id) } } }
     changed

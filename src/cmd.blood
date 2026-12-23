@@ -68,6 +68,14 @@ pub const SEEK: i32 = 358
 pub const SEEK_NEXT: i32 = 359
 pub const TAB_1: i32 = 360
 pub const SEEK_PREV: i32 = 369
+pub const COPY_LINK: i32 = 372
+pub const DUPLICATE: i32 = 373
+pub const MOVE_TO: i32 = 374
+pub const LOCK: i32 = 375
+pub const INFO: i32 = 376
+pub const EXPORT_HTML: i32 = 377
+pub const EXPORT_PDF: i32 = 378
+pub const HISTORY: i32 = 379
 pub const COMMENT: i32 = 370
 pub const COMMENTS: i32 = 371
 
@@ -138,7 +146,16 @@ pub fn bar() -> str {
     line(mut m, SIGN_OUT, "", "", "Sign Out of Notion", "")
     m.push("-\n")
     line(mut m, PIN, "", "", "Add to or Remove from Favorites", "")
-    line(mut m, EXPORT, "", "cs:e", "Export…", "")
+    line(mut m, COPY_LINK, "", "c:l", "Copy Link to Page", "")
+    line(mut m, DUPLICATE, "", "", "Duplicate Page", "")
+    line(mut m, MOVE_TO, "", "cs:p", "Move Page To…", "")
+    line(mut m, INFO, "", "", "Page Info", "")
+    line(mut m, HISTORY, "", "", "Page History", "")
+    m.push(">Export\n")
+    line(mut m, EXPORT, "", "cs:e", "Markdown or Text…", "")
+    line(mut m, EXPORT_HTML, "", "", "HTML…", "")
+    line(mut m, EXPORT_PDF, "", "", "PDF…", "")
+    m.push("<\n")
     line(mut m, REVEAL, "", "cs:r", "Show in Finder", "")
     m.push("-\n")
     line(mut m, TRASH, "", "", "Move to Trash", "")
@@ -240,7 +257,7 @@ pub fn text_menu(selected: bool, link: bool, on: u8, k: potion.doc.Kind) -> str 
 }
 
 /// The pop-up behind the … button, also shown for a right-click on a note in the list.
-pub fn note_menu(pinned: bool, trashed: bool, table: bool, notion: bool) -> str {
+pub fn note_menu(pinned: bool, trashed: bool, table: bool, notion: bool, locked: bool) -> str {
     let m: str = ""
     if trashed {
         line(mut m, RESTORE, "", "", "Restore", "arrow.uturn.backward")
@@ -250,7 +267,18 @@ pub fn note_menu(pinned: bool, trashed: bool, table: bool, notion: bool) -> str 
     line(mut m, PIN, "", "", if pinned { "Remove from Favorites" } else { "Add to Favorites" }, if pinned { "star.slash" } else { "star" })
     if !table { line(mut m, SUBPAGE, "", "", "New Page Inside This One", "document.badge.plus") }
     m.push("-\n")
-    line(mut m, EXPORT, "", "", if table { "Export as Text…" } else { "Export as Markdown…" }, "square.and.arrow.up")
+    if notion { line(mut m, COPY_LINK, "", "", "Copy Link", "link") }
+    line(mut m, DUPLICATE, "", "", "Duplicate", "plus.square.on.square")
+    line(mut m, MOVE_TO, "", "", "Move To…", "arrow.turn.up.right")
+    if notion && !table { line(mut m, LOCK, "", "", if locked { "Unlock Page" } else { "Lock Page" }, if locked { "lock.open" } else { "lock" }) }
+    m.push("-\n")
+    line(mut m, INFO, "", "", "Page Info", "info.circle")
+    if notion && !table { line(mut m, HISTORY, "", "", "Page History", "clock.arrow.circlepath") }
+    m.push(">Export\n")
+    line(mut m, EXPORT, "", "", if table { "Text…" } else { "Markdown…" }, "")
+    line(mut m, EXPORT_HTML, "", "", "HTML…", "")
+    line(mut m, EXPORT_PDF, "", "", "PDF…", "")
+    m.push("<\n")
     if notion { line(mut m, REVEAL, "", "", "Open in Notion", "arrow.up.forward.app") } else { line(mut m, REVEAL, "", "", "Show in Finder", "folder") }
     m.push("-\n")
     line(mut m, TRASH, "", "", "Delete", "trash")
