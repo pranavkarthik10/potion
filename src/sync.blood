@@ -65,6 +65,8 @@ pub struct Net {
     /// A save is on its way.
     busy: bool = false
     tries: u64 = 0
+    /// How often Notion was asked in vain whose session this is. Nothing is sent before it says.
+    unheard: u64 = 0
     retry_at: i64 = 0
     /// Records changed by saves that went through, to be read back: table, id, workspace.
     touched: Vec<(str, str, str)> = []
@@ -418,7 +420,7 @@ pub fn sign_in_again(mut s: potion.app.State) {
     potion.live.recheck(mut s)
 }
 
-pub fn Net.struggling(n: Net) -> bool { n.tries > 1 && !n.out.is_empty() }
+pub fn Net.struggling(n: Net) -> bool { (n.tries > 1 || (n.doubt && n.unheard > 1)) && !n.out.is_empty() }
 
 /// Nothing is being sent or read back.
 pub fn quiet(s: potion.app.State) -> bool { s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() }
@@ -518,9 +520,11 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
     if tag == "who" {
         if !good {
             if code == "401" { sign_in_again(mut s) } else if code != "0" { s.notice = "Notion didn’t accept this sign-in ($code)." }
+            if code == "0" { s.net.unheard += 1 }
             if s.net.doubt { s.around.live.who_at = s.now.ns + (if code == "0" { 5 } else { 60 }) * SECOND }
             return
         }
+        s.net.unheard = 0
         let first = s.net.user == ""
         let one: Option<str> = try who_in(body)
         let id = one ?? ""

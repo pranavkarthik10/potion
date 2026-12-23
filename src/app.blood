@@ -118,6 +118,8 @@ pub struct State {
     notion_print: u64 = 0
     pub net: potion.sync.Net = potion.sync.Net {}
     pub signed_in: bool = false
+    /// The saved session is still being looked for, so nobody is signed out yet.
+    pub looking: bool = false
 
     pub side: bool = true
     pub trash: bool = false
@@ -213,7 +215,14 @@ pub fn State.body_w(s: State) -> f32 { std.num.max(s.w - s.side_w() - potion.aro
 pub fn State.body_h(s: State) -> f32 { std.num.max(s.h - s.top_h(), 50.0) }
 /// Height of everything above the page.
 pub fn State.top_h(s: State) -> f32 { potion.strip.HIGH + CRUMBS + s.banner_h() + (if s.open != "" && s.is_table() { s.db_head() } else { 0.0 }) }
-pub fn State.banner_h(s: State) -> f32 { if s.notice != "" || s.frozen() || potion.templates.hint(s) != "" { 36.0 } else { 0.0 } }
+/// What the strip above the page says, or empty when there is none.
+pub fn State.banner(s: State) -> str {
+    if s.notice != "" { return s.notice.clone() }
+    if s.looking && !s.signed_in && s.is_notion() { return "" }
+    let why = s.why_frozen()
+    if why != "" { why } else { potion.templates.hint(s) }
+}
+pub fn State.banner_h(s: State) -> f32 { if s.banner() != "" { 36.0 } else { 0.0 } }
 pub fn State.index(s: State) -> Option<u64> { if s.open == "" { .None } else { s.lib.index(s.open) } }
 pub fn State.is_table(s: State) -> bool { if s.index() is .Some(i) { s.lib.notes[i].table } else { false } }
 pub fn State.is_notion(s: State) -> bool { if s.index() is .Some(i) { s.lib.notes[i].notion } else { false } }
@@ -789,6 +798,7 @@ priv fn State.hear_notion(mut s: State) needs { potion.layout.Metrics, potion.ma
     // The session is found a moment after the first pictures were asked for.
     if ready && !s.signed_in { s.pics_again() }
     s.signed_in = ready
+    s.looking = !ready && !potion.mac.Mac.notion_looked()
     while potion.mac.Mac.notion_reply() is .Some(r) { potion.sync.heard(mut s, r) }
     while potion.mac.Mac.store("reply", "", "", "", "") is .Some(r) { potion.copy.told(mut s, r) }
 }

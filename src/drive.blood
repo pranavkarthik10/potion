@@ -194,6 +194,7 @@ pub layer Agrees: potion.mac.Mac {
     fn title_bar(_clicks: u32) {}
     fn query(_path: str, _sql: str) -> potion.mac.Rows { .Missing }
     fn notion_ready() -> bool { false }
+    fn notion_looked() -> bool { true }
     fn notion_sign_in() {}
     fn notion_sign_out() {}
     fn notion_post(_name: str, _body: str, _tag: str) -> bool { false }

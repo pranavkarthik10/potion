@@ -499,7 +499,7 @@ pub fn far(s: potion.app.State, j: Job) -> f32 {
 
 /// What it is doing, in a line.
 pub fn doing(s: potion.app.State, j: Job) -> str {
-    if !potion.sync.on(s) { return "Waiting until you sign in again." }
+    if !s.looking && !potion.sync.on(s) { return "Waiting until you sign in again." }
     if potion.sync.stuck(s) { return "Notion can’t be reached. The rest is sent when it can." }
     if j.queued && !s.net.files.is_empty() { return "Sending pictures and files, ${s.net.files.len()} to go…" }
     if j.queued { return "Sending the last of it to Notion…" }

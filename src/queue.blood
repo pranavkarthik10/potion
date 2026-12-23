@@ -279,7 +279,7 @@ pub fn send_note(mut s: potion.app.State, space: str, move ops: Vec<str>, ups: [
 }
 
 /// Whether sending was tried and didn’t work, and is to be tried again.
-pub fn stuck(s: potion.app.State) -> bool { s.net.tries > 0 && !s.net.out.is_empty() }
+pub fn stuck(s: potion.app.State) -> bool { (s.net.tries > 0 || s.around.live.off || (s.net.doubt && s.net.unheard > 0)) && !s.net.out.is_empty() }
 
 /// Queues many saves at once, in order, on disk together. `ups` is what has to be there for the first.
 pub fn send_all(mut s: potion.app.State, page: str, space: str, move saves: Vec<Vec<str>>, ups: [str]) needs { std.sys.Fs } {

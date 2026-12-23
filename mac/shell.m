@@ -559,6 +559,7 @@ static int32_t run_sql(NSString *file, NSString *query, NSData **got) {
 // Goes up with each sign-out, and is set while its cookies are being deleted.
 @property(assign) NSUInteger turn;
 @property(assign) BOOL leaving;
+@property(assign) BOOL looked;
 // The turn that began with the last sign-out.
 @property(assign) NSUInteger out;
 // The session's token, and whether it was replaced by another one the app hasn't heard of yet.
@@ -619,7 +620,8 @@ static BOOL notion_host(NSString *h) {
                 }
             }
             if (self.host && self.window) [self.window close];
-            if (was != (self.host != nil)) wake();
+            if (was != (self.host != nil) || !self.looked) wake();
+            self.looked = YES;
         }
     }];
 }
@@ -714,6 +716,8 @@ int32_t rn_notion_ready(void) {
         return g_notion.host != nil;
     }
 }
+// Whether the saved session has been looked for yet: 1 or 0.
+int32_t rn_notion_looked(void) { return g_notion.looked; }
 void rn_notion_sign_in(void) {
     @autoreleasepool {
         (void)rn_notion_ready();

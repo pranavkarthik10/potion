@@ -18,6 +18,7 @@ pub extern service Sys {
     fn beep() = "rn_beep"
     fn sql(path: [u8], query: [u8]) -> i32 = "rn_sql"
     fn notion_ready() -> i32 = "rn_notion_ready"
+    fn notion_looked() -> i32 = "rn_notion_looked"
     fn notion_sign_in() = "rn_notion_sign_in"
     fn notion_sign_out() = "rn_notion_sign_out"
     fn notion_post(name: [u8], body: [u8], tag: [u8]) -> i32 = "rn_notion_post"
@@ -76,6 +77,8 @@ pub service Mac {
     /// Reads another app's SQLite file, without being able to change it.
     fn query(path: str, sql: str) -> Rows
     fn notion_ready() -> bool
+    /// Whether the saved session has been looked for. Until then, no session means nothing.
+    fn notion_looked() -> bool
     fn notion_sign_in()
     fn notion_sign_out()
     /// Asks one of Notion's own endpoints. `notion_reply` gives the answer later, under `tag`.
@@ -170,6 +173,7 @@ pub layer Mac.Live: Mac needs { Sys } {
         if r == 1 { .Got(result()) } else if r == 0 { .Missing } else { .Failed(result()) }
     }
     fn notion_ready() -> bool { Sys.notion_ready() == 1 }
+    fn notion_looked() -> bool { Sys.notion_looked() == 1 }
     fn notion_sign_in() { Sys.notion_sign_in() }
     fn notion_sign_out() { Sys.notion_sign_out() }
     fn notion_post(name: str, body: str, tag: str) -> bool { Sys.notion_post(name, body, tag) == 1 }
@@ -225,6 +229,7 @@ pub layer Mac.Absent: Mac {
     fn title_bar(_clicks: u32) {}
     fn query(_path: str, _sql: str) -> Rows { .Missing }
     fn notion_ready() -> bool { false }
+    fn notion_looked() -> bool { true }
     fn notion_sign_in() {}
     fn notion_sign_out() {}
     fn notion_post(_name: str, _body: str, _tag: str) -> bool { false }
