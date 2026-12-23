@@ -107,6 +107,8 @@ pub struct Item {
     pub dead: bool = false
     /// Made here, and not yet in Notion.
     pub fresh: bool = false
+    /// Known by name only, and asked for.
+    pub away: bool = false
     pub parent: str = ""
     pub made: i64 = 0
     pub edited: i64 = 0
@@ -218,6 +220,26 @@ priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.
 /// The records of ids that are known, as `(table, id)`, to ask the servers about.
 pub fn Over.table_of(o: Over, id: str) -> str {
     if !(o.at.lookup("c $id") is .None) { "collection" } else if !(o.at.lookup("v $id") is .None) { "collection_view" } else { "block" }
+}
+
+/// What one record says about itself, for a list of search results.
+pub struct Glance { pub note: str = "", pub name: str = "", pub icon: str = "", pub up: str = "", pub space: str = "", pub table: bool = false, pub page: bool = false, pub hide: bool = false, pub edited: i64 = 0 }
+
+pub fn Over.glance(o: Over, id: str) -> Option<Glance> {
+    if o.at.lookup("c $id") is .Some(k) {
+        let r = o.recs[k].clone()
+        return .Some(Glance { note: note_id(id), name: bare(std.json.Cursor.new(r.name)), icon: r.icon.clone(), up: r.up.clone(), space: r.space.clone(), table: true, page: true, edited: r.edited })
+    }
+    let .Some(k) = o.at.lookup("b $id") else { return .None }
+    let r = o.recs[k].clone()
+    let g = Glance { note: note_id(id), name: bare_title(r.props), icon: said(r.format, "page_icon"), up: r.up.clone(), space: r.space.clone(), page: r.kind == "page", hide: r.hide, edited: r.edited }
+    if r.kind == "collection_view" || r.kind == "collection_view_page" {
+        let coll = Index.shown(Index {}, r)
+        g.table = true
+        g.page = true
+        if coll != "" { g.note = note_id(coll); if o.glance(coll) is .Some(c) { if c.name != "" { g.name = c.name.clone() }; if c.icon != "" { g.icon = c.icon.clone() } } }
+    }
+    .Some(move g)
 }
 
 /// One setting out of a block's format.

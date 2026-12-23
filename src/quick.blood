@@ -1,0 +1,355 @@
+/// Quick find: pages by name and by what is in them. What is on this Mac answers at once, and
+/// Notion's own search follows.
+namespace potion.quick
+
+/// A line in the panel. `name_on` and `snip_on` are the bytes that matched.
+pub struct Hit {
+    pub at: potion.tabs.Spot
+    pub path: str = ""
+    pub snip: str = ""
+    pub name_on: Vec<(u64, u64)> = []
+    pub snip_on: Vec<(u64, u64)> = []
+    pub when: i64 = 0
+    pub head: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum For { Open, Move }
+
+pub struct Panel {
+    pub what: For = .Open
+    pub field: ui.TextField = ui.TextField {}
+    pub hits: Vec<Hit> = []
+    pub pick: u64 = 0
+    pub scroll: f32 = 0.0
+    /// What Notion was last asked, and its answer.
+    pub asked: str = ""
+    pub waiting: bool = false
+    answer: str = ""
+    found: Vec<Hit> = []
+}
+
+impl std.Default for For { fn default() -> For { .Open } }
+
+pub const WIDE: f32 = 640.0
+pub const FIELD: f32 = 52.0
+pub const FOOT: f32 = 34.0
+pub const LINE: f32 = 36.0
+pub const TALL: f32 = 54.0
+pub const HEAD: f32 = 30.0
+priv const MOST: u64 = 40
+
+pub fn Hit.high(h: Hit) -> f32 { (if h.snip != "" { TALL } else { LINE }) + (if h.head != "" { HEAD } else { 0.0 }) }
+
+/// The words of a search, in small letters.
+pub fn split(q: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let low = std.text.lower(q)
+    let from: u64 = 0
+    while from < low.len() {
+        let to = (try low.find_from(" ", from)).ok() ?? low.len()
+        if to > from { out.push(low[from..to].clone()) }
+        from = to + 1
+    }
+    out
+}
+
+/// Where any of the words are in `text`, in order and not overlapping.
+pub fn marks(text: str, words: [str]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let low = std.text.lower(text)
+    // Some letters change length with their case, and then places can't be told.
+    if low.len() != text.len() { return out }
+    let at: u64 = 0
+    while at < low.len() {
+        let near = low.len()
+        let end = near
+        for w in words {
+            if (try low.find_from(w, at)) is .Ok(k) { if k < near || (k == near && k + w.len() > end) { near = k; end = k + w.len() } }
+        }
+        if near >= low.len() { break }
+        out.push((near, end))
+        at = end
+    }
+    out
+}
+
+/// How well a name answers a search: the whole of it, its start, the start of a word, or anywhere.
+priv fn rank(title: str, whole: str, words: [str]) -> u64 {
+    let low = std.text.lower(title)
+    if low == whole { return 0 }
+    if low.starts_with(whole) { return 1 }
+    if low.contains(" $whole") { return 2 }
+    if words.all({ w => low.contains(w) }) { return 3 }
+    4
+}
+
+/// The line of a page that has the words, cut to start near them.
+pub fn snippet(blocks: [potion.doc.Block], words: [str]) -> str {
+    for i in 1..blocks.len() {
+        let b = blocks[i]
+        if b.text == "" { continue }
+        let low = std.text.lower(b.text)
+        if !words.any({ w => low.contains(w) }) { continue }
+        return cut(b.text, words)
+    }
+    ""
+}
+
+/// One line of about 140 letters around the first match.
+pub fn cut(text: str, words: [str]) -> str {
+    let one = text.replace("\n", " ")
+    let on = marks(one, words)
+    let from: u64 = 0
+    if !on.is_empty() && on[0].0 > 50 {
+        from = one.floor_char_boundary(on[0].0 - 40)
+        // Start on a word.
+        if (try one.find_from(" ", from)) is .Ok(k) { if k < on[0].0 { from = k + 1 } }
+    }
+    let to = one.floor_char_boundary(std.num.min(from + 160, one.len()))
+    "${if from > 0 { "…" } else { "" }}${one[from..to]}"
+}
+
+/// Notion's answer wraps what matched in a tag. Returns the words without it, and where it was.
+pub fn untag(text: str) -> (str, Vec<(u64, u64)>) {
+    let open: view str = "<gzkNfoUU>"
+    let shut: view str = "</gzkNfoUU>"
+    let out: str = ""
+    let on: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let .Ok(a) = (try text.find_from(open, at)) else { break }
+        let z = (try text.find_from(shut, a)).ok() ?? text.len()
+        out.push(text[at..a])
+        let from = out.len()
+        out.push(text[std.num.min(a + open.len(), z)..z])
+        // Words side by side read better as one mark.
+        if !on.is_empty() && on[on.len() - 1].1 + 1 == from && out.byte(from - 1) == ' ' { on[on.len() - 1].1 = out.len() } else { on.push((from, out.len())) }
+        at = std.num.min(z + shut.len(), text.len())
+    }
+    out.push(text[at..])
+    (out.replace("\n", " "), move on)
+}
+
+/// The pages around a note, from the outside in, as "A / B".
+pub fn path_of(s: potion.app.State, id: str) -> str {
+    let out: str = ""
+    let at = if s.lib.index(id) is .Some(i) { s.lib.notes[i].parent.clone() } else { "" }
+    for _ in 0..12 {
+        if at == "" || at == id { break }
+        let .Some(i) = s.lib.index(at) else { break }
+        out = if out == "" { s.title_of(i) } else { "${s.title_of(i)} / $out" }
+        at = s.lib.notes[i].parent.clone()
+    }
+    out
+}
+
+/// Whether a page can be put inside another: not itself, not a page within it, and not a database's row list.
+priv fn takes(s: potion.app.State, id: str) -> bool {
+    let .Some(i) = s.lib.index(id) else { return true }
+    let m = s.lib.notes[i]
+    if m.table || m.trashed { return false }
+    let .Some(open) = s.index() else { return true }
+    if m.notion != s.lib.notes[open].notion { return false }
+    if m.notion && s.lib.live.get_view(id) is .Some(a) && s.lib.live.get_view(s.open) is .Some(b) { if a.space != b.space { return false } }
+    let at = id.clone()
+    for _ in 0..40 {
+        if at == s.open { return false }
+        let .Some(k) = s.lib.index(at) else { return true }
+        at = s.lib.notes[k].parent.clone()
+        if at == "" { return true }
+    }
+    false
+}
+
+/// Pages opened lately, here or in Notion.
+priv fn lately(s: potion.app.State, what: For) -> Vec<Hit> {
+    let when = Map.new<str, i64>()
+    let ids: Vec<str> = []
+    for v in s.tabs.seen { if !when.contains(v.id) { ids.push(v.id.clone()) }; let _ = when.put(v.id.clone(), v.at) }
+    for v in s.around.visits {
+        if when.lookup(v.id) is .Some(t) { if v.at > t { let _ = when.put(v.id.clone(), v.at) } }
+        else { ids.push(v.id.clone()); let _ = when.put(v.id.clone(), v.at) }
+    }
+    let order: Vec<(i64, str)> = []
+    for id in ids { order.push((when.lookup(id) ?? 0, id.clone())) }
+    order.sort_by({ a, b => if a.0 != b.0 { if a.0 > b.0 { .Less } else { .Greater } } else { std.text.cmp(a.1, b.1) } })
+    let out: Vec<Hit> = []
+    let last: str = ""
+    for (t, id) in order {
+        if id == s.open || out.len() >= MOST { continue }
+        let .Some(i) = s.lib.index(id) else { continue }
+        if s.lib.notes[i].trashed || (what == .Move && !takes(s, id)) { continue }
+        let h = Hit { at: potion.tabs.spot(s, id), path: path_of(s, id), when: t }
+        let g = potion.when.group(s.now, t)
+        if g != last { h.head = g.clone(); last = move g }
+        out.push(move h)
+    }
+    out
+}
+
+/// Works out the lines for what has been typed.
+pub fn look(mut s: potion.app.State) needs { std.sys.Fs } {
+    let .Some(p) = s.around.quick.clone() else { return }
+    let q = p.field.value.trim()
+    if q == "" { p.hits = lately(s, p.what); p.pick = 0; p.scroll = 0.0; s.around.quick = .Some(move p); return }
+    let words = split(q)
+    let whole = std.text.lower(q)
+    let order: Vec<(u64, i64, u64)> = []
+    for i in 0..s.lib.notes.len() {
+        let m = s.lib.notes[i]
+        if m.trashed || !words.all({ w => m.words.contains(w) }) { continue }
+        if m.table && s.lib.live.get_view(m.id) is .Some(x) && x.simple { continue }
+        if p.what == .Move && !takes(s, m.id) { continue }
+        order.push((rank(m.title, whole, words), m.updated, i))
+    }
+    order.sort_by({ a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if a.1 != b.1 { if a.1 > b.1 { .Less } else { .Greater } } else { std.text.cmp(s.lib.notes[a.2].id, s.lib.notes[b.2].id) } })
+    let picked = if p.pick < p.hits.len() && p.pick > 0 { p.hits[p.pick].at.id.clone() } else { "" }
+    let hits: Vec<Hit> = []
+    let have = Map.new<str, bool>()
+    let inside: Vec<Hit> = []
+    for (r, _u, i) in order {
+        if hits.len() + inside.len() >= MOST { break }
+        let id = s.lib.notes[i].id.clone()
+        let h = Hit { at: potion.tabs.spot(s, id), path: path_of(s, id), when: s.lib.notes[i].updated }
+        h.name_on = marks(h.at.name, words)
+        if r == 4 {
+            if s.lib.live.get_view(id) is .Some(x) { if x.table is .None { h.snip = snippet(x.blocks, words) } }
+            else if !s.lib.notes[i].table { if s.lib.read_note(i) is .Some(n) { h.snip = snippet(n.blocks, words) } }
+            h.snip_on = marks(h.snip, words)
+            inside.push(move h)
+        } else { hits.push(move h); let _ = have.put(id, true) }
+    }
+    // Names that match here, then what Notion found, then words inside pages here.
+    if p.asked == q {
+        for h in p.found {
+            if hits.len() >= MOST { break }
+            if have.contains(h.at.id) || (p.what == .Move && (h.at.table || !takes(s, h.at.id))) { continue }
+            let _ = have.put(h.at.id.clone(), true)
+            hits.push(h.clone())
+        }
+    }
+    for h in inside { if hits.len() < MOST && !have.contains(h.at.id) { hits.push(h.clone()) } }
+    p.hits = move hits
+    // What arrives late never moves the choice off a page.
+    p.pick = if picked != "" { p.hits.find_index({ h => h.at.id == picked }) ?? 0 } else { 0 }
+    s.around.quick = .Some(move p)
+}
+
+/// Asks Notion for what is typed now, one question at a time.
+pub fn ask(mut s: potion.app.State) needs { potion.mac.Mac } {
+    let .Some(p) = s.around.quick.clone() else { return }
+    let q = p.field.value.trim()
+    if q == "" || q == p.asked || p.waiting || !potion.sync.on(s) { return }
+    p.waiting = potion.mac.Mac.notion_post("search", body(q, potion.around.space_of(s), 30, false), "around quick")
+    p.asked = move q
+    s.around.quick = .Some(move p)
+}
+
+/// What to send Notion's search. In the Trash it lists what was deleted, newest first.
+pub fn body(q: str, space: str, limit: u64, trash: bool) -> str {
+    let sort = if trash { "{\"field\":\"lastEdited\",\"direction\":\"desc\"}" } else { "{\"field\":\"relevance\"}" }
+    "{\"type\":\"BlocksInSpace\",\"query\":${std.json.encode(q.clone())},\"spaceId\":${std.json.encode(space.clone())},\"limit\":$limit,\"filters\":{\"isDeletedOnly\":$trash,\"excludeTemplates\":${!trash},\"navigableBlockContentOnly\":true,\"requireEditPermissions\":false,\"ancestors\":[],\"createdBy\":[],\"editedBy\":[],\"lastEditedTime\":{},\"createdTime\":{}},\"sort\":$sort,\"source\":\"${if trash { "trash" } else { "quick_find_input_change" }}\"}"
+}
+
+/// The pages in one answer from Notion's search.
+pub fn read(s: potion.app.State, answer: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let over = potion.notion.Over {}
+    let _ = over.absorb(answer)
+    let _: Option<()> = try read_in(s, over, answer, mut out)
+    out
+}
+
+priv fn read_in(s: potion.app.State, over: potion.notion.Over, answer: str, mut out: Vec<Hit>) fails { std.json.Bad } {
+    let .Some(all) = std.json.Cursor.new(answer).opt_field("results")? else { return }
+    let each = all
+    while each.next_elem()? is .Some(r) {
+        let id = r.str_or("id", "")?
+        let .Some(g) = over.glance(id) else { continue }
+        if g.hide { continue }
+        let h = Hit { at: potion.tabs.Spot { id: g.note.clone(), name: g.name.clone(), icon: g.icon.clone(), block: id.clone(), space: g.space.clone(), table: g.table }, when: g.edited * 1_000_000 }
+        if h.at.name == "" || h.at.name == "Untitled" { if s.lib.index(g.note) is .Some(i) { h.at.name = s.title_of(i) } }
+        if r.opt_field("highlight")? is .Some(hl) {
+            let (name, on) = untag(hl.str_or("title", "")?)
+            if name.trim() != "" { h.at.name = move name; h.name_on = move on }
+            let (text, at) = untag(hl.str_or("text", "")?)
+            if text.trim() != "" && text != h.at.name { h.snip = move text; h.snip_on = move at }
+        }
+        h.path = above(s, over, g.up)
+        if !out.any({ o => o.at.id == h.at.id }) { out.push(move h) }
+    }
+}
+
+/// The names of what a page is in, as far as the answer or this Mac know them.
+priv fn above(s: potion.app.State, over: potion.notion.Over, up: str) -> str {
+    let out: str = ""
+    let at = up.clone()
+    for _ in 0..12 {
+        if at == "" { break }
+        let name: str = ""
+        let next: str = ""
+        if over.glance(at) is .Some(g) { if g.page { name = g.name.clone() }; next = g.up.clone() }
+        else if s.lib.index(potion.notion.note_id(at)) is .Some(i) {
+            name = s.title_of(i)
+            let far = path_of(s, s.lib.notes[i].id)
+            if far != "" { name = "$far / $name" }
+        }
+        if name != "" { out = if out == "" { move name } else { "$name / $out" } }
+        if next == at { break }
+        at = move next
+    }
+    out
+}
+
+pub fn heard(mut s: potion.app.State, good: bool, answer: str) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.around.quick.clone() else { return }
+    p.waiting = false
+    if good { p.found = read(s, answer); p.answer = answer.clone() } else { p.found = [] }
+    s.around.quick = .Some(move p)
+    look(mut s)
+    keep_in_view(mut s)
+    ask(mut s)
+}
+
+/// Height of the lines, and how much of it shows.
+pub fn Panel.all_h(p: Panel) -> f32 { let y: f32 = 6.0; for h in p.hits { y += h.high() }; y + 6.0 }
+pub fn list_h(s: potion.app.State, p: Panel) -> f32 {
+    let room = std.num.max(std.num.min(s.h * 0.72, 560.0) - FIELD - FOOT, 120.0)
+    if p.hits.is_empty() { 72.0 } else { std.num.min(p.all_h(), room) }
+}
+/// The panel's left and top in the window.
+pub fn place(s: potion.app.State) -> (f32, f32) { ((s.w - WIDE) / 2.0, std.num.max(s.h * 0.13, 24.0)) }
+
+pub fn Panel.top_of(p: Panel, i: u64) -> f32 { let y: f32 = 6.0; for k in 0..i { y += p.hits[k].high() }; y }
+
+pub fn keep_in_view(mut s: potion.app.State) {
+    let .Some(p) = s.around.quick.clone() else { return }
+    let view = list_h(s, p)
+    if p.pick < p.hits.len() {
+        let y = p.top_of(p.pick)
+        if p.pick == 0 { p.scroll = 0.0 }
+        else if y < p.scroll { p.scroll = y - 6.0 }
+        else if y + p.hits[p.pick].high() + 6.0 > p.scroll + view { p.scroll = y + p.hits[p.pick].high() + 6.0 - view }
+    }
+    p.scroll = potion.app.clamp(p.scroll, p.all_h() - view)
+    s.around.quick = .Some(move p)
+}
+
+/// The line at a height in the list, leaving out the headings.
+pub fn Panel.at(p: Panel, y: f32) -> Option<u64> {
+    let at: f32 = 6.0 - p.scroll
+    for i in 0..p.hits.len() {
+        let h = p.hits[i]
+        let end = at + h.high()
+        if y >= at + (if h.head != "" { HEAD } else { 0.0 }) && y < end { return .Some(i) }
+        at = end
+    }
+    .None
+}
+
+/// Notion's answer may name pages this Mac has never had.
+pub fn learn(mut s: potion.app.State) {
+    let .Some(p) = s.around.quick else { return }
+    if p.answer != "" && !s.net.over.absorb(p.answer.clone()).is_empty() { s.net.stale = true }
+}

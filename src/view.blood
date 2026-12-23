@@ -108,9 +108,11 @@ priv fn write_mid(mut v: ui.View<potion.app.Msg>, text: str, x: f32, y: f32, w: 
 pub fn draw(s: potion.app.State, mut v: ui.View<potion.app.Msg>) {
     let p = Pen { ink: potion.theme.ink(s.dark), dark: s.dark }
     v.row("root", ui.Box { h: .Fill }) { mut v =>
+        panels(s, p, mut v)
         if s.side { sidebar(s, p, mut v) }
         let paper = v.style(ui.Style { bg: .Some(p.ink.paper) })
         v.col("main", ui.Box { w: .Fill, h: .Fill, style: paper }) { mut v =>
+            strip(s, p, mut v)
             toolbar(s, p, mut v)
             if s.banner_h() > 0.0 { banner(s, p, mut v) }
             if s.open != "" && s.is_table() { database_head(s, p, mut v) }
@@ -258,13 +260,7 @@ priv fn rows(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
 // ---- the toolbar
 
 priv fn toolbar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
-    let left: f32 = if s.side { 10.0 } else { 84.0 }
-    v.row("bar", ui.Box { h: .Fixed(potion.app.BAR), align: .Center, pad: ui.Insets { left, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
-        if !s.side {
-            tool(mut v, p, "show", "sidebar.leading", "Show Sidebar", false, potion.cmd.SIDEBAR)
-            tool(mut v, p, "new", "square.and.pencil", "New page", false, potion.cmd.NEW)
-            gap(mut v, "g0", 8.0)
-        }
+    v.row("bar", ui.Box { h: .Fixed(potion.app.CRUMBS), align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
         crumbs(s, p, mut v)
         v.stack("title", ui.Box { w: .Fill, h: .Fill }) { mut v => v.spacer("sp", .Fill, .Fill) }
         v.on_input { move ev => .Send(.Bar { ev: move ev }) }

@@ -55,6 +55,17 @@ pub const GRID: i32 = 72
 pub const BOARD: i32 = 73
 pub const ADD_ROW: i32 = 74
 
+// 350 to 399: what is around a page. `around.blood` runs these.
+pub const QUICK: i32 = 350
+pub const TAB_NEW: i32 = 351
+pub const TAB_CLOSE: i32 = 352
+pub const TAB_NEXT: i32 = 353
+pub const TAB_PREV: i32 = 354
+pub const GO_BACK: i32 = 355
+pub const GO_AHEAD: i32 = 356
+pub const TAB_REOPEN: i32 = 357
+pub const TAB_1: i32 = 360
+
 /// The kind of block a command makes, if it makes one.
 pub fn kind_of(c: i32) -> Option<potion.doc.Kind> {
     match c {
@@ -114,6 +125,10 @@ pub fn bar() -> str {
     line(mut m, NEW_TABLE, "", "cs:n", "New Database", "")
     line(mut m, SUBPAGE, "", "co:n", "New Page Inside This One", "")
     m.push("-\n")
+    line(mut m, TAB_NEW, "", "c:t", "New Tab", "")
+    line(mut m, TAB_CLOSE, "", "c:w", "Close Tab", "")
+    line(mut m, TAB_REOPEN, "", "cs:t", "Reopen Closed Tab", "")
+    m.push("-\n")
     line(mut m, SIGN_IN, "", "", "Sign In to Notion…", "")
     line(mut m, SIGN_OUT, "", "", "Sign Out of Notion", "")
     m.push("-\n")
@@ -146,15 +161,23 @@ pub fn bar() -> str {
     m.push("<\n")
     line(mut m, LINK, "", "c:k", "Link…", "")
     m.push("-\n")
-    line(mut m, INDENT, "", "c:]", "Increase Indent", "")
-    line(mut m, OUTDENT, "", "c:[", "Decrease Indent", "")
+    line(mut m, INDENT, "", "", "Increase Indent", "")
+    line(mut m, OUTDENT, "", "", "Decrease Indent", "")
     line(mut m, UP, "", "c^:\u{f700}", "Move Up", "")
     line(mut m, DOWN, "", "c^:\u{f701}", "Move Down", "")
     m.push("<\n>View\n")
     line(mut m, SIDEBAR, "", "c^:s", "Show or Hide Sidebar", "")
     line(mut m, FIND, "", "co:f", "Search", "")
-    line(mut m, BACK, "", "co:[", "Back to Parent Page", "")
-    m.push("-\n<\n")
+    line(mut m, BACK, "", "cs:u", "Go to Parent Page", "")
+    m.push("-\n")
+    line(mut m, QUICK, "", "c:p", "Quick Find", "")
+    line(mut m, GO_BACK, "", "c:[", "Back", "")
+    line(mut m, GO_AHEAD, "", "c:]", "Forward", "")
+    m.push(">Tabs\n")
+    line(mut m, TAB_NEXT, "", "^:\t", "Next Tab", "")
+    line(mut m, TAB_PREV, "", "^s:\u{19}", "Previous Tab", "")
+    for i in 0..9i32 { line(mut m, TAB_1 + i, "", "c:${i + 1}", if i == 8 { "Last Tab" } else { "Tab ${i + 1}" }, "") }
+    m.push("<\n-\n<\n")
     m
 }
 

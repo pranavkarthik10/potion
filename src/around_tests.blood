@@ -1,0 +1,137 @@
+/// Quick find, tabs and the other things around a page, driven by messages.
+namespace potion.around_tests
+
+pub fn send(mut s: potion.app.State, move m: potion.app.Msg) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.app.on(mut s, move m, mut c)
+}
+
+pub fn cmd(mut s: potion.app.State, id: i32) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { send(mut s, .Cmd { id }) }
+
+pub fn text(mut s: potion.app.State, t: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    send(mut s, .Body { ev: ui.InputEvent { kind: .Text { text: t.clone() }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 832.0, 600.0), mods: ui.Mods {}, time_ns: 0 } })
+}
+
+pub fn begin(root: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.app.State {}
+    if (try potion.store.Library.open(root)) is .Ok(l) { s.lib = l.clone() }
+    potion.tabs.wake(mut s)
+    send(mut s, .Started)
+    s
+}
+
+pub fn note(mut s: potion.app.State, title: str, more: str) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    cmd(mut s, potion.cmd.NEW)
+    text(mut s, title)
+    if more != "" { s.ed.newline(); text(mut s, more) }
+    let _ = s.save()
+    s.open.clone()
+}
+
+priv fn look_for(mut s: potion.app.State, q: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    cmd(mut s, potion.cmd.QUICK)
+    if s.around.quick.clone() is .Some(p) { p.field.set(q); s.around.quick = .Some(move p) }
+    potion.quick.look(mut s)
+}
+
+test "quick find puts names before words inside pages, and opens the one picked" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = begin("/q")
+        let trip = note(mut s, "Trip to Lisbon", "")
+        let food = note(mut s, "Food", "The best tarts in Lisbon are at the end of the tram line")
+        let _other = note(mut s, "Other", "")
+        look_for(mut s, "lisb")
+        let .Some(p) = s.around.quick.clone() else { assert false; return }
+        assert p.hits.len() == 2 && p.hits[0].at.id == trip && p.hits[1].at.id == food
+        assert p.hits[0].name_on == [(8, 12)] && p.hits[1].snip.contains("Lisbon")
+        send(mut s, .Around { m: .QuickStep { down: true } })
+        send(mut s, .Around { m: .QuickGo { tab: false } })
+        assert s.open == food && s.around.quick is .None && s.tabs.all.len() == 1
+        // With nothing typed it lists what was open lately, but not the page on show.
+        cmd(mut s, potion.cmd.QUICK)
+        assert s.around.quick is .Some(r) && r.hits[0].at.id != food && r.hits.any({ h => h.at.id == trip }) && r.hits[0].head == "Today"
+        send(mut s, .Around { m: .QuickGo { tab: true } })
+        assert s.tabs.all.len() == 2 && s.tabs.on == 1 && s.open != food
+    }
+}
+
+test "what Notion found is read with its marks and its path" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin("/q2")
+        let answer = "{\"results\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"highlight\":{\"title\":\"A <gzkNfoUU>big</gzkNfoUU> <gzkNfoUU>plan</gzkNfoUU>\",\"text\":\"so <gzkNfoUU>big</gzkNfoUU>\"}}],\"recordMap\":{\"block\":{\"11111111-1111-4111-8111-111111111111\":{\"value\":{\"value\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"version\":3,\"type\":\"page\",\"alive\":true,\"properties\":{\"title\":[[\"A big plan\"]]},\"format\":{\"page_icon\":\"🎯\"},\"parent_id\":\"22222222-2222-4222-8222-222222222222\",\"parent_table\":\"block\",\"space_id\":\"s\"}}},\"22222222-2222-4222-8222-222222222222\":{\"value\":{\"id\":\"22222222-2222-4222-8222-222222222222\",\"version\":1,\"type\":\"page\",\"alive\":true,\"properties\":{\"title\":[[\"Work\"]]},\"parent_id\":\"s\",\"parent_table\":\"space\",\"space_id\":\"s\"}}}}}"
+        let got = potion.quick.read(s, answer)
+        assert got.len() == 1 && got[0].at.name == "A big plan" && got[0].path == "Work" && got[0].at.icon == "🎯"
+        assert got[0].name_on == [(2, 10)] && got[0].snip == "so big" && got[0].snip_on == [(3, 6)]
+        // A page that isn't here opens at once, can't be typed in, and is asked for.
+        let c = ui.Cmds.new<potion.app.Msg>()
+        potion.around.visit(mut s, got[0].at.clone(), false, true, mut c)
+        assert s.open == got[0].at.id && s.frozen() && s.net.want == s.open && s.ed.title() == "A big plan"
+        // Reading Notion again before it arrives doesn't lose it, and it is replaced when it does.
+        s.net.stale = true
+        let _ = potion.sync.fresh_items(mut s)
+        assert !(s.lib.index(s.open) is .None)
+        let _ = s.net.over.absorb(answer)
+        let _ = potion.sync.fresh_items(mut s)
+        assert s.lib.live.lookup(s.open) is .Some(x) && !x.away
+    }
+}
+
+test "marks and snippets" {
+    assert potion.quick.marks("Big bigger", ["big"]) == [(0, 3), (4, 7)]
+    assert potion.quick.marks("abc", ["zz"]).is_empty()
+    assert potion.quick.cut("one two three four five six seven eight nine ten eleven twelve thirteen", ["twelve"]).starts_with("…")
+}
+
+test "tabs keep where they were, go back and forward, and come back after a restart" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = begin("/t")
+        let a = note(mut s, "A", "")
+        for i in 0..80 { s.ed.newline(); s.ed.insert("line $i") }
+        s.ed.edits += 1
+        send(mut s, .Tick)
+        let b = note(mut s, "B", "")
+        cmd(mut s, potion.cmd.GO_BACK)
+        assert s.open == a && potion.tabs.can_go(s, false)
+        s.scroll = 300.0
+        cmd(mut s, potion.cmd.GO_AHEAD)
+        assert s.open == b && s.scroll == 0.0
+        cmd(mut s, potion.cmd.GO_BACK)
+        assert s.open == a && s.scroll == 300.0
+        // A new tab starts empty with quick find open; Escape takes it away again.
+        cmd(mut s, potion.cmd.TAB_NEW)
+        assert s.tabs.all.len() == 2 && s.open == "" && !(s.around.quick is .None)
+        send(mut s, .Around { m: .Shut })
+        assert s.tabs.all.len() == 1 && s.open == a && s.scroll == 300.0
+        potion.tabs.open(mut s, potion.tabs.spot(s, b), true)
+        assert s.open == b && s.tabs.on == 1
+        cmd(mut s, potion.cmd.TAB_NEXT)
+        assert s.open == a && s.scroll == 300.0
+        cmd(mut s, potion.cmd.TAB_1 + 8)
+        assert s.open == b
+        send(mut s, .Tick)
+        let again = begin("/t")
+        assert again.tabs.all.len() == 2 && again.open == b
+        cmd(mut again, potion.cmd.TAB_CLOSE)
+        assert again.open == a && again.tabs.all.len() == 1 && again.scroll == 300.0
+        cmd(mut again, potion.cmd.TAB_REOPEN)
+        assert again.open == b && again.tabs.all.len() == 2
+    }
+}
+
+test "moving and closing tabs keeps the same page in front" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = begin("/m")
+        let a = note(mut s, "A", "")
+        let b = note(mut s, "B", "")
+        potion.tabs.open(mut s, potion.tabs.spot(s, a), true)
+        potion.tabs.open(mut s, potion.tabs.spot(s, b), false)
+        assert s.open == a && s.tabs.on == 1 && s.tabs.all.len() == 3
+        potion.tabs.shift(mut s, 1, 2)
+        assert s.tabs.on == 2 && s.tabs.all[2].at.id == a
+        let _ = potion.tabs.close(mut s, 0)
+        assert s.tabs.on == 1 && s.open == a && s.tabs.all.len() == 2
+    }
+}

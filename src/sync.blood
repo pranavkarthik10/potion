@@ -311,7 +311,8 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.mac.Mac, std.sy
         if s.net.checks < 3 && !settled(s) { s.net.checks += 1; s.net.sync_at = s.now.ns + SECOND; return }
         s.net.touched = []
         s.net.hoped = Map.new()
-    } else if tag == "find" {
+    } else if tag.starts_with("around ") { potion.around.heard(mut s, tag[7..].clone(), code, body) }
+    else if tag == "find" {
         if good && !s.net.over.absorb(body).is_empty() { s.net.stale = true }
     } else if tag.starts_with("rows ") {
         s.net.loading = false
