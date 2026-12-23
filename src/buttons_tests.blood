@@ -190,3 +190,15 @@ test "Potion names the changes and the web address before anything runs" {
         assert s.around.rack.run is .None && s.net.out.is_empty() && s.notice == ""
     }
 }
+
+test "a button that was agreed to is known until what it does changes" {
+    let k = potion.recipes.Known {}
+    let a = potion.jobs.button("a3", "Go", "", [edit("nu", "replace", "[[\"42\"]]")])
+    let b = potion.jobs.button("a3", "Go", "", [edit("nu", "replace", "[[\"43\"]]")])
+    for (n, body) in [("1", a.clone()), ("2", a), ("3", b)] {
+        let _ = k.recs.put("a3", potion.notion.record_in(body, "automation", "a3"))
+        let _ = k.recs.put("a3-0", potion.notion.record_in(body, "automation_action", "a3-0"))
+        let mark = potion.recipes.mark(k, "a3")
+        if n == "1" { let _ = k.recs.put("was", potion.tree.words(mark)) } else { assert (k.at("was").text() == mark) == (n == "2") }
+    }
+}

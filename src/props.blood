@@ -303,6 +303,17 @@ priv fn kept(xs: [Letter], cell: str) -> Vec<Option<u64>> {
             x += 1
         } else if best[n + w] >= best[n + 1] { x += 1 } else { j += 1 }
     }
+    // A letter or two that happen to be in the new words too don't carry a style there, unless they are all of a run.
+    x = i
+    while x < end {
+        let .Some(from) = out[x] else { x += 1; continue }
+        let a = x
+        let next = from
+        let atom = false
+        while x < end && out[x] == .Some(next) { next += xs[x].shown.len(); atom = atom || xs[x].atom; x += 1 }
+        let whole = (a == 0 || xs[a - 1].part != xs[a].part) && (x == xs.len() || xs[x].part != xs[x - 1].part)
+        if x - a < 3 && !atom && !whole { for k in a..x { out[k] = .None } }
+    }
     out
 }
 

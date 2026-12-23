@@ -101,7 +101,7 @@ priv fn ask(mut s: potion.app.State, mut r: Run) -> bool needs { potion.mac.Mac 
 }
 
 /// Answers to what was asked here.
-pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { potion.mac.Mac } {
+pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { potion.mac.Mac, std.sys.Fs } {
     if tag == "buttons" { if good { learn(mut s, body) }; return }
     let .Some(r) = std.mem.take(mut s.around.rack.run) else { return }
     if tag != "press ${r.seat.auto}" || r.asked.is_empty() { s.around.rack.run = .Some(move r); return }
@@ -113,8 +113,15 @@ pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { p
     if ask(mut s, mut r) { s.around.rack.run = .Some(move r); return }
     let p = potion.recipes.plan(r.known, r.seat, potion.templates.moment(s), mut s.net.maker)
     if p.why != "" { s.notice = "This button can only be run in Notion: ${p.why}. Nothing was done."; return }
-    let note = potion.recipes.summary(r.known, r.seat, p)
-    if note != "" && !potion.mac.Mac.confirm("Run this button?", note, "Run") { return }
+    // Only the first time, and again when someone has changed what it does.
+    let mark = potion.recipes.mark(r.known, r.seat.auto)
+    if !s.around.kept.pressed.contains(mark) {
+        let note = potion.recipes.summary(r.known, r.seat, p)
+        if note != "" {
+            if !potion.mac.Mac.confirm("Run this button?", "$note\n\nPotion won’t ask again unless the button changes.", "Run") { return }
+            potion.settings.trust(mut s, mark)
+        }
+    }
     r.plan = .Some(move p)
     r.at = 0
     s.around.rack.run = .Some(move r)

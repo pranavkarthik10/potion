@@ -90,3 +90,9 @@ test "a long edit on both sides of a line break and a mention keeps both" {
     let got = after("text", ps, "X$line $line@SamY")
     assert got == "[[\"X$line\\n$line\"],${who.json},[\"Y\"]]"
 }
+
+test "letters that happen to be in the new words don't carry an old style there" {
+    let ps = [part("hello there", "[\"hello there\",[[\"b\"]]]"), part(" old line", "[\" old line\"]")]
+    assert after("text", ps, "a yellow road") == "[[\"a yellow road\",[[\"b\"]]]]"
+    assert after("text", ps, "hello you old line") == "[[\"hello you\",[[\"b\"]]],[\" old line\"]]"
+}

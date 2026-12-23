@@ -459,6 +459,13 @@ priv fn bare(t: potion.tree.Tree) -> potion.tree.Tree {
     .List([bits[0].clone(), move day])
 }
 
+/// What a button does, as one short key, so that it is asked about again once someone changes it.
+pub fn mark(k: Known, auto: str) -> str {
+    let all: str = auto.clone()
+    for i in k.at(auto).at("action_ids").items() { let a = k.at(i.text()); all.push("\n${a.word("type")} ${a.at("config").write()}") }
+    "${std.hash.xxh64(all, 3)}"
+}
+
 /// The question belongs to Potion, even when the author supplied another one.
 pub fn summary(k: Known, s: Seat, p: Plan) -> str {
     let out: str = ""
