@@ -514,3 +514,33 @@ test "a failed query after attach still detaches the other database" {
     d.close()?
     }
 }
+
+test "a database over the row limit or a page over the chunk limit is never marked whole" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let s = begin(root)
+        assert potion.copy.ensure(mut s)
+        // Put a database and a page with content in the copy as unfinished (got=0).
+        let seed = "{\"recordMap\":{\"block\":{${potion.notion.a_page(HOME, "Big", "sp", [LINE.clone()], 100)},\"$VIEW\":{\"value\":{\"value\":{\"id\":\"$VIEW\",\"version\":2,\"type\":\"collection_view\",\"alive\":true,\"parent_id\":\"$HOME\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"collection_id\":\"$DB\",\"view_ids\":[\"$LOOK\"]}}}},\"collection\":{\"$DB\":{\"value\":{\"value\":{\"id\":\"$DB\",\"version\":2,\"alive\":true,\"parent_id\":\"$VIEW\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"name\":[[\"Huge\"]],\"schema\":{\"title\":{\"name\":\"Name\",\"type\":\"title\"}}}}}}}}"
+        potion.sync.heard(mut s, "find 200\n$seed")
+        let _ = potion.sync.fresh_items(mut s)
+        // Background rows hit the 10,000-row limit with hasMore still true: DB must not be marked whole.
+        potion.sync.heard(mut s, "copy 0/rows $DB sp $LOOK 10000 200\n{\"result\":{\"reducerResults\":{\"collection_group_results\":{\"hasMore\":true}}},\"recordMap\":{\"block\":{${potion.notion.a_row(ROW, "{\"title\":[[\"Ann\"]]}", DB, [], 95)}}}}")
+        potion.around_tests.send(mut s, .Wake)
+        assert !potion.copy.has(s, DB)
+        // Background page hits the 200-chunk limit with a cursor still present: HOME must not be marked whole.
+        potion.sync.heard(mut s, "copy 0/page $HOME $HOME sp 200 200\n{\"cursor\":{\"stack\":[[{\"id\":\"x\"}]]},\"recordMap\":{\"block\":{${potion.notion.a_line(LINE, "First", HOME, [])}}}}")
+        potion.around_tests.send(mut s, .Wake)
+        assert !potion.copy.has(s, HOME) && s.copy.left == 0
+        // Foreground page hits its 60-chunk limit with a cursor still present: must not be marked whole.
+        potion.sync.heard(mut s, "page ${potion.notion.note_id(HOME)} 60 200\n{\"cursor\":{\"stack\":[[{\"id\":\"x\"}]]},\"recordMap\":{\"block\":{${potion.notion.a_line(LINE, "First", HOME, [])}}}}")
+        potion.around_tests.send(mut s, .Wake)
+        assert !potion.copy.has(s, HOME)
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}

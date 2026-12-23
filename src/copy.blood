@@ -103,6 +103,9 @@ select 'c'||json_extract(?1,'$.cursor') where json_array_length(?1,'$.cursor.sta
 /// The page `?2` is here whole, as of the time its record says. A database is as of now, `?3`.
 priv const WHOLE: str = "update page set tries=0, wait=0, got=case kind when 'db' then cast(?3 as int) else max(edited,1) end where id=?2;"
 
+/// Only part of `?2` could be fetched, so it is not marked whole and waits before trying again.
+priv const PARTIAL: str = "update page set got=0, tries=9, wait=cast(?3 as int)+604800000 where id=?2;"
+
 /// Asking for `?2` counts as a try, so that one that never works isn't asked for all day long.
 priv const TRY: str = "update page set tries=tries+1, wait=cast(?3 as int)+min(86400000,60000*(1<<(2*min(tries,6)))) where id=?2;"
 
@@ -335,6 +338,7 @@ priv fn picture(mut s: potion.app.State, told: str) needs { potion.mac.Mac } {
 }
 
 priv fn parts(t: str, by: str) -> Vec<str> { let out: Vec<str> = []; for x in t.split(by) { out.push(x.clone()) }; out }
+priv fn has_more(body: str) -> bool { body.contains("\"hasMore\":true") || body.contains("\"hasMore\": true") }
 
 /// An answer to a request made here. `tag` is what follows "copy ".
 pub fn heard(mut s: potion.app.State, tag: str, code: str, body: str) needs { potion.mac.Mac } {
@@ -364,7 +368,8 @@ pub fn heard(mut s: potion.app.State, tag: str, code: str, body: str) needs { po
     let p = parts(bare, " ")
     let kept = "kept ${s.copy.gen}/$bare"
     if p[0] == "sweep" { put(kept, "$TAKE$GONE", body, "", "") }
-    else if p[0] == "rows" && body.contains("\"hasMore\":true") && number(p[4]) < MOST_ROWS { put("", TAKE, body, "", ""); rows(mut s, p[1], p[2], p[3], MOST_ROWS) }
+    else if p[0] == "rows" && has_more(body) && number(p[4]) < MOST_ROWS { put("", TAKE, body, "", ""); rows(mut s, p[1], p[2], p[3], MOST_ROWS) }
+    else if p[0] == "rows" && has_more(body) { put(kept, "$TAKE$TOLD$PARTIAL", body, p[1], millis(s)) }
     else if p[0] == "rows" { put(kept, "$TAKE$TOLD$WHOLE", body, p[1], millis(s)) }
     else { put(kept, "$TAKE$TOLD", body, "", "") }
 }
@@ -410,11 +415,17 @@ pub fn told(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics, 
         "sweep" => sweep(mut s, p[2])
         "page" if p.len() >= 6 => {
             let n = number(p[5])
-            if cursor != "" && n < 200 { chunk(mut s, p[2], p[3], p[4], cursor, n + 1); return }
+            if cursor != "" {
+                if n < 200 { chunk(mut s, p[2], p[3], p[4], cursor, n + 1); return }
+                put("counted", PARTIAL, "", p[2], millis(s))
+                return
+            }
             // A database's views are known now, so its rows can be asked for.
             if p[2] != p[3] {
                 let view = get("select json->>'$.view_ids[0]' from rec where id=?1", p[3]).trim()
                 if view != "" { rows(mut s, p[2], p[4], view, ROWS); return }
+                put("counted", PARTIAL, "", p[2], millis(s))
+                return
             }
             put("counted", WHOLE, "", p[2], millis(s))
         }
