@@ -108,7 +108,7 @@ pub fn Sel.empty(s: Sel) -> bool { s.anchor == s.caret }
 pub fn Sel.lo(s: Sel) -> Pos { if s.anchor < s.caret { s.anchor } else { s.caret } }
 pub fn Sel.hi(s: Sel) -> Pos { if s.anchor < s.caret { s.caret } else { s.anchor } }
 
-priv struct Snap { blocks: Vec<Block>, sel: Sel, look: potion.notion.Looks }
+priv struct Snap { blocks: Vec<Block>, sel: Sel, look: potion.notion.Looks, grids: Map<str, potion.table.Table> }
 
 @derive(Copy, Eq)
 pub enum Group { None, Typing, Erasing }
@@ -118,6 +118,8 @@ pub struct Editor {
     pub links: Vec<str> = []
     /// The page's icon, cover and font.
     pub look: potion.notion.Looks = potion.notion.Looks {}
+    /// Plain tables in the page that were typed in, by the note each one is.
+    pub grids: Map<str, potion.table.Table> = Map.new()
     /// Only lists can be indented, for notes kept as Markdown.
     pub flat: bool = false
     pub sel: Sel = Sel {}
@@ -300,7 +302,7 @@ pub fn Editor.remember(mut e: Editor, group: Group) {
     e.redo.clear()
     if joins { return }
     if e.undo.len() >= UNDO_LIMIT { let _ = try e.undo.remove(0) }
-    e.undo.push(Snap { blocks: e.blocks.clone(), sel: e.sel, look: e.look.clone() })
+    e.undo.push(Snap { blocks: e.blocks.clone(), sel: e.sel, look: e.look.clone(), grids: e.grids.clone() })
 }
 
 priv fn Editor.restore(mut e: Editor, move s: Snap) {
@@ -309,6 +311,7 @@ priv fn Editor.restore(mut e: Editor, move s: Snap) {
     e.blocks = move s.blocks
     e.reopen(open)
     e.look = move s.look
+    e.grids = move s.grids
     e.sel = s.sel
     e.group = .None
     e.pending = .None
@@ -318,14 +321,14 @@ priv fn Editor.restore(mut e: Editor, move s: Snap) {
 
 pub fn Editor.undo_once(mut e: Editor) -> bool {
     let .Ok(s) = try e.undo.pop() else { return false }
-    e.redo.push(Snap { blocks: e.blocks.clone(), sel: e.sel, look: e.look.clone() })
+    e.redo.push(Snap { blocks: e.blocks.clone(), sel: e.sel, look: e.look.clone(), grids: e.grids.clone() })
     e.restore(move s)
     true
 }
 
 pub fn Editor.redo_once(mut e: Editor) -> bool {
     let .Ok(s) = try e.redo.pop() else { return false }
-    e.undo.push(Snap { blocks: e.blocks.clone(), sel: e.sel, look: e.look.clone() })
+    e.undo.push(Snap { blocks: e.blocks.clone(), sel: e.sel, look: e.look.clone(), grids: e.grids.clone() })
     e.restore(move s)
     true
 }

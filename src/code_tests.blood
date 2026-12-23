@@ -1,0 +1,27 @@
+namespace potion.code_tests
+
+priv fn shown(t: str, lang: str) -> str {
+    let out: str = ""
+    for r in potion.code.runs(t, lang) { if !(r.hue is .Plain | .Sign) { out.push("${"${r.hue}"[4..]}:${t[r.lo..r.hi]};") } }
+    out
+}
+
+test "code is split into its parts" {
+    assert shown("let x = foo(12) // hi", "rust") == "Word:let;Name:foo;Number:12;Note:// hi;"
+    assert shown("def f(a):\n  return 'it' # x", "python") == "Word:def;Name:f;Word:return;Text:'it';Note:# x;"
+    assert shown("{\"a\": \"b\", \"n\": 1.5}", "json") == "Name:\"a\";Text:\"b\";Name:\"n\";Number:1.5;"
+    assert shown("fn a<'b>(c: &'b str)", "rust") == "Word:fn;Word:str;"
+    assert shown("SELECT a FROM b -- all", "sql") == "Word:SELECT;Word:FROM;Note:-- all;"
+    assert shown("<a href=\"x\">", "html") == "Word:a;Name:href;Text:\"x\";"
+}
+
+test "the runs of any text are all of it, whatever the language" {
+    let odd: [str; 8] = ["", "\"open", "/* never ends", "é’\"\\", "`a\n${"$"}{b}` 'c\\", "\"\"\"x", "a\\\"b 🙂 #tag @x", "'\\é' 1.2.3 \t\n--[["]
+    for t in odd {
+        for l in potion.cmd.LANGUAGES {
+            let at: u64 = 0
+            for r in potion.code.runs(t, std.text.lower(l)) { assert r.lo == at && r.hi > r.lo; at = r.hi; assert t.floor_char_boundary(at) == at }
+            assert at == t.len()
+        }
+    }
+}

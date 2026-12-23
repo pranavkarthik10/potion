@@ -490,7 +490,7 @@ priv fn boxes(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, cx: f
 priv fn part(s: potion.app.State, mut v: ui.View<potion.app.Msg>, b: u64, f: potion.layout.Frag, o: u64) -> f32 {
     if o <= f.lo { return 0.0 }
     if o >= f.hi { return f.w }
-    let (face, pt) = potion.layout.face_of(potion.layout.look(s.lay.blocks[b].kind), f.marks)
+    let (face, pt) = potion.layout.face_of(s.lay.blocks[b].l, f.marks)
     v.measure_text(s.ed.blocks[b].text[f.lo..o], ui.Font.sized(pt, face))
 }
 
@@ -508,7 +508,7 @@ priv fn caret(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, cx: f
     let at = s.ed.sel.caret
     let pl = s.lay.blocks[at.b]
     let ln = pl.lines[potion.layout.line_of(pl, at.o)]
-    let l = potion.layout.look(pl.kind)
+    let l = pl.l
     let h = std.num.min(l.pt * 1.32, l.line)
     let x = line_x(s, mut v, at.b, ln, at.o)
     fill(mut v, cx + pl.x + x - 0.5, off + s.lay.tops[at.b] + ln.y + (l.line - h) / 2.0, 1.6, h, p.ink.text, 0.8)
@@ -518,7 +518,7 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
     let bl = s.ed.blocks[b]
     let pl = s.lay.blocks[b]
     let sl = s.lay.slots[b]
-    let l = potion.layout.look(bl.kind)
+    let l = pl.l
     let x = cx + pl.x
     let right = cx + pl.left + sl.wide
     let cw = right - x
@@ -556,8 +556,8 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
             let icon: str = ""
             if s.lib.index(bl.target) is .Some(t) { name = s.title_of(t); icon = s.icon_of(t); table = s.lib.notes[t].table; gone = s.lib.notes[t].trashed; if gone { name.push(" (deleted)") } }
             glyph(s, p, mut v, icon, table, edge + 1.0, top + l.above + 4.0, 20.0)
-            write(mut v, name, x, top + l.above, cw, l.line, if gone { p.ink.faint } else { p.ink.text }, l.pt, ui.FACE_MEDIUM)
-            if !gone { fill(mut v, x, top + l.above + 23.0, std.num.min(v.measure_text(name, ui.Font.sized(l.pt, ui.FACE_MEDIUM)), cw), 1.0, p.ink.rule, 0.0) }
+            write(mut v, name, x, top + l.above, cw, l.line, if gone { p.ink.faint } else { p.ink.text }, l.pt, if l.font != 0 { l.font } else { ui.FACE_MEDIUM })
+            if !gone { fill(mut v, x, top + l.above + 23.0, std.num.min(v.measure_text(name, ui.Font.sized(l.pt, if l.font != 0 { l.font } else { ui.FACE_MEDIUM })), cw), 1.0, p.ink.rule, 0.0) }
             return
         }
         _ => {}
@@ -591,7 +591,7 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
             if to_page && face == ui.FACE_REGULAR { face = ui.FACE_MEDIUM }
             write(mut v, t, fx, y, f.w + 6.0, l.line, shade, pt, face)
             // The system has no bold italic by this name, so thicken the italic.
-            if face == potion.layout.FACE_BOLD_ITALIC { write(mut v, t, fx + 0.45, y, f.w + 6.0, l.line, shade, pt, face) }
+            if face == potion.layout.FACE_BOLD_ITALIC || face == potion.layout.FACE_SERIF + 4 { write(mut v, t, fx + 0.45, y, f.w + 6.0, l.line, shade, pt, face) }
             if (f.marks & potion.doc.STRIKE) == 0 && to_page { fill(mut v, fx, y + l.line - 3.0, f.w, 1.0, p.ink.rule, 0.0) }
             else if (f.marks & potion.doc.UNDERLINE) != 0 || f.link != 0 { fill(mut v, fx, y + l.line / 2.0 + pt * 0.48, f.w, 1.0, shade.with_alpha(if f.link != 0 { 0.35 } else { 0.9 }), 0.0) }
             if (f.marks & potion.doc.STRIKE) != 0 { fill(mut v, fx, y + l.line / 2.0 + 0.5, f.w, 1.2, shade, 0.0) }

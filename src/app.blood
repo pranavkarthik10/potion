@@ -1138,7 +1138,7 @@ pub fn State.on_fold(s: State, x: f32, y: f32) -> Option<u64> {
     if py < 0.0 || py > s.lay.height { return .None }
     let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
     let p = s.lay.blocks[b]
-    let l = potion.layout.look(p.kind)
+    let l = p.l
     let top = s.lay.tops[b] + l.above
     if !s.is_fold(b) || py < top || py > top + l.line { return .None }
     if x >= cx + p.x - 28.0 && x < cx + p.x - 1.0 { .Some(b) } else { .None }
@@ -1154,7 +1154,7 @@ priv fn State.on_link(s: State, x: f32, y: f32) -> str {
     if py < 0.0 || py > s.lay.height { return "" }
     let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
     let p = s.lay.blocks[b]
-    let l = potion.layout.look(p.kind)
+    let l = p.l
     for ln in p.lines {
         let top = s.lay.tops[b] + ln.y
         if py < top || py >= top + l.line { continue }

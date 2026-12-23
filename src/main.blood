@@ -140,6 +140,13 @@ priv fn caret_rect(s: potion.app.State) -> Option<ui.Rect> needs { potion.layout
 pub fn fonts(mut r: ui.app.Runner<ui.app.Main, potion.app.Msg>) needs { ui.WindowHost } {
     r.font(potion.layout.FACE_ITALIC, ".AppleSystemUIFontItalic", 0)
     r.font(potion.layout.FACE_BOLD_ITALIC, ".AppleSystemUIFontItalic", 0)
+    // In the order `potion.layout` counts them.
+    let serif: [str; 5] = [".NewYork-Regular", ".NewYork-Semibold", ".NewYork-Bold", ".NewYork-RegularItalic", ".NewYork-RegularItalic"]
+    let fixed: [str; 5] = [".SFNSMono-Regular", ".SFNSMono-Semibold", ".SFNSMono-Bold", ".SFNSMono-RegularItalic", ".SFNSMono-BoldItalic"]
+    for i in 0..5u8 {
+        r.font(potion.layout.FACE_SERIF + i, serif[i.to_u64()], 0)
+        r.font(potion.layout.FACE_FIXED + i, fixed[i.to_u64()], 0)
+    }
 }
 
 pub fn staged(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { ui.WindowHost, potion.mac.Mac, std.sys.Fs } {

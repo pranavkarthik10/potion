@@ -1,0 +1,130 @@
+/// Finds the words, strings, numbers and comments in code, to colour them. It knows a little of each
+/// language: enough to read by, not to compile.
+namespace potion.code
+
+@derive(Copy, Eq, Show)
+pub enum Hue { Plain, Word, Text, Number, Note, Name, Sign }
+
+@derive(Copy, Eq, Show)
+pub struct Run { pub lo: u64, pub hi: u64, pub hue: Hue }
+
+/// How a language writes comments and strings, and the words it keeps for itself.
+priv struct Speech { line: str = "//", line2: str = "", open: str = "/*", close: str = "*/", ticks: bool = false, triple: bool = false, fold: bool = false, words: str = "" }
+
+priv const C_WORDS: str = " if else for while do switch case default break continue return goto sizeof typedef struct union enum const static extern inline volatile void int char short long float double bool unsigned signed auto true false null nullptr NULL class public private protected virtual override new delete this template typename namespace using try catch throw operator friend import package interface implements extends final super instanceof abstract native throws yield async await var let val fun func function export from of in typeof as is readonly type keyof "
+
+priv fn speech(lang: str) -> Speech {
+    match lang {
+        "javascript" | "typescript" | "js" | "ts" | "jsx" | "tsx" | "flow" | "coffeescript" => Speech { ticks: true, words: " break case catch class const continue debugger default delete do else enum export extends false finally for from function get if implements import in instanceof interface keyof let new null of package private protected public readonly return set static super switch this throw true try type typeof undefined var void while with yield async await as declare namespace string number boolean any unknown never " }
+        "python" | "py" => Speech { line: "#", open: "", triple: true, words: " and as assert async await break case class continue def del elif else except False finally for from global if import in is lambda match None nonlocal not or pass raise return self True try while with yield print " }
+        "rust" | "rs" | "blood" => Speech { words: " as async await break const continue crate dyn else enum extern false fails fn for if impl in is let loop match mod move mut needs priv pub ref return self Self static struct super test trait true try type unsafe use where while namespace str bool u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 usize isize String Vec Option Some None Ok Err " }
+        "go" => Speech { ticks: true, words: " break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var true false nil string int int64 float64 bool byte rune error make new len append " }
+        "swift" | "kotlin" | "scala" | "dart" | "groovy" => Speech { triple: true, words: " actor any as associatedtype async await break case catch class companion continue convenience data default defer deinit do else enum extension extends fallthrough false fileprivate final for fun func get guard if implements import in infix init inout inline interface internal is lazy let mutating nil null object open operator override package private protocol public repeat required rethrows return self sealed set some static struct subscript super suspend switch this throw throws trait true try typealias val var when where while with yield " }
+        "ruby" | "elixir" | "crystal" => Speech { line: "#", open: "", words: " alias and begin BEGIN break case class def defined defmodule defp do else elsif end ensure false fn for if import in module next nil not or raise redo require rescue retry return self super then true undef unless until use when while with yield puts attr_accessor " }
+        "bash" | "shell" | "sh" | "zsh" | "powershell" | "makefile" | "docker" | "dockerfile" | "nix" => Speech { line: "#", open: "", words: " if then else elif fi for in do done while until case esac function return local export readonly declare set unset source exit echo cd true false let with rec inherit FROM RUN CMD COPY ADD ENV WORKDIR EXPOSE ENTRYPOINT ARG LABEL USER VOLUME param foreach " }
+        "yaml" | "yml" | "toml" | "r" | "perl" | "julia" | "gherkin" | "graphql" => Speech { line: "#", open: "", words: " true false null yes no on off if else for while function return in next break TRUE FALSE NULL library my our sub use package foreach unless end begin module using import export struct mutable type query mutation fragment input enum interface scalar schema Feature Scenario Given When Then And But " }
+        "sql" => Speech { line: "--", fold: true, words: " select from where and or not in is null as on join left right inner outer full cross union all distinct group by order having limit offset insert into values update set delete create table view index drop alter add column primary key foreign references default unique check constraint case when then else end exists between like ilike asc desc with recursive returning begin commit rollback true false int integer text varchar boolean date timestamp numeric count sum avg min max " }
+        "haskell" | "elm" | "lua" | "ada" => Speech { line: "--", open: if lang == "lua" { "--[[" } else { "{-" }, close: if lang == "lua" { "]]" } else { "-}" }, words: " and break case class data deriving do else elseif end exposing false for function goto if import in infix instance let local module newtype nil not of or port repeat return then true type until where while " }
+        "clojure" | "lisp" | "scheme" => Speech { line: ";", open: "", words: " def defn defmacro defun define lambda let let* letrec if cond when unless do fn loop recur ns require quote nil true false begin set! " }
+        "latex" | "tex" | "erlang" | "matlab" => Speech { line: "%", open: "", words: " function end if else elseif for while return case of when fun module export receive after begin true false " }
+        "css" | "less" | "sass" | "scss" => Speech { line: if lang == "css" { "" } else { "//" }, words: " important inherit initial unset auto none block flex grid inline absolute relative fixed sticky solid " }
+        "html" | "xml" | "markdown" => Speech { line: "", open: "<!--", close: "-->" }
+        "json" => Speech { line: "", open: "", words: " true false null " }
+        "f#" | "ocaml" | "pascal" => Speech { line: if lang == "ocaml" { "" } else { "//" }, open: "(*", close: "*)", words: " and as assert begin class constraint do done downto else end exception external false for fun function functor if in include inherit initializer lazy let match member method module mutable new object of open or private procedure program rec sig static struct then to true try type use val var virtual when while with yield " }
+        "php" => Speech { line2: "#", words: " abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty endif enum extends final finally fn for foreach function global goto if implements include instanceof interface isset list match namespace new null or print private protected public readonly require return static switch throw trait true false try unset use var while yield " }
+        "" | "plain-text" | "plain text" | "diff" | "mermaid" | "ascii-art" => Speech { line: "", open: "" }
+        _ => Speech { words: C_WORDS.clone() }
+    }
+}
+
+priv fn starts(t: str, at: u64, what: str) -> bool {
+    let n = what.len()
+    if n == 0 || at + n > t.len() { return false }
+    for i in 0..n { if t.byte(at + i) != what.byte(i) { return false } }
+    true
+}
+
+priv fn letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$' || b >= 0x80 }
+priv fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Splits code into runs of one colour. Together they are all of it, in order.
+pub fn runs(t: str, lang: str) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let n = t.len()
+    if lang == "diff" { return lines(t) }
+    let s = speech(lang)
+    let tags = lang == "html" || lang == "xml"
+    let sheet = lang == "css" || lang == "less" || lang == "sass" || lang == "scss"
+    if s.line == "" && s.open == "" && s.words == "" { if n > 0 { out.push(Run { lo: 0, hi: n, hue: .Plain }) }; return out }
+    let i: u64 = 0
+    while i < n {
+        let b = t.byte(i)
+        let from = i
+        let hue: Hue = .Plain
+        if starts(t, i, s.open) {
+            i = (try t.find_from(s.close, i + s.open.len())).ok() ?? n
+            i = std.num.min(i + s.close.len(), n)
+            hue = .Note
+        } else if (starts(t, i, s.line) || starts(t, i, s.line2)) && !(s.line == "#" && i > 0 && t.byte(i - 1) == '$') {
+            i = (try t.find_from("\n", i)).ok() ?? n
+            hue = .Note
+        } else if s.triple && (starts(t, i, "\"\"\"") || starts(t, i, "'''")) {
+            i = std.num.min(((try t.find_from(if b == '"' { "\"\"\"" } else { "'''" }, i + 3)).ok() ?? n) + 3, n)
+            hue = .Text
+        } else if b == '"' || (b == '\'' && !tags && !one_quote(t, i, lang)) || (b == '`' && s.ticks) {
+            i += 1
+            // A string ends on its own line, unless it is the kind that needn't.
+            while i < n && t.byte(i) != b && (t.byte(i) != '\n' || b == '`') { i += if t.byte(i) == '\\' { 2u64 } else { 1u64 } }
+            i = std.num.min(i + 1, n)
+            if i < n { i = t.floor_char_boundary(i) }
+            // What a value is called.
+            let k = i
+            while k < n && t.byte(k) == ' ' { k += 1 }
+            hue = if lang == "json" && k < n && t.byte(k) == ':' { .Name } else { .Text }
+        } else if digit(b) {
+            while i < n && (digit(t.byte(i)) || letter(t.byte(i)) || (t.byte(i) == '.' && i + 1 < n && digit(t.byte(i + 1)))) { i += 1 }
+            hue = .Number
+        } else if letter(b) {
+            while i < n && (letter(t.byte(i)) || digit(t.byte(i)) || (sheet && t.byte(i) == '-')) { i += 1 }
+            let word = t[from..i].clone()
+            if s.fold { word = std.text.lower(word) }
+            let k = i
+            while k < n && t.byte(k) == ' ' { k += 1 }
+            let next: u8 = if k < n { t.byte(k) } else { 0 }
+            hue = if tags && from > 0 && (t.byte(from - 1) == '<' || t.byte(from - 1) == '/') { .Word }
+                else if tags && next == '=' { .Name }
+                else if s.words.contains(" $word ") { .Word }
+                else if next == '(' && k == i { .Name }
+                else if (sheet || lang == "yaml") && next == ':' { .Name }
+                else { .Plain }
+        } else if (b == '@' || b == '#') && !tags && i + 1 < n && letter(t.byte(i + 1)) {
+            i += 1
+            while i < n && (letter(t.byte(i)) || digit(t.byte(i)) || t.byte(i) == '-') { i += 1 }
+            hue = .Name
+        } else {
+            i = t.next_grapheme(i)
+            hue = if b == ' ' || b == '\n' || b == '\t' || b == '(' || b == ')' || b == '{' || b == '}' || b == ',' || b == ';' || b == '.' { .Plain } else { .Sign }
+        }
+        let k = out.len()
+        if k > 0 && out[k - 1].hue == hue { out[k - 1].hi = i } else { out.push(Run { lo: from, hi: i, hue }) }
+    }
+    out
+}
+
+/// A lone quote mark that opens nothing, as in Rust's lifetimes.
+priv fn one_quote(t: str, i: u64, lang: str) -> bool {
+    if !(lang == "rust" || lang == "rs" || lang == "haskell" || lang == "lisp" || lang == "clojure" || lang == "scheme" || lang == "matlab" || lang == "latex" || lang == "markdown") { return false }
+    !(i + 2 < t.len() && (t.byte(i + 2) == '\'' || t.byte(i + 1) == '\\'))
+}
+
+priv fn lines(t: str) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let from: u64 = 0
+    while from < t.len() {
+        let to = std.num.min(((try t.find_from("\n", from)).ok() ?? t.len()) + 1, t.len())
+        let b = t.byte(from)
+        out.push(Run { lo: from, hi: to, hue: if b == '+' { .Text } else if b == '-' { .Number } else if b == '@' { .Word } else { .Plain } })
+        from = to
+    }
+    out
+}

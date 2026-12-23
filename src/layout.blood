@@ -4,6 +4,15 @@ namespace potion.layout
 
 pub const FACE_ITALIC: u8 = 16
 pub const FACE_BOLD_ITALIC: u8 = 17
+/// A page set in serif or mono has five faces of its own: regular, semibold, bold, italic, both.
+pub const FACE_SERIF: u8 = 18
+pub const FACE_FIXED: u8 = 23
+
+/// What a page is set in: 0, or the first of its own faces. Small text is smaller all over.
+@derive(Copy, Eq)
+pub struct Set { pub font: u8 = 0, pub small: bool = false }
+
+pub fn Set.of(k: potion.notion.Looks) -> Set { Set { font: if k.font == "serif" { FACE_SERIF } else if k.font == "mono" { FACE_FIXED } else { 0 }, small: k.small } }
 
 pub service Metrics { fn width(text: [u8], pt: f32, face: u8) -> f32 }
 
@@ -18,7 +27,28 @@ pub layer Metrics.Fixed: Metrics {
 
 /// How a kind of block is set.
 @derive(Copy)
-pub struct Look { pub pt: f32, pub face: u8, pub line: f32, pub above: f32, pub below: f32, pub inset: f32 }
+pub struct Look { pub pt: f32, pub face: u8, pub line: f32, pub above: f32, pub below: f32, pub inset: f32, pub font: u8 = 0 }
+
+/// The same on a page with a font or size of its own.
+pub fn look_in(k: potion.doc.Kind, set: Set) -> Look {
+    let l = look(k)
+    if !(k is .Code) { l.font = set.font }
+    if set.small && !(k is .Title) { l.pt *= 0.89; l.line = std.f32.round(l.line * 0.89) }
+    l.face = dressed(l, l.face)
+    l
+}
+
+/// A plain face as the page's own font has it.
+priv fn dressed(l: Look, face: u8) -> u8 {
+    if l.font == 0 || face == ui.FACE_MONO || face >= FACE_SERIF { return face }
+    match face {
+        ui.FACE_SEMIBOLD => l.font + 1
+        ui.FACE_BOLD => l.font + 2
+        FACE_ITALIC => l.font + 3
+        FACE_BOLD_ITALIC => l.font + 4
+        _ => l.font
+    }
+}
 
 pub fn look(k: potion.doc.Kind) -> Look {
     match k {
@@ -44,10 +74,10 @@ pub const INDENT: f32 = 26.0
 /// The font a run is drawn in, as a face and a size.
 pub fn face_of(l: Look, marks: u8) -> (u8, f32) {
     if (marks & potion.doc.CODE) != 0 { return (ui.FACE_MONO, l.pt * 0.88) }
-    let bold = (marks & potion.doc.BOLD) != 0 || l.face == ui.FACE_BOLD
+    let bold = (marks & potion.doc.BOLD) != 0 || l.face == ui.FACE_BOLD || (l.font != 0 && l.face == l.font + 2)
     let italic = (marks & potion.doc.ITALIC) != 0
     let face = if italic && bold { FACE_BOLD_ITALIC } else if italic { FACE_ITALIC } else if bold { ui.FACE_BOLD } else { l.face }
-    (face, l.pt)
+    (dressed(l, face), l.pt)
 }
 
 /// One run of text in one style on one line. `x` is from the block's text edge.
@@ -61,6 +91,8 @@ pub struct Placed {
     pub rev: u64 = 0
     pub width: f32 = 0.0
     pub kind: potion.doc.Kind = .Body
+    /// How it is set.
+    pub l: Look = look(.Body)
     /// The left edge of what it is in.
     pub left: f32 = 0.0
     /// Has no line to show: folded away in a closed toggle, or only there to hold other blocks.
@@ -88,6 +120,7 @@ pub struct Slot {
 }
 
 pub struct Layout {
+    pub set: Set = Set {}
     pub slots: Vec<Slot> = []
     pub blocks: Vec<Placed> = []
     pub tops: Vec<f32> = []
@@ -141,9 +174,11 @@ priv fn next_break(t: str, i: u64, end: u64) -> (u64, u64) {
     (w, s)
 }
 
-pub fn place(b: potion.doc.Block, width: f32) -> Placed needs { Metrics } {
-    let l = look(b.kind)
-    let p = Placed { rev: b.rev, width, kind: b.kind, x: l.inset }
+pub fn place(b: potion.doc.Block, width: f32) -> Placed needs { Metrics } { place_in(b, width, Set {}) }
+
+pub fn place_in(b: potion.doc.Block, width: f32, set: Set) -> Placed needs { Metrics } {
+    let l = look_in(b.kind, set)
+    let p = Placed { rev: b.rev, width, kind: b.kind, l, x: l.inset }
     let room = std.num.max(width - p.x - (if b.kind is .Code { l.inset } else { 0.0 }), 40.0)
     let n = b.text.len()
     let start: u64 = 0
@@ -195,13 +230,16 @@ pub fn update_in(mut lay: Layout, e: potion.doc.Editor, width: f32, move slots: 
     let seen = Map.new<u64, u64>()
     for i in 0..old.len() { seen.insert(old[i].rev, i) }
     lay.width = width
+    let set = Set.of(e.look)
+    let as_was = lay.set == set
+    lay.set = set
     for i in 0..e.blocks.len() {
         let b = e.blocks[i]
         let sl = slots[i]
         let was = seen.lookup(b.rev)
-        let keep = match was { .Some(k) => old[k].width == sl.wide - sl.nudge && old[k].kind == b.kind, .None => false }
-        let p = if keep && was is .Some(k) { std.mem.take(mut old[k]) } else { place(b, sl.wide - sl.nudge) }
-        p.x = sl.left + sl.nudge + look(b.kind).inset
+        let keep = match was { .Some(k) => as_was && old[k].width == sl.wide - sl.nudge && old[k].kind == b.kind, .None => false }
+        let p = if keep && was is .Some(k) { std.mem.take(mut old[k]) } else { place_in(b, sl.wide - sl.nudge, set) }
+        p.x = sl.left + sl.nudge + p.l.inset
         p.left = sl.left
         p.hidden = sl.hidden || b.kind.is_hold()
         if sl.tall > 0.0 { p.h = sl.tall }
@@ -267,7 +305,7 @@ pub fn line_of(p: Placed, o: u64) -> u64 {
 pub fn x_of(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos, line: u64) -> f32 needs { Metrics } {
     let p = lay.blocks[at.b]
     let ln = p.lines[line]
-    let l = look(p.kind)
+    let l = p.l
     let x = p.x
     for k in ln.from..ln.to {
         let f = p.frags[k]
@@ -285,14 +323,14 @@ pub fn x_of(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos, line: u64) ->
 pub fn caret(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos) -> ui.Rect needs { Metrics } {
     let p = lay.blocks[at.b]
     let i = line_of(p, at.o)
-    let l = look(p.kind)
+    let l = p.l
     ui.Rect.new(x_of(lay, e, at, i), lay.tops[at.b] + p.lines[i].y, 2.0, l.line)
 }
 
 pub fn hit_line(lay: Layout, e: potion.doc.Editor, b: u64, line: u64, x: f32) -> potion.doc.Pos needs { Metrics } {
     let p = lay.blocks[b]
     let ln = p.lines[line]
-    let l = look(p.kind)
+    let l = p.l
     let t = e.blocks[b].text
     let want = x - p.x
     let o = ln.hi

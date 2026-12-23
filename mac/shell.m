@@ -48,6 +48,26 @@ static NSWindow *front(void) { return NSApp.keyWindow ?: NSApp.mainWindow ?: NSA
 }
 @end
 static RNTarget *g_target;
+void rn_take_drops(void);
+
+// A letter in one of Notion's colours, or on one.
+static NSImage *ink_sample(NSString *name) {
+    BOOL behind = [name hasSuffix:@"_background"];
+    NSString *hue = behind ? [name substringToIndex:name.length - 11] : name;
+    NSDictionary *inks = @{@"gray": @0x9b9a97, @"brown": @0xa27763, @"orange": @0xd9730d, @"yellow": @0xcb912f, @"teal": @0x448361, @"blue": @0x337ea9, @"purple": @0x9065b0, @"pink": @0xc14c8a, @"red": @0xd44c47};
+    unsigned rgb = [inks[hue] unsignedIntValue];
+    NSColor *c = inks[hue] ? [NSColor colorWithSRGBRed:(rgb >> 16) / 255.0 green:((rgb >> 8) & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:1] : NSColor.labelColor;
+    return [NSImage imageWithSize:NSMakeSize(18, 18) flipped:NO drawingHandler:^BOOL(NSRect r) {
+        NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 0.5, 0.5) xRadius:4 yRadius:4];
+        if (behind) { [[c colorWithAlphaComponent:0.3] setFill]; [box fill]; }
+        [[NSColor.labelColor colorWithAlphaComponent:0.2] setStroke];
+        [box stroke];
+        NSDictionary *how = @{NSFontAttributeName: [NSFont systemFontOfSize:12 weight:NSFontWeightMedium], NSForegroundColorAttributeName: behind ? NSColor.labelColor : c};
+        NSSize n = [@"A" sizeWithAttributes:how];
+        [@"A" drawAtPoint:NSMakePoint((18 - n.width) / 2, (18 - n.height) / 2) withAttributes:how];
+        return YES;
+    }];
+}
 
 // One line per entry: `id|flags|key|title|symbol`. `-` is a separator, `>title` opens a submenu and
 // `<` closes it. Flags: `c` ticked, `d` disabled. Keys: modifiers from `c s o ^`, `:`, the character.
@@ -85,7 +105,8 @@ static void fill(NSMenu *root, NSArray<NSString *> *lines, SEL action) {
         item.target = g_target;
         item.state = [f[1] containsString:@"c"] ? NSControlStateValueOn : NSControlStateValueOff;
         item.enabled = ![f[1] containsString:@"d"];
-        if (f[4].length) item.image = [NSImage imageWithSystemSymbolName:f[4] accessibilityDescription:nil];
+        if ([f[4] hasPrefix:@"ink:"]) item.image = ink_sample([f[4] substringFromIndex:4]);
+        else if (f[4].length) item.image = [NSImage imageWithSystemSymbolName:f[4] accessibilityDescription:nil];
     }
 }
 
@@ -135,6 +156,7 @@ int32_t rn_start(const uint8_t *spec, uint64_t len) {
         }
     }
     [NSApp activateIgnoringOtherApps:YES];
+    rn_take_drops();
     return g_pipe[0];
 }
 
@@ -541,7 +563,7 @@ void rn_pic(const uint8_t *u, uint64_t un, const uint8_t *k, uint64_t kn, float 
         c.timeoutIntervalForRequest = 30;
         session = [NSURLSession sessionWithConfiguration:c];
         redirect = [RNRedirect new];
-        g_pics = [NSMutableArray array];
+        if (!g_pics) g_pics = [NSMutableArray array];
     }
     NSString *where = str(u, un), *key = str(k, kn);
     BOOL own = [where hasPrefix:@"/"];
@@ -602,4 +624,171 @@ int32_t rn_pic_take(void) {
     g_result = g_pics.firstObject[@"px"];
     [g_pics removeObjectAtIndex:0];
     return 1;
+}
+
+// ---- files
+// Files come in by picking, pasting or dropping. Each is told as one line: `width height size`, then
+// its type, name and path, parted by tabs. Width and height are 0 for what isn't a picture.
+
+static NSString *told_file(NSURL *u) {
+    NSNumber *size = nil, *dir = nil;
+    [u getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+    [u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil];
+    if (!u.isFileURL || dir.boolValue || !size) return nil;
+    UTType *t = [UTType typeWithFilenameExtension:u.pathExtension];
+    NSString *mime = t.preferredMIMEType ?: @"application/octet-stream";
+    double w = 0, h = 0;
+    if ([t conformsToType:UTTypeImage]) {
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)u, NULL);
+        if (src) {
+            NSDictionary *p = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
+            w = [p[(id)kCGImagePropertyPixelWidth] doubleValue];
+            h = [p[(id)kCGImagePropertyPixelHeight] doubleValue];
+            // Photos can be stored on their side.
+            if ([p[(id)kCGImagePropertyOrientation] intValue] > 4) { double x = w; w = h; h = x; }
+            CFRelease(src);
+        }
+    }
+    NSCharacterSet *bad = [NSCharacterSet characterSetWithCharactersInString:@"\t\n\r"];
+    NSString *name = [[u.lastPathComponent componentsSeparatedByCharactersInSet:bad] componentsJoinedByString:@" "];
+    if ([u.path rangeOfCharacterFromSet:bad].location != NSNotFound) return nil;
+    return [NSString stringWithFormat:@"%.0f %.0f %@\t%@\t%@\t%@", w, h, size, mime, name, u.path];
+}
+
+static NSString *told_files(NSArray<NSURL *> *urls) {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSURL *u in urls) { NSString *s = told_file(u); if (s) [out addObject:s]; }
+    return [out componentsJoinedByString:@"\n"];
+}
+
+// Asks for files. `pictures` keeps it to those. Returns 1, with the files in rn_result.
+int32_t rn_pick(int32_t pictures, int32_t many) {
+    NSOpenPanel *p = [NSOpenPanel openPanel];
+    p.allowsMultipleSelection = many != 0;
+    if (pictures) p.allowedContentTypes = @[UTTypeImage];
+    NSWindow *w = front();
+    NSModalResponse r = [p runModal];
+    if (w) { [w makeKeyAndOrderFront:nil]; release_mouse(w); }
+    if (r != NSModalResponseOK) return 0;
+    set_result(told_files(p.URLs));
+    return g_result.length > 0;
+}
+
+// Files or a picture on a pasteboard. A picture that isn't a file yet becomes one.
+static NSString *files_on(NSPasteboard *b) {
+    NSArray<NSURL *> *urls = [b readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    if (urls.count) return told_files(urls);
+    // Text with a picture of itself, as from a spreadsheet, is meant as text.
+    if ([b stringForType:NSPasteboardTypeString].length) return @"";
+    NSData *png = [b dataForType:NSPasteboardTypePNG];
+    if (!png) {
+        NSData *tiff = [b dataForType:NSPasteboardTypeTIFF];
+        if (tiff) png = [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    }
+    if (!png) return @"";
+    NSURL *dir = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:[@"potion-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSURL *file = [dir URLByAppendingPathComponent:@"image.png"];
+    return [png writeToURL:file atomically:YES] ? told_files(@[file]) : @"";
+}
+
+int32_t rn_paste_files(void) {
+    set_result(files_on(NSPasteboard.generalPasteboard));
+    return g_result.length > 0;
+}
+
+// Lies over the window and only takes drops: the mouse goes through it.
+@interface RNDrop : NSView
+@end
+static NSMutableArray<NSString *> *g_drops;
+@implementation RNDrop
+- (NSView *)hitTest:(NSPoint)p { (void)p; return nil; }
+- (BOOL)isFlipped { return YES; }
+- (void)tell:(NSString *)what at:(id<NSDraggingInfo>)d files:(NSString *)files {
+    NSPoint p = [self convertPoint:d.draggingLocation fromView:nil];
+    // Only the last place it hovered matters.
+    if ([g_drops.lastObject hasPrefix:@"over"]) [g_drops removeLastObject];
+    [g_drops addObject:[NSString stringWithFormat:@"%@ %.1f %.1f\n%@", what, p.x, p.y, files]];
+    wake();
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)d { return [self draggingUpdated:d]; }
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)d { [self tell:@"over" at:d files:@""]; return NSDragOperationCopy; }
+- (void)draggingExited:(id<NSDraggingInfo>)d { if (d) [self tell:@"away" at:d files:@""]; }
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)d {
+    NSString *files = files_on(d.draggingPasteboard);
+    [self tell:files.length ? @"drop" : @"away" at:d files:files];
+    return files.length > 0;
+}
+@end
+
+// Starts taking files dropped on the window.
+void rn_take_drops(void) {
+    NSView *root = front().contentView;
+    if (!root || g_drops) return;
+    g_drops = [NSMutableArray array];
+    RNDrop *v = [[RNDrop alloc] initWithFrame:root.bounds];
+    v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [v registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
+    [root addSubview:v];
+}
+
+// The next thing that happened to a drag: `over`, `away` or `drop`, with where, then the files.
+int32_t rn_dropped(void) {
+    if (!g_drops.count) return 0;
+    set_result(g_drops.firstObject);
+    [g_drops removeObjectAtIndex:0];
+    return 1;
+}
+
+// Sends a file to the address Notion gave for it. `heads` has one `name: value` a line. The answer
+// comes back through rn_notion_reply.
+int32_t rn_put(const uint8_t *f, uint64_t fn, const uint8_t *u, uint64_t un, const uint8_t *h, uint64_t hn, const uint8_t *t, uint64_t tn) {
+    NSURL *url = [NSURL URLWithString:str(u, un)];
+    NSURL *file = [NSURL fileURLWithPath:str(f, fn)];
+    if (!g_notion || ![url.scheme isEqualToString:@"https"]) return 0;
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url];
+    r.HTTPMethod = @"PUT";
+    // A big file on a slow line is not a failure.
+    r.timeoutInterval = 600;
+    for (NSString *line in [str(h, hn) componentsSeparatedByString:@"\n"]) {
+        NSRange at = [line rangeOfString:@": "];
+        if (at.location == NSNotFound) continue;
+        NSString *name = [line substringToIndex:at.location];
+        // The session works this one out from the file.
+        if ([name caseInsensitiveCompare:@"Content-Length"] == NSOrderedSame) continue;
+        [r setValue:[line substringFromIndex:NSMaxRange(at)] forHTTPHeaderField:name];
+    }
+    NSString *tag = str(t, tn);
+    [[NSURLSession.sharedSession uploadTaskWithRequest:r fromFile:file completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        (void)data;
+        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [g_notion.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, err.localizedDescription ?: @""]];
+            wake();
+        });
+    }] resume];
+    return 1;
+}
+
+// A picture from a file someone chose, given like one that was fetched.
+void rn_pic_file(const uint8_t *f, uint64_t fn, const uint8_t *k, uint64_t kn, float max, float crop) {
+    if (!g_pics) g_pics = [NSMutableArray array];
+    NSURL *file = [NSURL fileURLWithPath:str(f, fn)];
+    NSString *key = str(k, kn);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
+        if (!src) return;
+        NSDictionary *o = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(crop > 0 ? 2400 : max)};
+        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)o);
+        CFRelease(src);
+        if (!image) return;
+        int w = 0, h = 0;
+        NSData *px = pixels_of(image, max, crop, 0.5, &w, &h);
+        CGImageRelease(image);
+        if (!px) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [g_pics addObject:@{@"key": key, @"w": @(w), @"h": @(h), @"px": px}];
+            wake();
+        });
+    });
 }

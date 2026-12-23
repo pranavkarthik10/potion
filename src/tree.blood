@@ -257,6 +257,13 @@ pub fn Editor.open_below(mut e: Editor, b: u64) {
     e.sel = Sel.at(Pos { b: at, o: 0 })
 }
 
+/// An empty line above a block.
+pub fn Editor.open_above(mut e: Editor, b: u64) {
+    e.place(b, Block { indent: e.blocks[b].indent })
+    e.touch(b)
+    e.sel = Sel.at(Pos { b, o: 0 })
+}
+
 /// An empty line inside a block, first or last.
 pub fn Editor.open_in(mut e: Editor, b: u64, first: bool) {
     e.remember(.None)
@@ -534,19 +541,30 @@ priv fn Editor.wrap(mut e: Editor, a: u64, z: u64) {
     e.push_in(a, Block { kind: .Box, indent: deep, icon: LAMP.clone(), tone: "gray_background" })
 }
 
-/// Turns one block into another kind from its menu, where a callout counts as one block.
-pub fn Editor.turn(mut e: Editor, b: u64, kind: Kind, fold: bool) {
+/// Turns whole blocks into another kind from their menu, where a callout counts as one block.
+pub fn Editor.turn(mut e: Editor, a: u64, z: u64, kind: Kind, fold: bool) {
     e.remember(.None)
-    let at = b
+    let tops = e.roots(a, z)
+    if kind is .Callout && !e.flat {
+        if tops.any({ b => !(e.blocks[b].kind is .Box | .Callout) }) { e.wrap(a, z) }
+    } else {
+        // From the last, as taking a box away moves what is after it.
+        tops.reverse()
+        for b in tops { e.turn_one(b, kind, fold) }
+    }
+    e.settle()
+}
+
+priv fn Editor.turn_one(mut e: Editor, b: u64, kind: Kind, fold: bool) {
     if e.blocks[b].kind is .Box {
-        if kind is .Callout { return }
+        if b + 1 >= e.blocks.len() { return }
+        // The first line in the box takes its place, and holds the others where it can.
         for i in b + 2..e.tail(b) { if e.blocks[b + 1].indent < e.blocks[i].indent { e.blocks[i].indent -= 1 }; e.touch(i) }
         e.blocks[b + 1].indent -= 1
         e.touch(b + 1)
         e.pull(b)
-    } else if kind is .Callout { e.wrap(b, e.tail(b)); e.settle(); return }
-    if (!e.blocks[at].kind.is_atom() || e.blocks[at].kind is .Math) && !e.blocks[at].kind.is_hold() { e.become(at, kind, fold) }
-    e.settle()
+    }
+    if (!e.blocks[b].kind.is_atom() || e.blocks[b].kind is .Math) && !e.blocks[b].kind.is_hold() { e.become(b, kind, fold) }
 }
 
 // ---- moving, copying and deleting whole blocks
@@ -829,4 +847,48 @@ pub fn Editor.set_ink(mut e: Editor, color: str) {
         e.touch(b)
     }
     e.edits += 1
+}
+
+// ---- how one block looks
+
+/// Changes one block by hand. What is changed is up to `change`.
+pub fn Editor.alter(mut e: Editor, b: u64, change: |mut Block|) {
+    e.remember(.None)
+    change(mut e.blocks[b])
+    e.touch(b)
+    e.edits += 1
+}
+
+/// Changes the page's icon, cover or font.
+pub fn Editor.dress(mut e: Editor, change: |mut potion.notion.Looks|) {
+    e.remember(.None)
+    change(mut e.look)
+    e.edits += 1
+}
+
+/// A file that has finished uploading, wherever its block is, in undo too.
+pub fn Editor.fill_art(mut e: Editor, src: str, url: str) {
+    for b in mut e.blocks { b.fill(src, url) }
+    for s in mut e.undo { for b in mut s.blocks { b.fill(src, url) } }
+    for s in mut e.redo { for b in mut s.blocks { b.fill(src, url) } }
+    for i in 0..e.blocks.len() { if e.blocks[i].src == src { e.touch(i) } }
+}
+
+priv fn Block.fill(mut b: Block, src: str, url: str) {
+    if b.src != src { return }
+    if b.art is .Some(a) { b.art = .Some(Art { url: url.clone(), ..a.clone() }) }
+}
+
+/// Types in a plain table. `was` is the table before anyone typed in it, so that Undo can go back to it.
+pub fn Editor.set_grid(mut e: Editor, id: str, was: potion.table.Table, now: potion.table.Table) {
+    if !e.grids.contains(id) { let _ = e.grids.put(id.clone(), was.clone()) }
+    e.remember(.None)
+    let _ = e.grids.put(id.clone(), now.clone())
+    e.edits += 1
+}
+
+/// The pages and tables that are in `a..z` itself, which can't be copied.
+pub fn Editor.has_page(e: Editor, a: u64, z: u64) -> bool {
+    for i in a..z { if e.blocks[i].kind is .Page && e.blocks[i].at == "" { return true } }
+    false
 }

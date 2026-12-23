@@ -213,8 +213,7 @@ priv fn language(tag: str) -> str {
     for (short, name) in [("js", "JavaScript"), ("javascript", "JavaScript"), ("ts", "TypeScript"), ("typescript", "TypeScript"), ("py", "Python"), ("rs", "Rust"), ("sh", "Shell"), ("bash", "Bash"), ("json", "JSON"), ("html", "HTML"), ("css", "CSS"), ("sql", "SQL"), ("yaml", "YAML"), ("xml", "XML"), ("php", "PHP"), ("c++", "C++"), ("cpp", "C++"), ("c#", "C#"), ("objective c", "Objective-C"), ("latex", "LaTeX"), ("graphql", "GraphQL")] {
         if t == short { return name.clone() }
     }
-    let n = t.next_grapheme(0)
-    "${std.text.upper(t[0..n].clone())}${t[n..]}"
+    potion.cmd.language_name(tag)
 }
 
 /// Says how a block looks now, where that is not how it was.

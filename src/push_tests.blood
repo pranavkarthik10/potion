@@ -198,7 +198,7 @@ priv fn poke(mut e: potion.doc.Editor, mut r: Dice) {
         10 => e.shift_blocks(r.pick(2) == 0)
         11 => { let _ = e.undo_once() }
         12 => e.insert_atom(potion.doc.Block { kind: .Divider })
-        19 => if a < z { e.turn(a, KINDS[r.pick(12)], r.pick(2) == 0) }
+        19 => if a < z { e.turn(a, z, KINDS[r.pick(12)], r.pick(2) == 0) }
         20 | 21 => if a < z && near > 0 && !e.blocks[near].kind.is_hold() { e.beside(a, z, near, r.pick(2) == 0) }
         22 => if a < z && near > 0 { let to = e.tail(near); if e.up(near) is .None { e.carry(a, z, to, 0) } }
         23 => if a < z { e.duplicate(a, z) }
