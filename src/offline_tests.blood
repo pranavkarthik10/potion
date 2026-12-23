@@ -450,3 +450,32 @@ test "an uploaded file finds its block when its page isn't here, and a refused o
         assert two.net.files.is_empty() && (kept ?? []).len() == 1 && two.notice.contains("Not uploaded")
     }
 }
+
+test "a full disk takes nothing from what waits" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        std.sys.Fs.make_dir_all("/a")?
+        let s = boot("/a", four(), PLAN)
+        potion.sync.take_room("/a")
+        assert std.sys.Fs.stat("/a/.spare")?.len == 8_000_000
+        off(mut s)
+        add(mut s, line_id(0), " first")
+        // From here on nothing fits, but for the room that was kept.
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 8_000_100 })
+        add(mut s, line_id(1), " second")
+        assert !s.net.unkept && s.notice == ""
+        assert std.sys.Fs.read_text("/a/.notion.json")?.contains("second")
+        // Without any room the file stays as it was, and the edit stays here and is tried again.
+        let was = std.sys.Fs.read_text("/a/.notion.json")?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 10 })
+        add(mut s, line_id(2), " third")
+        assert s.net.unkept && s.notice.contains("disk is full")
+        assert std.sys.Fs.read_text("/a/.notion.json")? == was
+        assert shown(s).contains("blue third")
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        for _ in 0..20 { potion.around_tests.send(mut s, .Tick) }
+        assert !s.net.unkept && s.notice == ""
+        let again = boot("/a", four(), PLAN)
+        assert shown(again) == "Plan|alpha beta gamma delta first|one two three four second|red green blue third|over|under"
+    }
+}

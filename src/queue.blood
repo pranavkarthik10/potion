@@ -23,6 +23,33 @@ pub fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.
     if (try std.text.rfind(path, "/")) is .Ok(k) { let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path[..k])) }
 }
 
+/// Room kept on the disk for what waits, given up when the disk is full.
+priv const SPARE: u64 = 8_000_000
+priv fn spare(root: str) -> str { "$root/.spare" }
+
+/// Whether the disk has no room left, or the person no more of it.
+priv fn full(e: std.sys.IoError) -> bool { e.kind == .Other { code: 28 } || e.kind == .Other { code: 69 } }
+
+/// Writes a file as `write_private` does, on a full disk in the room kept for that.
+priv fn keep_whole(root: str, path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Err(e) = (try write_private(path, text)) else { return }
+    if !full(e) { fail e }
+    if (try std.sys.Fs.remove(spare(root))) is .Err(_) { fail e }
+    write_private(path, text)?
+}
+
+/// Takes the spare room, once there is plenty.
+pub fn take_room(root: str) needs { std.sys.Fs } {
+    if root == "" || (try std.sys.Fs.exists(spare(root))) is .Ok(true) { return }
+    let some = "0".repeat(1_000_000)
+    let _ = try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(spare(root)), .CreateNew, 384)?
+        let wrote = try { for _ in 0..SPARE / 1_000_000 { std.sys.Fs.write_all(fd, some)? } }
+        std.sys.Fs.close(move fd)?
+        if wrote is .Err(e) { let _ = try std.sys.Fs.remove(spare(root)); fail e }
+    }
+}
+
 /// Reads what the last run kept. A file that can't be read is put aside, never written over.
 priv fn kept_in(mut s: potion.app.State) -> Option<Kept> needs { std.sys.Fs } {
     let path = file(s)
@@ -165,7 +192,7 @@ pub fn keep_again(mut s: potion.app.State) needs { std.sys.Fs } {
 priv fn set_aside(mut s: potion.app.State, txs: [Tx]) -> bool needs { std.sys.Fs } {
     if s.lib.root == "" { return true }
     let path = "${s.lib.root}/.refused-${s.now.ns / 1_000_000}-${txs[0].id}.json"
-    (try write_private(path, std.json.encode(txs.to_vec()))) is .Ok(_)
+    (try keep_whole(s.lib.root, path, std.json.encode(txs.to_vec()))) is .Ok(_)
 }
 
 /// The pages as Notion has them, with everything that waits done to them.

@@ -1726,6 +1726,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             potion.page.tick(mut s)
             potion.copy.pump(mut s)
             potion.sync.keep_again(mut s)
+            if s.copy.free > potion.copy.KEEP_FREE && !s.net.unkept { potion.sync.take_room(s.lib.root) }
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }
         .Wake => {

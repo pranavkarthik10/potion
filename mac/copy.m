@@ -18,12 +18,12 @@ static NSString *g_dir, *g_schema;
 static long long g_most = 0;
 static dispatch_queue_t g_line;
 static NSMutableArray<NSData *> *g_said;
-// Bytes of pictures kept, counted once. Only touched on the queue.
-static long long g_pics = -1;
+// Bytes of pictures kept, counted once. Only changed on the queue.
+static _Atomic long long g_pics = -1;
 
 static const long long PIC_MOST = 1000 * 1000;
 static const long long PICS_MOST = 300LL * 1000 * 1000;
-static const long long KEEP_FREE = 3LL * 1000 * 1000 * 1000;
+static const long long KEEP_FREE = 5LL * 1000 * 1000 * 1000;
 
 static NSString *text_of(const uint8_t *p, uint64_t n) {
     if (!p || n == 0) return @"";
@@ -154,8 +154,9 @@ static NSString *pic_file(NSString *url) {
 
 static void count_pics(void) {
     if (g_pics >= 0) return;
-    g_pics = 0;
-    for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:pic_dir() error:nil]) g_pics += size_of([pic_dir() stringByAppendingPathComponent:f]);
+    long long all = 0;
+    for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:pic_dir() error:nil]) all += size_of([pic_dir() stringByAppendingPathComponent:f]);
+    g_pics = all;
 }
 
 // Over the limit, the ones kept longest go first.
@@ -243,8 +244,9 @@ int32_t rn_store(const uint8_t *w, uint64_t wn, const uint8_t *q, uint64_t qn, c
     if ([what hasPrefix:@"put"] || [what hasPrefix:@"ask"]) { put(what.length > 4 ? [what substringFromIndex:4] : @"", sql, with, [what hasPrefix:@"put"]); return 1; }
     if ([what isEqualToString:@"has"]) return rn_copy_has(with[0]);
     if ([what isEqualToString:@"room"]) {
-        __block long long pics = 0;
-        dispatch_sync(g_line, ^{ count_pics(); pics = g_pics; });
+        // Counted behind the scenes, as this must not wait for what is being written.
+        if (g_pics < 0) dispatch_async(g_line, ^{ count_pics(); });
+        long long pics = MAX(g_pics, 0);
         give_text([NSString stringWithFormat:@"%lld %lld %lld", db_size(), pics, room_left()]);
         return 1;
     }

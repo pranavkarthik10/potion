@@ -126,10 +126,10 @@ priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
     let k = Kept { user: s.net.user.clone(), spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone(), copying: s.around.page.copying.clone() }
     for (page, block, url) in s.net.marks { k.marks.push([page.clone(), block.clone(), url.clone()]) }
     s.net.unkept = false
-    if (try write_private(file(s), std.json.encode(k))) is .Err(e) {
+    if (try keep_whole(s.lib.root, file(s), std.json.encode(k))) is .Err(e) {
         s.net.unkept = true
         s.net.keep_at = s.now.ns + 5 * SECOND
-        s.notice = "Couldn’t keep a copy of unsent changes: ${e.kind}."
+        s.notice = "Couldn’t keep a copy of unsent changes: ${if full(e) { "this Mac’s disk is full. Free some space before you quit Potion" } else { "${e.kind}" }}."
     }
 }
 

@@ -29,6 +29,7 @@ pub struct Copy {
     look_at: i64 = 0
     sweep_at: i64 = 0
     idle_at: i64 = 0
+    weigh_at: i64 = 0
     wide: bool = true
     want_pics: Vec<str> = []
     /// Pages read from the copy already, by note.
@@ -44,7 +45,7 @@ priv const GAP: i64 = 700_000_000
 /// How much the records may take, in MB. Pictures have a limit of their own in `mac/copy.m`.
 pub const MOST_MB: u64 = 700
 /// It stops when the disk has less than this left.
-pub const KEEP_FREE: u64 = 3_000_000_000
+pub const KEEP_FREE: u64 = 5_000_000_000
 priv const LOOK_EVERY: i64 = 600
 priv const SWEEP_EVERY: i64 = 86400
 priv const ROWS: u64 = 1000
@@ -209,7 +210,7 @@ pub fn weigh(mut s: potion.app.State) needs { potion.mac.Mac } {
     s.copy.bytes = n[0]
     s.copy.pics = n[1]
     s.copy.free = n[2]
-    s.copy.stuck = if n[2] < KEEP_FREE { "Paused: this Mac is low on space" } else if n[0] > MOST_MB * 950_000 { "Paused: the copy has reached its size limit" } else { "" }
+    s.copy.stuck = if n[2] < KEEP_FREE { "Paused: less than 5 GB is free on this Mac" } else if n[0] > MOST_MB * 950_000 { "Paused: the copy has reached its size limit" } else { "" }
 }
 
 // ---- what is fetched for the screen goes in too
@@ -254,7 +255,8 @@ pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
     if s.copy.flying.len() >= AT_ONCE || s.net.loading || !potion.sync.quiet(s) || s.dirty || !s.net.files.is_empty() { return }
     if s.copy.look_at == 0 || now >= s.copy.look_at { look(mut s); return }
     if now >= s.copy.sweep_at { s.copy.sweep_at = now + SWEEP_EVERY * SECOND; sweep(mut s, ""); return }
-    if s.copy.stuck != "" && now >= s.copy.idle_at { weigh(mut s); s.copy.idle_at = now + 60 * SECOND }
+    // Others fill the disk too, so what is free is looked at all the time.
+    if now >= s.copy.weigh_at { s.copy.weigh_at = now + 15 * SECOND; weigh(mut s) }
     if s.copy.stuck != "" { return }
     if s.copy.want_pics.try_pop() is .Some(p) { picture(mut s, p); return }
     if now < s.copy.idle_at { return }
@@ -358,8 +360,15 @@ pub fn told(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics, 
         if !s.net.over.absorb(record_map(body)).is_empty() { s.net.stale = true }
         return
     }
-    // SQLite says 13 when the file has reached its limit.
-    if code != "0" { if code == "13" { s.copy.stuck = "Paused: the copy has reached its size limit"; s.copy.idle_at = s.now.ns + 600 * SECOND }; return }
+    // SQLite says 13 when the disk is full or the file has reached its limit. What it was writing is left out whole.
+    if code != "0" {
+        if code == "13" {
+            weigh(mut s)
+            if s.copy.stuck == "" { s.copy.stuck = "Paused: the copy has reached its size limit" }
+            s.copy.weigh_at = s.now.ns + 600 * SECOND
+        }
+        return
+    }
     let p = parts(tag, " ")
     if p.len() < 2 { count(mut s); return }
     let cursor: str = ""
