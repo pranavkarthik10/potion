@@ -1,0 +1,114 @@
+/// Formulas as plain characters: `x^2` as `x²` and `\alpha` as `α`. Not typesetting, but readable.
+namespace potion.tex
+
+priv const NAMES: [(str, str); 76] = [
+    ("alpha", "α"), ("beta", "β"), ("gamma", "γ"), ("delta", "δ"), ("epsilon", "ϵ"), ("varepsilon", "ε"), ("zeta", "ζ"), ("eta", "η"), ("theta", "θ"), ("iota", "ι")
+    ("kappa", "κ"), ("lambda", "λ"), ("mu", "μ"), ("nu", "ν"), ("xi", "ξ"), ("pi", "π"), ("rho", "ρ"), ("sigma", "σ"), ("tau", "τ"), ("phi", "ϕ")
+    ("varphi", "φ"), ("chi", "χ"), ("psi", "ψ"), ("omega", "ω"), ("Gamma", "Γ"), ("Delta", "Δ"), ("Theta", "Θ"), ("Lambda", "Λ"), ("Pi", "Π"), ("Sigma", "Σ")
+    ("Phi", "Φ"), ("Psi", "Ψ"), ("Omega", "Ω"), ("times", "×"), ("cdot", "·"), ("div", "÷"), ("pm", "±"), ("mp", "∓"), ("leq", "≤"), ("le", "≤")
+    ("geq", "≥"), ("ge", "≥"), ("neq", "≠"), ("ne", "≠"), ("approx", "≈"), ("equiv", "≡"), ("sim", "∼"), ("propto", "∝"), ("infty", "∞"), ("partial", "∂")
+    ("nabla", "∇"), ("sum", "∑"), ("prod", "∏"), ("int", "∫"), ("oint", "∮"), ("in", "∈"), ("notin", "∉"), ("subset", "⊂"), ("subseteq", "⊆"), ("cup", "∪")
+    ("cap", "∩"), ("emptyset", "∅"), ("forall", "∀"), ("exists", "∃"), ("neg", "¬"), ("land", "∧"), ("lor", "∨"), ("to", "→"), ("rightarrow", "→"), ("leftarrow", "←")
+    ("Rightarrow", "⇒"), ("iff", "⇔"), ("mapsto", "↦"), ("ldots", "…"), ("cdots", "⋯"), ("circ", "∘")
+]
+priv const RAISED: [(str, str); 21] = [("0", "⁰"), ("1", "¹"), ("2", "²"), ("3", "³"), ("4", "⁴"), ("5", "⁵"), ("6", "⁶"), ("7", "⁷"), ("8", "⁸"), ("9", "⁹"), ("+", "⁺"), ("-", "⁻"), ("=", "⁼"), ("(", "⁽"), (")", "⁾"), ("n", "ⁿ"), ("i", "ⁱ"), ("x", "ˣ"), ("k", "ᵏ"), ("t", "ᵗ"), ("T", "ᵀ")]
+priv const LOWERED: [(str, str); 23] = [("0", "₀"), ("1", "₁"), ("2", "₂"), ("3", "₃"), ("4", "₄"), ("5", "₅"), ("6", "₆"), ("7", "₇"), ("8", "₈"), ("9", "₉"), ("+", "₊"), ("-", "₋"), ("=", "₌"), ("(", "₍"), (")", "₎"), ("n", "ₙ"), ("i", "ᵢ"), ("x", "ₓ"), ("k", "ₖ"), ("t", "ₜ"), ("j", "ⱼ"), ("m", "ₘ"), ("a", "ₐ")]
+
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// The `{…}` or single character at `i`, and where it ends.
+priv fn group(t: str, i: u64) -> (str, u64) {
+    if i >= t.len() { return ("", i) }
+    if t.byte(i) == '{' {
+        let deep: u64 = 0
+        for k in i..t.len() {
+            if t.byte(k) == '{' { deep += 1 }
+            if t.byte(k) == '}' { deep -= 1; if deep == 0 { return (t[i + 1..k].clone(), k + 1) } }
+        }
+        return (t[i + 1..].clone(), t.len())
+    }
+    if t.byte(i) == '\\' {
+        let k = i + 1
+        while k < t.len() && letter(t.byte(k)) { k += 1 }
+        let end = std.num.min(std.num.max(k, i + 2), t.len())
+        return (t[i..t.floor_char_boundary(end)].clone(), t.floor_char_boundary(end))
+    }
+    let n = t.next_grapheme(i)
+    (t[i..n].clone(), n)
+}
+
+/// Every character of `t` from the table, or nothing if one is missing.
+priv fn mapped(t: str, up: bool) -> Option<str> {
+    let out: str = ""
+    let i: u64 = 0
+    while i < t.len() {
+        let n = t.next_grapheme(i)
+        let was = out.len()
+        if up { for (a, b) in RAISED { if t[i..n] == a { out.push(b) } } } else { for (a, b) in LOWERED { if t[i..n] == a { out.push(b) } } }
+        if out.len() == was { return .None }
+        i = n
+    }
+    .Some(move out)
+}
+
+priv fn wrapped(t: str) -> str { if t.next_grapheme(0) >= t.len() || !(t.contains(" ") || t.contains("+") || t.contains("-") || t.contains("/")) { t.clone() } else { "($t)" } }
+
+pub fn plain(tex: str) -> str {
+    let out = render(tex.trim(), 0)
+    if out == "" { "equation" } else { out }
+}
+
+priv fn render(t: str, deep: u64) -> str {
+    let out: str = ""
+    if deep > 20 { return t.clone() }
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t.byte(i)
+        if c == '^' || c == '_' {
+            let (inner, next) = group(t, i + 1)
+            let said = render(inner, deep + 1)
+            match mapped(said, c == '^') {
+                .Some(x) => out.push(x)
+                .None => { out.push(if c == '^' { "^" } else { "_" }); out.push(wrapped(said)) }
+            }
+            i = next
+        } else if c == '\\' {
+            let k = i + 1
+            while k < t.len() && letter(t.byte(k)) { k += 1 }
+            if k == i + 1 {
+                // `\,` and the like are only space; `\{` is itself.
+                let n = if k < t.len() { t.next_grapheme(k) } else { k }
+                let one = t[k..n].clone()
+                out.push(if one == "," || one == ";" || one == ":" || one == "\\" { " " } else if one == "!" { "" } else { one })
+                i = n
+                continue
+            }
+            let name = t[i + 1..k].clone()
+            i = k
+            if name == "frac" || name == "dfrac" || name == "tfrac" {
+                let (a, n) = group(t, i)
+                let (b, m) = group(t, n)
+                out.push("${wrapped(render(a, deep + 1))}/${wrapped(render(b, deep + 1))}")
+                i = m
+            } else if name == "sqrt" {
+                let (a, n) = group(t, i)
+                out.push("√${wrapped(render(a, deep + 1))}")
+                i = n
+            } else if name == "text" || name == "mathrm" || name == "mathbf" || name == "mathit" || name == "operatorname" || name == "mathbb" || name == "mathcal" {
+                let (a, n) = group(t, i)
+                out.push(render(a, deep + 1))
+                i = n
+            } else if name == "left" || name == "right" || name == "displaystyle" { }
+            else if name == "quad" || name == "qquad" { out.push("  ") }
+            else {
+                let known = false
+                for (a, b) in NAMES { if a == name { out.push(b); known = true } }
+                // `\sin` and other names of functions read as they are.
+                if !known { out.push(name) }
+            }
+        } else if c == '{' || c == '}' { i += 1 }
+        else if c == '~' { out.push(" "); i += 1 }
+        else { let n = t.next_grapheme(i); out.push(t[i..n]); i = n }
+    }
+    out
+}

@@ -457,27 +457,32 @@ priv fn cover(mut v: ui.View<potion.app.Msg>, pic: potion.app.Pic, y: f32, w: f3
     }
 }
 
-/// The boxes behind callouts.
+/// The boxes behind callouts, their icons, and the bars beside quotes.
 priv fn boxes(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, cx: f32, off: f32) {
-    let .Some(k) = s.look() else { return }
-    if k.boxes.is_empty() { return }
-    let done: Vec<str> = []
-    for b in 0..s.lay.slots.len() {
+    for b in 0..s.ed.blocks.len() {
+        let bl = s.ed.blocks[b]
+        if !(bl.kind is .Box | .Callout | .Quote) || s.lay.slots[b].hidden { continue }
         let sl = s.lay.slots[b]
-        if sl.inside == "" || sl.hidden || done.contains(sl.inside) { continue }
-        done.push(sl.inside.clone())
-        let .Some(c) = k.boxes.lookup(sl.inside) else { continue }
-        let top = s.lay.tops[b]
-        let end = top
-        for n in b..s.lay.slots.len() { if s.lay.slots[n].inside == sl.inside && !s.lay.slots[n].hidden { end = std.num.max(end, s.lay.tops[n] + s.lay.blocks[n].h) } }
+        let top = off + s.lay.tops[b]
+        let end = off + s.lay.ends[b]
+        if end < -20.0 || top - 20.0 > s.body_h() { continue }
+        if bl.kind is .Quote {
+            // Neighbouring quotes share one bar.
+            let next = s.ed.tail(b)
+            let joined = next < s.ed.blocks.len() && s.ed.blocks[next].kind is .Quote && s.ed.blocks[next].indent == bl.indent
+            fill(mut v, cx + sl.left, top + 2.0, 3.0, end - top - (if joined { -1.0 } else { 4.0 }), p.ink.bar, 0.0)
+            continue
+        }
         let pad = potion.shape.BOX
-        let extra = (if c.icon != "" { potion.shape.BOX_ICON } else { 0.0 }) - (if s.lay.blocks[b].kind is .Quote { 17.0 } else { 0.0 })
-        let x = cx + sl.left - pad - extra
-        let w = sl.wide + pad * 2.0 + extra
-        let bg = potion.theme.named(p.dark, c.tone)
-        let plain = !c.tone.ends_with("_background")
-        outline(mut v, x, off + top - pad, w, end - top + pad * 2.0, if plain { ui.Color.clear() } else { bg ?? p.ink.code }, if plain { p.ink.rule } else { ui.Color.clear() }, 1.0, 8.0)
-        if c.icon != "" { glyph(s, p, mut v, c.icon, false, x + pad, off + top + 4.0, 21.0) }
+        // A callout's own words are placed inside its box, so its edge is further out.
+        let extra = pad + (if bl.icon != "" { potion.shape.BOX_ICON } else { 0.0 })
+        let own = bl.kind is .Callout
+        let x = cx + sl.left - (if own { extra } else { 0.0 })
+        let w = sl.wide + (if own { extra + pad } else { 0.0 })
+        let low = end - potion.layout.BOX_GAP
+        let plain = !bl.tone.ends_with("_background")
+        outline(mut v, x, top - pad, w, low - top + pad, if plain { ui.Color.clear() } else { potion.theme.named(p.dark, bl.tone) ?? p.ink.code }, if plain { p.ink.rule } else { ui.Color.clear() }, 1.0, 8.0)
+        if bl.icon != "" { glyph(s, p, mut v, bl.icon, false, x + pad, top + 4.0, 21.0) }
     }
 }
 
@@ -520,19 +525,14 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
     let (lo, hi) = s.ed.range_in(b)
     let caught = !s.ed.sel.empty() && b >= s.ed.sel.lo().b && b <= s.ed.sel.hi().b
     let edge = x - l.inset
-    let tone = if s.look() is .Some(k) { k.tones.lookup(bl.src) ?? "" } else { "" }
-    let boxed = sl.inside == bl.src && bl.src != ""
+    let tone = bl.tone.clone()
+    let boxed = bl.kind is .Callout
     if tone.ends_with("_background") && !boxed { if potion.theme.named(p.dark, tone) is .Some(c) { fill(mut v, edge - 4.0, top + (if l.above > 6.0 { l.above - 3.0 } else { 0.0 }), right - edge + 8.0, pl.h - (if l.above > 6.0 { l.above - 3.0 } else { 0.0 }), c, 4.0) } }
     let folds = s.is_fold(b)
     if folds { mark(mut v, if s.is_open(b) { "arrowtriangle.down.fill" } else { "arrowtriangle.right.fill" }, .Symbol, x - 25.0, top + l.above + (l.line - 16.0) / 2.0, 16.0, p.ink.text) }
     match bl.kind {
         .Code => fill(mut v, edge, top + 4.0, right - edge, pl.h - 8.0, p.ink.code, 8.0)
-        .Quote => if sl.inside == "" {
-            // Neighbouring quotes share one bar.
-            let joined = b + 1 < s.ed.blocks.len() && s.ed.blocks[b + 1].kind is .Quote && s.lay.slots[b + 1].inside == ""
-            fill(mut v, edge, top + 2.0, 3.0, pl.h - (if joined { -1.0 } else { 4.0 }), p.ink.bar, 0.0)
-        }
-        .Bullet => if !folds { write_mid(mut v, if bl.indent % 3 == 1 { "◦" } else if bl.indent % 3 == 2 { "▪" } else { "•" }, edge + 1.0, top + l.above, 20.0, l.line, p.ink.text, 18.0, ui.FACE_BOLD) }
+        .Bullet => { let deep = s.ed.nested(b); write_mid(mut v, if deep % 3 == 1 { "◦" } else if deep % 3 == 2 { "▪" } else { "•" }, edge + 1.0, top + l.above, 20.0, l.line, p.ink.text, 18.0, ui.FACE_BOLD) }
         .Number => write_right(mut v, "${s.ed.number_of(b)}.", edge - 16.0, top + l.above, 36.0, l.line, p.ink.text, l.pt, ui.FACE_REGULAR)
         .Todo => {
             let y = top + l.above + 4.0
@@ -604,7 +604,8 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
             .H2 => "Heading 2"
             .H3 => "Heading 3"
             .Todo => "To-do"
-            .Bullet => if folds { "Toggle" } else { "List" }
+            .Bullet => "List"
+            .Toggle => "Toggle"
             .Number => "List"
             .Body => if s.typing && s.ed.sel.empty() && s.ed.sel.caret.b == b && sl.wide > 280.0 { "Write, or press ‘/’ for commands…" } else { "" }
             _ => ""
@@ -626,8 +627,7 @@ priv fn media(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
     let bl = s.ed.blocks[b]
     let h = s.lay.blocks[b].h
     let cut = (try bl.target.find("\x01")).ok() ?? bl.target.len()
-    let known: Option<potion.notion.Media> = if s.look() is .Some(k) { k.media.lookup(bl.src) } else { .None }
-    let m = known ?? potion.notion.Media { kind: "file", name: bl.target[std.num.min(cut + 1, bl.target.len())..].clone() }
+    let m = bl.art ?? potion.doc.Art { kind: "file", name: bl.target[std.num.min(cut + 1, bl.target.len())..].clone() }
     if on { fill(mut v, x - 4.0, top, cw + 8.0, h, p.ink.select, 4.0) }
     if m.kind == "image" {
         let (w, tall) = potion.shape.picture(m, cw)
@@ -651,7 +651,7 @@ priv fn media(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
         } else { 0.0 }
         let room = cw - side - 30.0
         write(mut v, m.name, x + 14.0, top + 17.0, room, 20.0, p.ink.text, 14.0, ui.FACE_REGULAR)
-        write(mut v, m.note, x + 14.0, top + 41.0, room, 18.0, p.ink.soft, 12.0, ui.FACE_REGULAR)
+        write(mut v, m.about, x + 14.0, top + 41.0, room, 18.0, p.ink.soft, 12.0, ui.FACE_REGULAR)
         let lx = x + 14.0
         if s.pics.get_view(m.icon) is .Some(pic) { picture(mut v, pic, lx, top + 83.0, 16.0, 16.0, 2.0); lx += 22.0 }
         write(mut v, m.url, lx, top + 82.0, room - (lx - x - 14.0), 18.0, p.ink.text, 12.0, ui.FACE_REGULAR)

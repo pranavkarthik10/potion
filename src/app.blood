@@ -332,13 +332,9 @@ pub fn State.arrange(mut s: State) needs { potion.layout.Metrics } {
         let (_x, w) = s.column()
         let insets = Map.new<str, potion.shape.Inset>()
         for b in 0..s.ed.blocks.len() { if s.inset(b) is .Some(n) { let _ = insets.put(s.ed.blocks[b].src.clone(), n) } }
-        let x = s.lib.live.get_view(s.open)
-        potion.layout.update_in(mut s.lay, s.ed, w, potion.shape.slots(s.ed, x, s.opened, insets, w))
         // The caret is never left inside a closed toggle.
-        if s.lay.blocks[s.ed.sel.caret.b].hidden {
-            if x is .Some(item) { for f in potion.shape.folds_around(item, s.ed.blocks[s.ed.sel.caret.b].src) { let _ = s.opened.put(f.clone(), true) } }
-            potion.layout.update_in(mut s.lay, s.ed, w, potion.shape.slots(s.ed, x, s.opened, insets, w))
-        }
+        let _ = s.ed.reveal(s.ed.sel.caret.b)
+        potion.layout.update_in(mut s.lay, s.ed, w, potion.shape.slots(s.ed, insets, w))
     }
     s.scroll = clamp(s.scroll, s.content_h() - s.body_h())
 }
@@ -442,8 +438,8 @@ pub fn State.show(mut s: State, id: str) needs { potion.layout.Metrics, std.sys.
             }
         } else {
             match s.lib.read_note(i) {
-                .Some(p) => { s.take_note(p.blocks.clone(), p.links.clone()); s.open = id.clone() }
-                .None => if s.lib.notes[i].seen_at == 0 { s.take_note([], []); s.open = id.clone() } else { s.complain("Couldn’t read this page.") }
+                .Some(p) => { s.take_note(p.blocks.clone(), p.links.clone(), s.lib.notes[i].notion); s.open = id.clone() }
+                .None => if s.lib.notes[i].seen_at == 0 { s.take_note([], [], s.lib.notes[i].notion); s.open = id.clone() } else { s.complain("Couldn’t read this page.") }
             }
         }
     }
@@ -458,8 +454,11 @@ pub fn State.show_first(mut s: State) needs { potion.layout.Metrics, std.sys.Fs 
     s.show(id)
 }
 
-priv fn State.take_note(mut s: State, move blocks: Vec<potion.doc.Block>, move links: Vec<str>) {
-    s.ed = potion.doc.Editor.new(move blocks, move links)
+priv fn State.take_note(mut s: State, move blocks: Vec<potion.doc.Block>, move links: Vec<str>, notion: bool) {
+    let open = s.ed.opened()
+    for id in open.keys() { let _ = s.opened.put(id.clone(), open.lookup(id) ?? false) }
+    s.ed = if notion { potion.doc.Editor.new(move blocks, move links) } else { potion.doc.Editor.plain(move blocks, move links) }
+    s.ed.reopen(s.opened)
     s.lay = potion.layout.Layout {}
     s.seen_edits = s.ed.edits
 }
@@ -716,10 +715,11 @@ priv fn State.want_pics(mut s: State) needs { potion.mac.Mac } {
     let cover = x.look.cover.clone()
     let at = x.look.cover_at
     let boxes: Vec<(str, str)> = []
-    for id in x.look.boxes.keys() { if x.look.boxes.lookup(id) is .Some(k) { boxes.push((k.icon.clone(), id.clone())) } }
     let media: Vec<(str, str, f32)> = []
-    for id in x.look.media.keys() {
-        let .Some(m) = x.look.media.lookup(id) else { continue }
+    for b in s.ed.blocks {
+        let id = b.src.clone()
+        if b.icon != "" && id != "" { boxes.push((b.icon.clone(), id.clone())) }
+        let .Some(m) = b.art else { continue }
         if m.kind == "image" { media.push((m.url.clone(), id.clone(), 1600.0)) }
         if m.kind == "bookmark" { media.push((m.icon.clone(), id.clone(), 64.0)); media.push((m.cover.clone(), id.clone(), 480.0)) }
     }
@@ -1094,7 +1094,7 @@ pub fn State.on_tick(s: State, x: f32, y: f32) -> Option<u64> {
     let (cx, _w) = s.column()
     let py = y + s.scroll - s.doc_top()
     if py < 0.0 || py > s.lay.height { return .None }
-    let b = potion.layout.block_at(s.lay, x - cx, py)
+    let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
     let p = s.lay.blocks[b]
     if !(p.kind is .Todo) || py > s.lay.tops[b] + 26.0 { return .None }
     let edge = cx + p.x
@@ -1126,7 +1126,7 @@ pub fn State.on_page(s: State, x: f32, y: f32) -> Option<u64> {
     let (cx, w) = s.column()
     let py = y + s.scroll - s.doc_top()
     if py < 0.0 || py > s.lay.height || x < cx - 8.0 || x > cx + w + 8.0 { return .None }
-    let b = potion.layout.block_at(s.lay, x - cx, py)
+    let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
     let p = s.lay.blocks[b]
     if (p.kind is .Page || p.kind is .Media) && py < s.lay.tops[b] + p.h && x < cx + p.left + s.lay.slots[b].wide + 8.0 { .Some(b) } else { .None }
 }
@@ -1136,7 +1136,7 @@ pub fn State.on_fold(s: State, x: f32, y: f32) -> Option<u64> {
     let (cx, _w) = s.column()
     let py = y + s.scroll - s.doc_top()
     if py < 0.0 || py > s.lay.height { return .None }
-    let b = potion.layout.block_at(s.lay, x - cx, py)
+    let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
     let p = s.lay.blocks[b]
     let l = potion.layout.look(p.kind)
     let top = s.lay.tops[b] + l.above
@@ -1144,15 +1144,15 @@ pub fn State.on_fold(s: State, x: f32, y: f32) -> Option<u64> {
     if x >= cx + p.x - 28.0 && x < cx + p.x - 1.0 { .Some(b) } else { .None }
 }
 
-pub fn State.is_fold(s: State, b: u64) -> bool { if s.look() is .Some(k) { s.ed.blocks[b].src != "" && k.folds.contains(s.ed.blocks[b].src) } else { false } }
-pub fn State.is_open(s: State, b: u64) -> bool { s.opened.lookup(s.ed.blocks[b].src) ?? false }
+pub fn State.is_fold(s: State, b: u64) -> bool { s.ed.blocks[b].folds() }
+pub fn State.is_open(s: State, b: u64) -> bool { s.ed.blocks[b].open }
 
 /// The address of the link under the pointer.
 priv fn State.on_link(s: State, x: f32, y: f32) -> str {
     let (cx, _w) = s.column()
     let py = y + s.scroll - s.doc_top()
     if py < 0.0 || py > s.lay.height { return "" }
-    let b = potion.layout.block_at(s.lay, x - cx, py)
+    let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
     let p = s.lay.blocks[b]
     let l = potion.layout.look(p.kind)
     for ln in p.lines {
@@ -1197,11 +1197,9 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
     }
     if s.on_tick(ev.x, ev.y) is .Some(b) { if s.frozen() { potion.mac.Mac.beep() } else { s.ed.toggle_done(b) }; return }
     if s.on_fold(ev.x, ev.y) is .Some(b) {
-        let id = s.ed.blocks[b].src.clone()
-        let open = s.is_open(b)
         // Closing it takes the caret out first, or it would open again.
-        if open { let caret = s.ed.sel.caret.b; s.arrange(); if caret != b { s.caret_to(potion.doc.Pos { b, o: s.ed.blocks[b].text.len() }, false) } }
-        let _ = s.opened.put(id, !open)
+        if s.is_open(b) { let caret = s.ed.sel.caret.b; if caret > b && caret < s.ed.tail(b) { s.caret_to(potion.doc.Pos { b, o: s.ed.blocks[b].text.len() }, false) } }
+        s.ed.blocks[b].open = !s.is_open(b)
         return
     }
     if s.on_page(ev.x, ev.y) is .Some(b) && s.ed.blocks[b].kind is .Media {

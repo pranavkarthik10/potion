@@ -27,12 +27,15 @@ pub fn look(k: potion.doc.Kind) -> Look {
         .H2 => Look { pt: 22.5, face: ui.FACE_SEMIBOLD, line: 30.0, above: 21.0, below: 3.0, inset: 0.0 }
         .H3 => Look { pt: 18.5, face: ui.FACE_SEMIBOLD, line: 25.0, above: 15.0, below: 3.0, inset: 0.0 }
         .Body => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 0.0 }
-        .Bullet | .Number | .Todo => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 26.0 }
+        .Bullet | .Number | .Todo | .Toggle => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 26.0 }
         .Quote => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 17.0 }
         .Code => Look { pt: 13.0, face: ui.FACE_MONO, line: 20.0, above: 24.0, below: 24.0, inset: 22.0 }
         .Divider => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 15.0, above: 0.0, below: 0.0, inset: 0.0 }
         .Page => Look { pt: 15.5, face: ui.FACE_MEDIUM, line: 28.0, above: 2.0, below: 2.0, inset: 28.0 }
-        .Media => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 0.0, below: 0.0, inset: 0.0 }
+        .Callout => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 0.0 }
+        .Math => Look { pt: 18.0, face: ui.FACE_REGULAR, line: 34.0, above: 10.0, below: 10.0, inset: 0.0 }
+        .Toc | .Crumb => Look { pt: 14.0, face: ui.FACE_REGULAR, line: 28.0, above: 3.0, below: 3.0, inset: 0.0 }
+        .Media | .Columns | .Column | .Box | .Group | .Ref => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 0.0, below: 0.0, inset: 0.0 }
     }
 }
 
@@ -58,11 +61,9 @@ pub struct Placed {
     pub rev: u64 = 0
     pub width: f32 = 0.0
     pub kind: potion.doc.Kind = .Body
-    /// The column or box it is in: its left edge, and which of the columns side by side.
+    /// The left edge of what it is in.
     pub left: f32 = 0.0
-    pub group: u32 = 0
-    pub col: u64 = 0
-    /// Folded away inside a closed toggle.
+    /// Has no line to show: folded away in a closed toggle, or only there to hold other blocks.
     pub hidden: bool = false
     /// Left edge of the text, and total height with the space around it.
     pub x: f32 = 0.0
@@ -72,29 +73,26 @@ pub struct Placed {
 }
 
 /// Where a block goes: the room it has, and what is around it.
+@derive(Copy)
 pub struct Slot {
     pub left: f32 = 0.0
     pub wide: f32 = 0.0
-    /// Which run of columns it is in, from 1, and which column of how many.
-    pub group: u32 = 0
-    pub col: u64 = 0
-    pub of: u64 = 0
-    /// Room for a box around it.
-    pub above: f32 = 0.0
-    pub below: f32 = 0.0
+    /// Folded away in a closed toggle.
     pub hidden: bool = false
     /// Extra room before the text, for a toggle's arrow.
     pub nudge: f32 = 0.0
     /// The height of something that isn't text.
     pub tall: f32 = 0.0
-    /// The callout it is in, by block id, and whether it starts or ends its box.
-    pub inside: str = ""
+    /// Columns with too little room, which go under each other.
+    pub narrow: bool = false
 }
 
 pub struct Layout {
     pub slots: Vec<Slot> = []
     pub blocks: Vec<Placed> = []
     pub tops: Vec<f32> = []
+    /// Where each block ends, with everything in it.
+    pub ends: Vec<f32> = []
     pub width: f32 = 0.0
     pub height: f32 = 0.0
 }
@@ -145,7 +143,7 @@ priv fn next_break(t: str, i: u64, end: u64) -> (u64, u64) {
 
 pub fn place(b: potion.doc.Block, width: f32) -> Placed needs { Metrics } {
     let l = look(b.kind)
-    let p = Placed { rev: b.rev, width, kind: b.kind, x: l.inset + b.indent.to_f32() * INDENT }
+    let p = Placed { rev: b.rev, width, kind: b.kind, x: l.inset }
     let room = std.num.max(width - p.x - (if b.kind is .Code { l.inset } else { 0.0 }), 40.0)
     let n = b.text.len()
     let start: u64 = 0
@@ -188,9 +186,7 @@ pub fn place(b: potion.doc.Block, width: f32) -> Placed needs { Metrics } {
 
 /// Brings `lay` up to date with the note, measuring only the blocks that changed.
 pub fn update(mut lay: Layout, e: potion.doc.Editor, width: f32) needs { Metrics } {
-    let slots: Vec<Slot> = []
-    for _ in e.blocks { slots.push(Slot { wide: width }) }
-    update_in(mut lay, e, width, move slots)
+    update_in(mut lay, e, width, potion.shape.slots(e, Map.new(), width))
 }
 
 /// The same, with a place for each block.
@@ -199,39 +195,62 @@ pub fn update_in(mut lay: Layout, e: potion.doc.Editor, width: f32, move slots: 
     let seen = Map.new<u64, u64>()
     for i in 0..old.len() { seen.insert(old[i].rev, i) }
     lay.width = width
-    lay.tops.clear()
-    let y: f32 = 0.0
-    // How far down each column of the current run has got.
-    let group: u32 = 0
-    let ends: Vec<f32> = []
     for i in 0..e.blocks.len() {
         let b = e.blocks[i]
         let sl = slots[i]
         let was = seen.lookup(b.rev)
         let keep = match was { .Some(k) => old[k].width == sl.wide - sl.nudge && old[k].kind == b.kind, .None => false }
         let p = if keep && was is .Some(k) { std.mem.take(mut old[k]) } else { place(b, sl.wide - sl.nudge) }
-        p.x = sl.left + sl.nudge + look(b.kind).inset + b.indent.to_f32() * INDENT
+        p.x = sl.left + sl.nudge + look(b.kind).inset
         p.left = sl.left
-        p.group = sl.group
-        p.col = sl.col
-        p.hidden = sl.hidden
+        p.hidden = sl.hidden || b.kind.is_hold()
         if sl.tall > 0.0 { p.h = sl.tall }
-        if sl.group != group {
-            if group != 0 { for z in ends { y = std.num.max(y, z) } }
-            group = sl.group
-            ends.clear()
-            for _ in 0..sl.of { ends.push(y) }
-        }
-        let at = if group == 0 { y } else { ends[sl.col] }
-        if !sl.hidden { at += sl.above }
-        lay.tops.push(at)
-        if !sl.hidden { at += p.h + sl.below }
-        if group == 0 { y = at } else { ends[sl.col] = at }
         lay.blocks.push(move p)
     }
-    for z in ends { y = std.num.max(y, z) }
     lay.slots = move slots
-    lay.height = y
+    lay.tops = Vec.filled<f32>(e.blocks.len(), 0.0)
+    lay.ends = Vec.filled<f32>(e.blocks.len(), 0.0)
+    lay.height = flow(mut lay, e, 0, e.blocks.len(), 0.0)
+}
+
+/// Room above, inside and below a callout's box.
+pub const BOX: f32 = 14.0
+pub const BOX_GAP: f32 = 4.0
+
+/// Stacks blocks `i..end` from `y` down. Returns where they end.
+priv fn flow(mut lay: Layout, e: potion.doc.Editor, from: u64, end: u64, top: f32) -> f32 {
+    let i = from
+    let y = top
+    while i < end {
+        let next = e.tail(i)
+        lay.tops[i] = y
+        if !lay.slots[i].hidden {
+            let k = e.blocks[i].kind
+            if k is .Columns && !lay.slots[i].narrow {
+                let low = y
+                let c = i + 1
+                while c < next {
+                    let z = e.tail(c)
+                    lay.tops[c] = y
+                    lay.ends[c] = flow(mut lay, e, c + 1, z, y)
+                    low = std.num.max(low, lay.ends[c])
+                    c = z
+                }
+                y = low
+            } else if k is .Box | .Callout {
+                y += BOX_GAP + BOX
+                lay.tops[i] = y
+                if k is .Callout { y += lay.blocks[i].h }
+                y = flow(mut lay, e, i + 1, next, y) + BOX + BOX_GAP
+            } else {
+                if !k.is_hold() { y += lay.blocks[i].h }
+                y = flow(mut lay, e, i + 1, next, y)
+            }
+        }
+        lay.ends[i] = y
+        i = next
+    }
+    y
 }
 
 impl std.Default for Placed { fn default() -> Placed { Placed {} } }
@@ -298,31 +317,37 @@ pub fn hit_line(lay: Layout, e: potion.doc.Editor, b: u64, line: u64, x: f32) ->
 }
 
 /// The block under a point, or the nearest one above it.
-pub fn block_at(lay: Layout, x: f32, y: f32) -> u64 {
-    let best: u64 = 0
-    for i in 0..lay.tops.len() { if !lay.blocks[i].hidden && lay.tops[i] <= y && lay.tops[i] >= lay.tops[best] { best = i } }
-    let g = lay.blocks[best].group
-    if g == 0 { return best }
-    // Beside other columns, the nearest column wins.
-    let near: f32 = 1_000_000.0
-    let col: u64 = 0
-    for i in 0..lay.tops.len() {
-        let p = lay.blocks[i]
-        if p.group != g || p.hidden { continue }
-        let off = std.num.max(std.num.max(p.left - x, x - p.left - p.width), 0.0)
-        if off < near { near = off; col = p.col }
+pub fn block_at(lay: Layout, e: potion.doc.Editor, x: f32, y: f32) -> u64 { within(lay, e, 0, e.blocks.len(), x, y) ?? 0 }
+
+priv fn within(lay: Layout, e: potion.doc.Editor, from: u64, end: u64, x: f32, y: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let i = from
+    while i < end {
+        // An empty holder has nowhere to put a caret.
+        let some = !lay.slots[i].hidden && (!lay.blocks[i].hidden || lay.ends[i] > lay.tops[i])
+        if some && (best is .None || lay.tops[i] <= y) { best = .Some(i) }
+        i = e.tail(i)
     }
-    let found: Option<u64> = .None
-    for i in 0..lay.tops.len() {
-        let p = lay.blocks[i]
-        if p.group != g || p.hidden || p.col != col { continue }
-        if found is .None || lay.tops[i] <= y { found = .Some(i) }
+    let .Some(b) = best else { return .None }
+    let next = e.tail(b)
+    if e.blocks[b].kind is .Columns && !lay.slots[b].narrow {
+        // Beside other columns, the nearest one wins.
+        let near: f32 = 1_000_000.0
+        let col = b + 1
+        for c in e.kids(b) {
+            let off = std.num.max(std.num.max(lay.slots[c].left - x, x - lay.slots[c].left - lay.slots[c].wide), 0.0)
+            if off < near && within(lay, e, c + 1, e.tail(c), x, y) is .Some(_) { near = off; col = c }
+        }
+        return within(lay, e, col + 1, e.tail(col), x, y)
     }
-    found ?? best
+    let own = !lay.blocks[b].hidden
+    if own && y < lay.tops[b] + lay.blocks[b].h { return .Some(b) }
+    let inner = within(lay, e, b + 1, next, x, y)
+    if inner is .None && own { .Some(b) } else { inner }
 }
 
 pub fn hit(lay: Layout, e: potion.doc.Editor, x: f32, y: f32) -> potion.doc.Pos needs { Metrics } {
-    let b = block_at(lay, x, y)
+    let b = block_at(lay, e, x, y)
     let p = lay.blocks[b]
     let i = p.lines.len() - 1
     while i > 0 && lay.tops[b] + p.lines[i].y > y { i -= 1 }
@@ -335,15 +360,28 @@ pub fn vertical(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos, x: f32, d
     if down {
         if i + 1 < lay.blocks[at.b].lines.len() { return hit_line(lay, e, at.b, i + 1, x) }
         let n = at.b + 1
-        while n < lay.blocks.len() && lay.blocks[n].hidden { n += 1 }
+        while n < lay.blocks.len() && (lay.blocks[n].hidden || beside(lay, e, at.b, n)) { n += 1 }
         if n < lay.blocks.len() { return hit_line(lay, e, n, 0, x) }
         return e.end()
     }
     if i > 0 { return hit_line(lay, e, at.b, i - 1, x) }
     let n = at.b
-    while n > 0 && lay.blocks[n - 1].hidden { n -= 1 }
-    if n > 0 { return hit_line(lay, e, n - 1, lay.blocks[n - 1].lines.len() - 1, x) }
-    potion.doc.Pos {}
+    while n > 0 && (lay.blocks[n - 1].hidden || beside(lay, e, at.b, n - 1)) { n -= 1 }
+    if n == 0 { return potion.doc.Pos {} }
+    // Of several columns above, the one over the caret.
+    let to = block_at(lay, e, x, lay.ends[n - 1] - 2.0)
+    if e.wall(to) != e.wall(n - 1) && e.wall(n - 1) != e.wall(at.b) { n = to + 1 }
+    hit_line(lay, e, n - 1, lay.blocks[n - 1].lines.len() - 1, x)
+}
+
+/// Whether two blocks are in different columns of one row.
+priv fn beside(lay: Layout, e: potion.doc.Editor, a: u64, b: u64) -> bool {
+    let at = b
+    while e.up(at) is .Some(u) {
+        if e.blocks[u].kind is .Columns { if a > u && a < e.tail(u) && !lay.slots[u].narrow { return a < at || a >= e.tail(at) } }
+        at = u
+    }
+    false
 }
 
 /// The start or end of the line `at` is on.
