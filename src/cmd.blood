@@ -123,6 +123,13 @@ pub fn kind_name(k: potion.doc.Kind) -> str {
         .Divider => "Divider"
         .Page => "Page"
         .Media => "Media"
+        .Toggle => "Toggle List"
+        .Callout | .Box => "Callout"
+        .Math => "Equation"
+        .Toc => "Table of Contents"
+        .Crumb => "Breadcrumb"
+        .Columns | .Column => "Columns"
+        .Group | .Ref => "Synced Block"
     }
 }
 
@@ -300,7 +307,15 @@ pub fn note_menu(pinned: bool, trashed: bool, table: bool, notion: bool, locked:
 }
 
 /// What typing `/` offers.
-pub struct Slash { pub id: i32, pub name: str, pub hint: str, pub symbol: str }
+pub struct Slash {
+    pub id: i32
+    pub name: str
+    pub hint: str
+    pub symbol: str
+    /// Other words that find it, and what it is about when its number doesn't say.
+    pub also: str = ""
+    pub to: str = ""
+}
 
 pub fn slashes() -> Vec<Slash> {
     [

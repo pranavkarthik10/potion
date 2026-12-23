@@ -74,7 +74,7 @@ pub fn State.framed(s: State, b: u64) -> bool {
     !d.dead && !d.simple && !(d.table is .None)
 }
 
-priv fn State.ask(s: State, at: str, print: u64, w: f32, simple: bool) -> potion.face.Ask {
+priv fn State.frame_ask(s: State, at: str, print: u64, w: f32, simple: bool) -> potion.face.Ask {
     let home = s.home_of(at)
     let tab = s.hub.tab.lookup(home) ?? ""
     let working = s.hub.inner == at
@@ -100,7 +100,7 @@ pub fn State.stale_face(mut s: State) {
 pub fn State.reface(mut s: State) -> bool needs { potion.layout.Metrics } {
     if s.is_table() {
         let simple = if s.lib.live.get_view(s.open) is .Some(x) { x.simple } else { false }
-        let ask = s.ask("", 0, s.body_w() - potion.grid.GUT * 2.0, simple)
+        let ask = s.frame_ask("", 0, s.body_w() - potion.grid.GUT * 2.0, simple)
         if s.hub.faces.get_view("") is .Some(f) && f.key == ask.key { return false }
         let b = std.mem.take(mut s.hub.broken)
         let f = potion.face.lay(s.desk.t, ask, mut b)
@@ -116,7 +116,7 @@ pub fn State.reface(mut s: State) -> bool needs { potion.layout.Metrics } {
         let wide = if b < s.lay.slots.len() && s.lay.slots[b].wide > 0.0 { s.lay.slots[b].wide } else { w }
         let working = s.hub.inner == at
         let .Some(d) = s.lib.live.get_view(s.ed.blocks[b].target) else { continue }
-        let ask = s.ask(at, if working { 0 } else { d.print }, wide, false)
+        let ask = s.frame_ask(at, if working { 0 } else { d.print }, wide, false)
         if s.hub.faces.get_view(at) is .Some(f) && f.key == ask.key { continue }
         let br = s.hub.broken.clone()
         let f = if working { potion.face.lay(s.desk.t, ask, mut br) } else if d.table is .Some(t) { potion.face.lay(t, ask, mut br) } else { continue }
@@ -225,7 +225,7 @@ pub fn State.over_frame(s: State, x: f32, y: f32) -> Option<u64> {
     let (cx, _w) = s.column()
     let py = y + s.scroll - s.doc_top()
     if py < 0.0 || py > s.lay.height { return .None }
-    let b = potion.layout.block_at(s.lay, x - cx, py)
+    let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
     if b >= s.ed.blocks.len() || !s.framed(b) || py >= s.lay.tops[b] + s.lay.blocks[b].h { return .None }
     let left = cx + s.lay.blocks[b].left
     if x < left - potion.grid.GUT || x > left + s.lay.slots[b].wide + 8.0 { .None } else { .Some(b) }
@@ -295,19 +295,27 @@ pub fn State.frame_cursor(s: State, b: u64, x: f32, y: f32) -> ui.PointerCursor 
 pub fn State.want_art(mut s: State) needs { potion.mac.Mac } {
     let icons: Vec<(str, str, str)> = []
     let cards: Vec<(str, str, str)> = []
+    // People, pages and files in cells.
+    let faces: Vec<(str, str, str)> = []
+    if s.panel.is_on() { if s.lib.live.get_view(s.panel.db) is .Some(x) { if x.table is .Some(t) { if s.panel.r < t.rows.len() {
+        let r = s.panel.r
+        for k in t.rows[r].rich { for one in k.parts { if one.icon.contains("/") || one.icon.contains(":") { faces.push((one.icon.clone(), t.rows[r].id.clone(), x.space.clone())) } } }
+    } } } }
     for at in s.hub.faces.keys() {
         let .Some(f) = s.hub.faces.get_view(at) else { continue }
         let note = if at == "" { s.open.clone() } else { match s.ed.blocks.find_index({ b => b.src == at }) { .Some(b) => s.ed.blocks[b].target.clone(), .None => continue } }
         let .Some(x) = s.lib.live.get_view(note) else { continue }
         let .Some(t) = x.table else { continue }
         for id in f.ids {
-            if icons.len() + cards.len() > 300 { break }
+            if icons.len() + cards.len() + faces.len() > 300 { break }
             let .Some(r) = t.rows.find_index({ k => k.id == id }) else { continue }
             if t.rows[r].icon.contains("/") || t.rows[r].icon.contains(":") { icons.push((t.rows[r].icon.clone(), id.clone(), x.space.clone())) }
+            for k in t.rows[r].rich { for one in k.parts { if one.icon.contains("/") || one.icon.contains(":") { faces.push((one.icon.clone(), id.clone(), x.space.clone())) } } }
             if f.shape is .Gallery | .Board { let u = potion.face.picture(f, t, r); if u != "" { cards.push((move u, id.clone(), x.space.clone())) } }
         }
         for b in f.bar { if b.icon.contains("/") || b.icon.contains(":") { icons.push((b.icon.clone(), x.block.id.clone(), x.space.clone())) } }
     }
     for (url, id, space) in icons { s.ask_pic(url, id, space, 64.0, 0.0, 0.0) }
+    for (url, id, space) in faces { s.ask_pic(url, id, space, 160.0, 0.0, 0.0) }
     for (url, id, space) in cards { s.ask_pic(url, id, space, 640.0, 0.0, 0.0) }
 }

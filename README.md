@@ -31,7 +31,7 @@ columns, and wait in `.notion.json` in the notes folder when there is no connect
 read again every ten seconds.
 
 Every kind of property can be read, and all but files, places and buttons can be edited, in the table
-and at the top of a row's page. Not editable here: pictures, files, places, buttons, and formulas that
+and at the top of a row's page. Not editable here: files in a property, places, buttons, and formulas that
 use Notion's newer pieces. They are shown or left alone, and
 **Open in Notion** in the … menu takes you there. If the same block is changed in both places at once,
 the later change wins. Emptying the Trash has to be done in Notion.

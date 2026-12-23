@@ -1,0 +1,958 @@
+/// Edits that change which block is inside which. A note is one list of blocks, each with how deep
+/// it is, so what is inside a block is whatever follows it and is deeper.
+namespace potion.doc
+
+// ---- looking around
+
+/// The block this one is inside.
+pub fn Editor.up(e: Editor, b: u64) -> Option<u64> {
+    let i = b
+    while i > 1 { i -= 1; if e.blocks[i].indent < e.blocks[b].indent { return .Some(i) } }
+    .None
+}
+
+/// How many bulleted lists a bullet is inside, which its shape goes by.
+pub fn Editor.nested(e: Editor, b: u64) -> u64 {
+    let n: u64 = 0
+    let at = b
+    while e.up(at) is .Some(u) { if e.blocks[u].kind is .Bullet { n += 1 } else if !e.flat { break }; at = u }
+    n
+}
+
+/// Where what is inside a block ends.
+pub fn Editor.tail(e: Editor, b: u64) -> u64 {
+    if b == 0 { return 1 }
+    let i = b + 1
+    while i < e.blocks.len() && e.blocks[i].indent > e.blocks[b].indent { i += 1 }
+    i
+}
+
+pub fn Editor.kids(e: Editor, b: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if b == 0 { return out }
+    let i = b + 1
+    let end = e.tail(b)
+    while i < end { out.push(i); i = e.tail(i) }
+    out
+}
+
+/// The block before this one inside the same block.
+pub fn Editor.above(e: Editor, b: u64) -> Option<u64> {
+    let i = b
+    while i > 1 {
+        i -= 1
+        if e.blocks[i].indent < e.blocks[b].indent { return .None }
+        if e.blocks[i].indent == e.blocks[b].indent { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether it is folded away in a closed toggle.
+pub fn Editor.shut(e: Editor, b: u64) -> bool {
+    let at = b
+    while e.up(at) is .Some(u) { if e.blocks[u].folds() && !e.blocks[u].open { return true }; at = u }
+    false
+}
+
+/// Opens every toggle around a block.
+pub fn Editor.reveal(mut e: Editor, b: u64) -> bool {
+    let at = b
+    let any = false
+    while e.up(at) is .Some(u) { if e.blocks[u].folds() && !e.blocks[u].open { e.blocks[u].open = true; any = true }; at = u }
+    any
+}
+
+/// The next line up or down that shows.
+pub fn Editor.before(e: Editor, b: u64) -> Option<u64> {
+    let i = b
+    while i > 0 { i -= 1; if !e.blocks[i].kind.is_hold() && !e.shut(i) { return .Some(i) } }
+    .None
+}
+
+pub fn Editor.after(e: Editor, b: u64) -> Option<u64> {
+    let i = b + 1
+    while i < e.blocks.len() { if !e.blocks[i].kind.is_hold() && !e.shut(i) { return .Some(i) }; i += 1 }
+    .None
+}
+
+/// The column or synced block around a block, which text can't be joined across. 0 is the page.
+pub fn Editor.wall(e: Editor, b: u64) -> u64 {
+    let at = b
+    while e.up(at) is .Some(u) { if e.blocks[u].kind is .Column | .Group | .Ref { return u }; at = u }
+    0
+}
+
+// ---- keeping the shape right
+
+/// `was` and `now` are how deep a block was and ends up. `was` counts in halves, so that a column can
+/// be put around something.
+@derive(Copy)
+priv struct Up { was: u64, now: u64, holds: bool, cols: bool }
+
+/// Makes every depth one that is possible, whatever an edit did: nothing goes inside a block that
+/// can't hold it, columns are only in rows of columns, and no holder is left with nothing to hold.
+pub fn Editor.level(mut e: Editor) {
+    loop {
+        let ups: Vec<Up> = []
+        let i: u64 = 1
+        while i < e.blocks.len() {
+            let k = e.blocks[i].kind
+            let want: u64 = if e.flat && !k.is_list() { 0 } else { e.blocks[i].indent * 2 }
+            while !ups.is_empty() && ups[ups.len() - 1].was >= want { let _ = try ups.pop() }
+            let top = if ups.is_empty() { Up { was: 0, now: 0, holds: false, cols: false } } else { ups[ups.len() - 1] }
+            // What was in it hangs on, one less deep.
+            if k is .Column && !top.cols { e.pull(i); continue }
+            let now = if ups.is_empty() || !top.holds { top.now } else { std.num.min(top.now + 1, MAX_INDENT) }
+            if top.cols && !(k is .Column) {
+                e.push_in(i, Block { kind: .Column, indent: now })
+                ups.push(Up { was: want - 1, now, holds: true, cols: false })
+                i += 1
+                continue
+            }
+            if e.blocks[i].indent != now { e.blocks[i].indent = now; e.touch(i) }
+            let holds = if e.flat { k.is_list() } else { e.blocks[i].holds() || (e.blocks[i].src != "" && e.odd.contains(e.blocks[i].src)) }
+            ups.push(Up { was: want, now, holds, cols: k is .Columns })
+            i += 1
+        }
+        if e.flat { return }
+        let same = true
+        let at = e.blocks.len()
+        while at > 1 {
+            at -= 1
+            let k = e.blocks[at].kind
+            if !(k is .Columns | .Column | .Box) || (e.blocks[at].src != "" && e.odd.contains(e.blocks[at].src)) { continue }
+            let n = e.kids(at).len()
+            if n == 0 || (k is .Columns && n < 2) { e.pull(at); same = false }
+        }
+        if same { return }
+    }
+}
+
+/// Takes one block out, or puts one in, with the selection staying on what it was on.
+priv fn Editor.pull(mut e: Editor, i: u64) {
+    let _ = try e.blocks.remove(i)
+    if e.sel.anchor.b > i { e.sel.anchor.b -= 1 }
+    if e.sel.caret.b > i { e.sel.caret.b -= 1 }
+}
+
+priv fn Editor.push_in(mut e: Editor, i: u64, move b: Block) {
+    e.place(i, move b)
+    e.touch(i)
+    if e.sel.anchor.b >= i { e.sel.anchor.b += 1 }
+    if e.sel.caret.b >= i { e.sel.caret.b += 1 }
+}
+
+// ---- cutting and joining
+
+pub fn Editor.cut_range(mut e: Editor, lo: Pos, hi: Pos) {
+    if lo == hi { return }
+    if lo.b == hi.b {
+        e.blocks[lo.b].splice(lo.o, hi.o, "", 0, 0)
+        e.touch(lo.b)
+        e.sel = Sel.at(lo)
+        return
+    }
+    // Text isn't joined with text in another column.
+    let apart = e.wall(lo.b) != e.wall(hi.b)
+    let rest = e.blocks[hi.b].part(hi.o, e.blocks[hi.b].text.len())
+    let n = e.blocks[lo.b].text.len()
+    e.blocks[lo.b].splice(lo.o, n, "", 0, 0)
+    // Deleting from the start of a divider or link takes the whole thing with it.
+    if e.blocks[lo.b].kind.is_atom() { e.blocks[lo.b] = Block { indent: e.blocks[lo.b].indent } }
+    if apart { if !e.blocks[hi.b].kind.is_atom() { e.blocks[hi.b].splice(0, hi.o, "", 0, 0); e.touch(hi.b) } }
+    else if !rest.kind.is_atom() { e.blocks[lo.b].absorb(rest) }
+    e.touch(lo.b)
+    e.drop_lines(lo.b, if apart { hi.b } else { hi.b + 1 })
+    e.sel = Sel.at(lo)
+}
+
+/// Removes the blocks after `at` up to `end`. What only holds other blocks stays while it still has
+/// some. What was inside the last one goes into `at`, and the rest moves out of what was removed.
+priv fn Editor.drop_lines(mut e: Editor, at: u64, end: u64) {
+    let last = if end > at + 1 { end - 1 } else { at }
+    let inner = if last > at { e.tail(last) } else { end }
+    let gone: Vec<bool> = []
+    for i in at + 1..end { gone.push(!(e.blocks[i].kind.is_hold() && e.tail(i) > inner)) }
+    let base = e.blocks[at].indent
+    let from = e.blocks[last].indent
+    let all = std.mem.take(mut e.blocks)
+    let out: Vec<Block> = []
+    let kept: Vec<Block> = []
+    let after: Vec<Block> = []
+    // The removed blocks around the current one, by depth.
+    let ups: Vec<u64> = []
+    let i: u64 = 0
+    for b in move all {
+        if i <= at { out.push(move b) }
+        else {
+            while !ups.is_empty() && ups[ups.len() - 1] >= b.indent { let _ = try ups.pop() }
+            if i < end {
+                if gone[i - at - 1] { ups.push(b.indent) } else { b.indent -= ups.len(); kept.push(move b) }
+            } else if i < inner && last > at {
+                b.indent = base + b.indent - from
+                out.push(move b)
+            } else { b.indent -= ups.len(); after.push(move b) }
+        }
+        i += 1
+    }
+    for b in move kept { out.push(move b) }
+    for b in move after { out.push(move b) }
+    e.blocks = move out
+}
+
+/// Puts the words of `b` on the end of an earlier line, and what was inside it with them.
+priv fn Editor.join(mut e: Editor, a: u64, b: u64) {
+    let o = e.blocks[a].text.len()
+    let one = e.blocks[b].clone()
+    let end = e.tail(b)
+    let into = a + 1 == b && (e.blocks[a].holds() || e.flat)
+    for i in b + 1..end { e.blocks[i].indent = if into { e.blocks[a].indent + e.blocks[i].indent - one.indent } else { e.blocks[i].indent - 1 }; e.touch(i) }
+    e.blocks[a].absorb(one)
+    let _ = try e.blocks.remove(b)
+    e.touch(a)
+    e.sel = Sel.at(Pos { b: a, o })
+}
+
+// ---- Return, Backspace and Tab
+
+/// Splits the caret's block in two and puts the caret at the start of the second.
+pub fn Editor.split(mut e: Editor) {
+    let p = e.sel.caret
+    let n = e.blocks[p.b].text.len()
+    let rest = e.blocks[p.b].part(p.o, n)
+    let whole = p.o == 0 && n > 0
+    e.blocks[p.b].splice(p.o, n, "", 0, 0)
+    let kind = e.blocks[p.b].kind
+    let folds = e.blocks[p.b].folds()
+    let full = e.tail(p.b) > p.b + 1
+    let at = p.b + 1
+    rest.done = false
+    if kind.is_head() && whole {
+        // Return before a heading makes room above it.
+        e.blocks[p.b].kind = .Body
+        e.blocks[p.b].fold = false
+    } else if p.b > 0 && !whole && !e.flat && ((folds && e.blocks[p.b].open) || kind is .Quote | .Callout || (!folds && full)) {
+        // The rest goes inside.
+        let same = kind.is_list() && !(kind is .Toggle)
+        rest = Block { kind: if same { kind } else { .Body }, indent: rest.indent + 1, text: rest.text.clone(), spans: rest.spans.clone(), tone: if same { rest.tone.clone() } else { "" } }
+    } else {
+        // A closed toggle keeps what is in it.
+        if folds && !whole { at = e.tail(p.b) }
+        if !kind.is_list() && !(kind is .Quote | .Callout) { rest = Block { indent: rest.indent, text: rest.text.clone(), spans: rest.spans.clone() } }
+        if !whole { rest.open = false }
+    }
+    // The text stays the block it was when Return only makes room above it.
+    if whole && p.b > 0 { rest.src = std.mem.take(mut e.blocks[p.b].src) }
+    e.place(at, move rest)
+    e.touch(p.b)
+    e.touch(at)
+    e.sel = Sel.at(Pos { b: at, o: 0 })
+}
+
+/// An empty line after a block and all that is in it.
+pub fn Editor.open_below(mut e: Editor, b: u64) {
+    let at = e.tail(b)
+    e.place(at, Block { indent: e.blocks[b].indent })
+    e.touch(at)
+    e.sel = Sel.at(Pos { b: at, o: 0 })
+}
+
+/// An empty line above a block.
+pub fn Editor.open_above(mut e: Editor, b: u64) {
+    e.place(b, Block { indent: e.blocks[b].indent })
+    e.touch(b)
+    e.sel = Sel.at(Pos { b, o: 0 })
+}
+
+/// An empty line inside a block, first or last.
+pub fn Editor.open_in(mut e: Editor, b: u64, first: bool) {
+    e.remember(.None)
+    let at = if first { b + 1 } else { e.tail(b) }
+    e.place(at, Block { indent: e.blocks[b].indent + 1 })
+    e.touch(at)
+    if e.blocks[b].folds() { e.blocks[b].open = true }
+    e.sel = Sel.at(Pos { b: at, o: 0 })
+    e.settle()
+}
+
+pub fn Editor.newline(mut e: Editor) {
+    e.remember(.None)
+    e.erase_selection()
+    let p = e.sel.caret
+    let kind = e.blocks[p.b].kind
+    let n = e.blocks[p.b].text.len()
+    let deep = e.blocks[p.b].indent
+    if kind is .Body && e.blocks[p.b].text.starts_with("```") && p.o == n {
+        e.blocks[p.b] = Block { kind: .Code, indent: deep, target: e.blocks[p.b].text[3..].trim() }
+        e.touch(p.b)
+        e.sel = Sel.at(Pos { b: p.b, o: 0 })
+    } else if kind is .Body && e.blocks[p.b].text == "---" {
+        e.blocks[p.b] = Block { kind: .Divider, indent: deep }
+        e.touch(p.b)
+        e.open_below(p.b)
+    } else if kind is .Code {
+        if p.o == n && (n == 0 || e.blocks[p.b].text.ends_with("\n")) {
+            // A second Return on the last line leaves the code block.
+            if n > 0 { e.blocks[p.b].splice(n - 1, n, "", 0, 0) }
+            e.touch(p.b)
+            e.open_below(p.b)
+        } else {
+            e.put("\n", 0)
+        }
+    } else if kind.is_atom() {
+        e.open_below(p.b)
+    } else if n == 0 && p.b > 0 && e.tail(p.b) == p.b + 1 && e.leaves(p.b) {
+        e.touch(p.b)
+    } else {
+        e.split()
+    }
+    e.settle()
+}
+
+/// Return on an empty line that has nothing in it: out of the list, or out of what it is the last line of.
+priv fn Editor.leaves(mut e: Editor, b: u64) -> bool {
+    let kind = e.blocks[b].kind
+    let up = e.up(b)
+    e.blocks[b].done = false
+    if kind.is_list() || kind is .Quote | .Callout {
+        let nested = if up is .Some(u) { let k = e.blocks[u].kind; k.is_list() && (e.flat || !(k is .Toggle)) } else { false }
+        if nested && kind.is_list() { e.outdent(b) } else { e.become(b, .Body, false) }
+        return true
+    }
+    if !(kind is .Body) { return false }
+    let .Some(u) = up else { return false }
+    if e.blocks[u].kind is .Column | .Group | .Ref || e.tail(u) != e.tail(b) || e.kids(u).len() < 2 { return false }
+    e.blocks[b].indent -= 1
+    true
+}
+
+/// Moves a block out of the one it is in. In a list, what came after it goes into it, as in Notion;
+/// anything else moves past what it was in.
+priv fn Editor.outdent(mut e: Editor, b: u64) -> u64 {
+    let .Some(u) = e.up(b) else { return b }
+    if e.blocks[u].kind is .Column | .Columns | .Group | .Ref { return b }
+    let deep = e.blocks[u].indent
+    if e.blocks[b].kind.is_list() && e.blocks[u].kind.is_list() {
+        for i in b..e.tail(b) { e.blocks[i].indent -= 1; e.touch(i) }
+        return b
+    }
+    let end = e.tail(b)
+    let to = e.tail(u)
+    e.shift(b, end, to, deep)
+}
+
+/// Moves blocks `a..z`, which are whole, to before `to`, at a new depth. Returns where they went.
+pub fn Editor.shift(mut e: Editor, a: u64, z: u64, to: u64, deep: u64) -> u64 {
+    if to > a && to < z { return a }
+    let from = e.blocks[a].indent
+    let n = z - a
+    let held: Vec<Block> = []
+    for i in a..z { if (try e.blocks.remove(a)) is .Ok(b) { held.push(move b) } }
+    let at = if to >= z { to - n } else { to }
+    let k = at
+    for b in move held {
+        b.indent = deep + b.indent - from
+        e.place(k, move b)
+        e.touch(k)
+        k += 1
+    }
+    e.sel.anchor.b = moved(e.sel.anchor.b, a, z, at)
+    e.sel.caret.b = moved(e.sel.caret.b, a, z, at)
+    at
+}
+
+/// Where block `x` is once `a..z` has gone to `at`.
+priv fn moved(x: u64, a: u64, z: u64, at: u64) -> u64 {
+    if x >= a && x < z { return x - a + at }
+    let y = if x >= z { x - (z - a) } else { x }
+    if y >= at { y + z - a } else { y }
+}
+
+/// Backspace. `to` is where a non-empty delete starts, or `.None` for one character.
+pub fn Editor.backspace(mut e: Editor, to: Option<Pos>) {
+    if !e.sel.empty() { e.delete_selection(); return }
+    let p = e.sel.caret
+    if p.o > 0 {
+        let from = to ?? e.left_of(p, false)
+        e.remember(if to is .None { .Erasing } else { .None })
+        e.cut_range(from, p)
+        e.settle()
+        return
+    }
+    if p.b == 0 { return }
+    let b = p.b
+    let kind = e.blocks[b].kind
+    let deep = e.blocks[b].indent
+    e.remember(.None)
+    if kind.is_atom() {
+        e.blocks[b] = Block { indent: deep }
+        e.touch(b)
+    } else if e.flat && deep > 0 {
+        e.blocks[b].indent -= 1
+        e.touch(b)
+    } else if !(kind is .Body) {
+        e.become(b, .Body, false)
+    } else { e.back_out(b) }
+    e.settle()
+}
+
+/// Backspace at the start of plain text: out of what it is in, or onto the end of the line above.
+priv fn Editor.back_out(mut e: Editor, b: u64) {
+    let bare = e.blocks[b].text == "" && e.tail(b) == b + 1
+    if e.up(b) is .Some(u) {
+        let k = e.blocks[u].kind
+        if k is .Box && u + 1 == b { e.unwrap(u); return }
+        if k is .Column && u + 1 == b {
+            if bare { e.pull(b); if e.tail(u) == u + 1 { let cols = e.up(u); e.pull(u); if cols is .Some(c) { e.sel = Sel.at(Pos { b: c, o: 0 }) } } }
+            return
+        }
+        if k is .Group | .Ref && u + 1 == b { return }
+        if !(k is .Column | .Group | .Ref) && e.tail(u) == e.tail(b) { let _ = e.outdent(b); return }
+    }
+    let .Some(prev) = e.before(b) else { return }
+    if e.blocks[prev].kind.is_atom() && e.wall(prev) == e.wall(b) { e.pull(prev) }
+    else if e.wall(prev) == e.wall(b) { e.join(prev, b) }
+    else {
+        if bare { e.pull(b) }
+        e.sel = Sel.at(Pos { b: prev, o: e.blocks[prev].text.len() })
+    }
+}
+
+/// Leaves what was in a holder in its place.
+pub fn Editor.unwrap(mut e: Editor, u: u64) {
+    for i in u + 1..e.tail(u) { e.blocks[i].indent -= 1; e.touch(i) }
+    e.pull(u)
+}
+
+/// The whole blocks that take in `lo` to `hi`, as a range, with no part of any left out.
+pub fn Editor.whole(e: Editor, lo: u64, hi: u64) -> (u64, u64) {
+    let least = MAX_INDENT
+    for i in lo..=hi { least = std.num.min(least, e.blocks[i].indent) }
+    let a = lo
+    while a > 1 && e.blocks[a].indent > least { a -= 1 }
+    let z = hi + 1
+    while z < e.blocks.len() && e.blocks[z].indent > least { z += 1 }
+    // Columns only move as a row.
+    if a > 0 && e.blocks[a].kind is .Column { if e.up(a) is .Some(u) { return (u, e.tail(u)) } }
+    (a, z)
+}
+
+/// The blocks in `a..z` that aren't inside another of them.
+pub fn Editor.roots(e: Editor, a: u64, z: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i = std.num.max(a, 1)
+    while i < z { out.push(i); i = e.tail(i) }
+    out
+}
+
+/// Tab and Shift-Tab. Returns false when there was nothing to do.
+pub fn Editor.indent(mut e: Editor, deeper: bool) -> bool {
+    let lo = std.num.max(e.sel.lo().b, 1)
+    let hi = e.sel.hi().b
+    if hi < lo { return false }
+    if e.flat { let any = false; for b in lo..=hi { if e.blocks[b].kind.is_list() { any = true } }; if !any { return false } }
+    if e.sel.empty() && e.blocks[lo].kind.is_raw() {
+        if !(e.blocks[lo].kind is .Code) || !deeper { return false }
+        e.remember(.None)
+        e.put("  ", 0)
+        e.settle()
+        return true
+    }
+    // Only the outermost of what is selected moves; the rest goes along.
+    let tops: Vec<u64> = []
+    let i = lo
+    while i <= hi { if !e.blocks[i].kind.is_hold() && (!e.flat || e.blocks[i].kind.is_list()) { tops.push(i); i = e.tail(i) } else { i += 1 } }
+    e.remember(.None)
+    let did = false
+    if deeper {
+        for b in tops {
+            let .Some(a) = e.above(b) else { continue }
+            if (e.blocks[a].kind.is_hold() && !(e.blocks[a].kind is .Box)) || !(if e.flat { e.blocks[a].kind.is_list() } else { e.blocks[a].holds() }) { continue }
+            for k in b..e.tail(b) { e.blocks[k].indent += 1; e.touch(k) }
+            if e.blocks[a].folds() { e.blocks[a].open = true }
+            did = true
+        }
+    } else {
+        tops.reverse()
+        for b in tops {
+            if e.up(b) is .Some(u) { if !(e.blocks[u].kind is .Column | .Group | .Ref) { did = true } }
+            let _ = e.outdent(b)
+        }
+    }
+    e.settle()
+    did
+}
+
+// ---- turning into something else
+
+/// Changes what a block is, and forgets what only the old kind had.
+pub fn Editor.become(mut e: Editor, b: u64, kind: Kind, fold: bool) {
+    if e.flat && e.blocks[b].kind is .Code && !(kind is .Code) && e.blocks[b].text.contains("\n") { e.blocks[b].text = e.blocks[b].text.replace("\n", " ") }
+    if kind.is_raw() {
+        let n = e.blocks[b].text.len()
+        e.blocks[b].spans = []
+        push_span(mut e.blocks[b].spans, Span { len: n })
+    }
+    let was = e.blocks[b].folds()
+    let sum = if kind is .Math { e.blocks[b].text.clone() } else { "" }
+    if e.blocks[b].kind is .Math { let tex = e.blocks[b].target.clone(); e.blocks[b].splice(0, 0, tex, 0, 0) }
+    if kind is .Math { e.blocks[b].text = ""; e.blocks[b].spans = [] }
+    e.blocks[b].kind = kind
+    e.blocks[b].done = false
+    e.blocks[b].fold = fold && kind.is_head()
+    e.blocks[b].target = move sum
+    e.blocks[b].icon = ""
+    if e.blocks[b].folds() && !was { e.blocks[b].open = true }
+    e.touch(b)
+}
+
+pub const LAMP: str = "💡"
+
+/// Turns the selected blocks into `kind`, or back into body text if they all are already.
+pub fn Editor.set_kind(mut e: Editor, kind: Kind) { e.set_kind_as(kind, false) }
+
+pub fn Editor.set_kind_as(mut e: Editor, kind: Kind, fold: bool) {
+    e.remember(.None)
+    let lo = std.num.max(e.sel.lo().b, 1)
+    let hi = e.sel.hi().b
+    if lo > hi { e.settle(); return }
+    let all = true
+    for b in lo..=hi { if !e.blocks[b].kind.is_hold() && (e.blocks[b].kind != kind || e.blocks[b].fold != fold) { all = false } }
+    if kind is .Callout && !e.flat {
+        // The words go inside the box.
+        if e.up(lo) is .Some(u) { if e.blocks[u].kind is .Box { e.unwrap(u); e.settle(); return } }
+        let (a, z) = e.whole(lo, hi)
+        e.wrap(a, z)
+        e.settle()
+        return
+    }
+    let to = if all { Kind.Body } else { kind }
+    for b in lo..=hi {
+        if e.blocks[b].kind.is_atom() || e.blocks[b].kind.is_hold() || e.shut(b) { continue }
+        e.become(b, to, fold && !all)
+    }
+    e.settle()
+}
+
+/// Puts a callout around whole blocks.
+priv fn Editor.wrap(mut e: Editor, a: u64, z: u64) {
+    let deep = e.blocks[a].indent
+    for i in a..z { e.blocks[i].indent += 1; e.touch(i) }
+    e.push_in(a, Block { kind: .Box, indent: deep, icon: LAMP.clone(), tone: "gray_background" })
+}
+
+/// Turns whole blocks into another kind from their menu, where a callout counts as one block.
+pub fn Editor.turn(mut e: Editor, a: u64, z: u64, kind: Kind, fold: bool) {
+    e.remember(.None)
+    let tops = e.roots(a, z)
+    if kind is .Callout && !e.flat {
+        if tops.any({ b => !(e.blocks[b].kind is .Box | .Callout) }) { e.wrap(a, z) }
+    } else {
+        // From the last, as taking a box away moves what is after it.
+        tops.reverse()
+        for b in tops { e.turn_one(b, kind, fold) }
+    }
+    e.settle()
+}
+
+priv fn Editor.turn_one(mut e: Editor, b: u64, kind: Kind, fold: bool) {
+    if e.blocks[b].kind is .Box {
+        if b + 1 >= e.blocks.len() { return }
+        // The first line in the box takes its place, and holds the others where it can.
+        for i in b + 2..e.tail(b) { if e.blocks[b + 1].indent < e.blocks[i].indent { e.blocks[i].indent -= 1 }; e.touch(i) }
+        e.blocks[b + 1].indent -= 1
+        e.touch(b + 1)
+        e.pull(b)
+    }
+    if (!e.blocks[b].kind.is_atom() || e.blocks[b].kind is .Math) && !e.blocks[b].kind.is_hold() { e.become(b, kind, fold) }
+}
+
+// ---- moving, copying and deleting whole blocks
+
+/// Moves the selected blocks up or down past their neighbour. The title stays put.
+pub fn Editor.shift_blocks(mut e: Editor, up: bool) {
+    let lo = e.sel.lo().b
+    if lo == 0 { return }
+    let (a, z) = e.whole(lo, e.sel.hi().b)
+    let u = e.up(a)
+    let free = if u is .Some(k) { !(e.blocks[k].kind is .Column | .Columns | .Group | .Ref) } else { false }
+    let deep = e.blocks[a].indent
+    if up {
+        if e.above(a) is .Some(k) { e.remember(.None); let _ = e.shift(a, z, k, deep) }
+        else if free && u is .Some(k) { e.remember(.None); let _ = e.shift(a, z, k, e.blocks[k].indent) }
+        else { return }
+    } else {
+        let next = z < e.blocks.len() && e.blocks[z].indent == deep
+        if next { e.remember(.None); let _ = e.shift(a, z, e.tail(z), deep) }
+        else if free && u is .Some(k) { e.remember(.None); let _ = e.shift(a, z, e.tail(k), e.blocks[k].indent) }
+        else { return }
+    }
+    e.settle()
+}
+
+pub fn Editor.remove_blocks(mut e: Editor, a: u64, z: u64) {
+    e.remember(.None)
+    // Something is always left to type in.
+    let deep = e.blocks[a].indent
+    let sole = if e.up(a) is .Some(u) { e.blocks[u].kind is .Column | .Group | .Ref && e.tail(u) == z && u + 1 == a } else { false }
+    for _ in a..z { let _ = try e.blocks.remove(a) }
+    if sole { e.place(a, Block { indent: deep }); e.touch(a) }
+    let to = if a < e.blocks.len() { Pos { b: a, o: 0 } } else { let b = a - 1; Pos { b, o: e.blocks[b].text.len() } }
+    e.sel = Sel.at(to)
+    e.settle()
+}
+
+/// Whether a block is of a kind this app can't make: a button, or something Notion added since.
+pub fn Block.strange(b: Block) -> bool { if b.art is .Some(a) { a.url == "" && !potion.shape.fills(a.kind) } else { false } }
+
+/// Copies of synced blocks are only their contents. A page that shows one twice couldn't be edited.
+/// A copy of what this app can't make would be broken, so there is none.
+pub fn loosen(move blocks: Vec<Block>) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let ups: Vec<u64> = []
+    for b in move blocks {
+        while !ups.is_empty() && ups[ups.len() - 1] >= b.indent { let _ = try ups.pop() }
+        if b.kind is .Group | .Ref || b.strange() { ups.push(b.indent); continue }
+        b.indent -= ups.len()
+        out.push(move b)
+    }
+    out
+}
+
+/// A second copy of whole blocks, right after them.
+pub fn Editor.duplicate(mut e: Editor, a: u64, z: u64) {
+    e.remember(.None)
+    let copy: Vec<Block> = []
+    for i in a..z {
+        let b = e.blocks[i].clone()
+        b.at = b.link_to()
+        b.src = ""
+        copy.push(move b)
+    }
+    let k = z
+    for b in loosen(move copy) { e.place(k, b.clone()); e.touch(k); k += 1 }
+    e.sel = Sel.at(Pos { b: z, o: 0 })
+    e.settle()
+}
+
+/// Gives whole blocks a colour, or none.
+pub fn Editor.set_tone(mut e: Editor, a: u64, z: u64, tone: str) {
+    e.remember(.None)
+    for i in e.roots(a, z) { e.blocks[i].tone = tone.clone(); e.touch(i) }
+    e.edits += 1
+}
+
+/// Moves whole blocks by hand to before `to`, at `deep`.
+pub fn Editor.carry(mut e: Editor, a: u64, z: u64, to: u64, deep: u64) {
+    if (to >= a && to < z) || (to == z && deep == e.blocks[a].indent) { return }
+    e.remember(.None)
+    let at = e.shift(a, z, to, deep)
+    e.sel = Sel.at(Pos { b: at, o: 0 })
+    e.settle()
+}
+
+priv fn Editor.named(e: Editor, src: str) -> u64 { e.blocks.find_index({ b => b.src == src }) ?? 0 }
+
+/// Puts whole blocks beside another, in a column of their own.
+pub fn Editor.beside(mut e: Editor, a: u64, z: u64, near: u64, left: bool) {
+    if near >= a && near < z { return }
+    e.remember(.None)
+    // A mark that survives everything moving about.
+    let mark = "\x01near"
+    let was = std.mem.replace(mut e.blocks[near].src, mark.clone())
+    let col = e.up(near)
+    let inside = if col is .Some(c) { e.blocks[c].kind is .Column } else { false }
+    if inside && col is .Some(c) {
+        let .Some(row) = e.up(c) else { return }
+        let deep = e.blocks[c].indent
+        let to = if left { c } else { e.tail(c) }
+        let n = e.kids(row).len().to_f32()
+        for k in e.kids(row) { if e.blocks[k].share > 0.0 { e.blocks[k].share *= n / (n + 1.0); e.touch(k) } }
+        let share: f32 = if e.blocks[c].share > 0.0 { 1.0 / (n + 1.0) } else { 0.0 }
+        let at = e.shift(a, z, to, deep + 1)
+        e.push_in(at, Block { kind: .Column, indent: deep, share })
+        e.touch(at)
+    } else {
+        let deep = e.blocks[near].indent
+        let end = e.tail(near)
+        for i in near..end { e.blocks[i].indent += 2; e.touch(i) }
+        // Built around the target first, then filled.
+        let at = e.shift(a, z, if left { near } else { end }, deep + 2)
+        e.push_in(at, Block { kind: .Column, indent: deep + 1 })
+        let t = e.named(mark)
+        let first = if left { at } else { t }
+        e.push_in(t, Block { kind: .Column, indent: deep + 1 })
+        e.push_in(first, Block { kind: .Columns, indent: deep })
+    }
+    let t = e.named(mark)
+    e.blocks[t].src = move was
+    e.settle()
+}
+
+/// Gives two neighbouring columns new widths, as parts of the whole.
+pub fn Editor.set_shares(mut e: Editor, row: u64, shares: [f32]) {
+    let cols = e.kids(row)
+    for i in 0..std.num.min(cols.len(), shares.len()) { e.blocks[cols[i]].share = shares[i]; e.touch(cols[i]) }
+    e.edits += 1
+}
+
+// ---- putting things in
+
+/// Puts a divider or a page link where the caret is, and the caret on the line after it.
+pub fn Editor.insert_atom(mut e: Editor, move atom: Block) {
+    e.remember(.None)
+    let p = e.sel.caret
+    atom.indent = e.blocks[p.b].indent
+    let empty = p.b > 0 && e.blocks[p.b].text.is_empty() && !e.blocks[p.b].kind.is_atom()
+    let at = if empty { p.b } else { e.tail(p.b) }
+    if empty { e.blocks[at] = move atom } else { e.place(at, move atom) }
+    e.touch(at)
+    let next = at + 1
+    if next < e.blocks.len() && e.blocks[next].indent == e.blocks[at].indent && !e.blocks[next].kind.is_hold() { e.sel = Sel.at(Pos { b: next, o: 0 }) } else { e.open_below(at) }
+    e.settle()
+}
+
+/// Puts whole blocks where the caret is, in place of its line if that is empty, with the caret in the
+/// first line of them.
+pub fn Editor.insert_blocks(mut e: Editor, move blocks: Vec<Block>) {
+    e.remember(.None)
+    let p = e.sel.caret
+    let deep = e.blocks[p.b].indent
+    let empty = p.b > 0 && e.blocks[p.b].text.is_empty() && !e.blocks[p.b].kind.is_atom() && e.tail(p.b) == p.b + 1
+    let at = if empty { p.b } else { e.tail(p.b) }
+    if empty { let _ = try e.blocks.remove(p.b) }
+    let k = at
+    for b in move blocks { b.indent += deep; e.place(k, move b); e.touch(k); k += 1 }
+    e.sel = Sel.at(Pos { b: at, o: 0 })
+    e.settle()
+}
+
+/// Pastes blocks whose links index `links`. One plain block joins the line it lands on.
+pub fn Editor.paste(mut e: Editor, move blocks: Vec<Block>, links: [str]) {
+    if blocks.is_empty() { return }
+    e.remember(.None)
+    e.erase_selection()
+    let base = e.links.len().to_u32()
+    for l in links { e.links.push(l.clone()) }
+    for b in mut blocks { for s in mut b.spans { if s.link > 0 { s.link += base }; if s.extra > 0 { s.extra += base } } }
+    let p = e.sel.caret
+    let n = e.blocks[p.b].text.len()
+    if e.blocks[p.b].kind.is_atom() { e.open_below(p.b); p = e.sel.caret; n = 0 }
+    let deep = e.blocks[p.b].indent
+    let tail = e.blocks[p.b].part(p.o, n)
+    e.blocks[p.b].splice(p.o, n, "", 0, 0)
+    let first = true
+    let at = p.b
+    // Past what is already inside this line, unless there is nothing.
+    let next = e.tail(p.b)
+    for b in move blocks {
+        b.indent += deep
+        let blank = e.blocks[at].text.is_empty() && at > 0
+        if first && !b.kind.is_atom() && !b.kind.is_hold() && (b.kind is .Body || !blank) {
+            if blank && b.tone != "" { e.blocks[at].tone = b.tone.clone() }
+            e.blocks[at].absorb(b)
+        } else if first && blank {
+            e.blocks[at] = move b
+        } else {
+            e.place(next, move b)
+            at = next
+            next += 1
+        }
+        e.touch(at)
+        first = false
+    }
+    if e.blocks[at].kind.is_atom() || e.blocks[at].kind.is_hold() {
+        e.place(at + 1, Block { indent: deep, text: tail.text.clone(), spans: tail.spans.clone() })
+        e.touch(at + 1)
+        e.sel = Sel.at(Pos { b: at + 1, o: 0 })
+    } else {
+        let o = e.blocks[at].text.len()
+        e.blocks[at].absorb(tail)
+        e.sel = Sel.at(Pos { b: at, o })
+    }
+    e.settle()
+}
+
+// ---- mentions, equations and colours in text
+
+/// Puts something that stands for something else in place of `lo..hi`. `extra` is as in `Span`.
+pub fn Editor.put_token(mut e: Editor, b: u64, lo: u64, hi: u64, extra: str, link: str) {
+    let shown = between(extra)
+    e.links.push(extra.clone())
+    let x = e.links.len().to_u32()
+    let l: u32 = 0
+    if link != "" { e.links.push(link.clone()); l = e.links.len().to_u32() }
+    e.blocks[b].splice_as(lo, hi, shown, Span { len: 0, link: l, extra: x, solo: true })
+    e.touch(b)
+    e.sel = Sel.at(Pos { b, o: lo + shown.len() })
+    e.pending = .None
+    e.settle()
+}
+
+/// What a mention or equation shows: the middle of its three parts.
+priv fn between(x: str) -> str {
+    let .Ok(a) = (try x.find("\x01")) else { return "" }
+    let .Ok(b) = (try x.find_from("\x01", a + 1)) else { return "" }
+    x[a + 1..b].clone()
+}
+
+pub fn sum_of(tex: str) -> str { "⁍\x01${potion.tex.plain(tex)}\x01[\"e\",${std.json.encode(tex.clone())}]" }
+
+/// The formula of the equation at `p`, or nothing if it isn't one.
+pub fn Editor.sum_at(e: Editor, p: Pos) -> Option<str> {
+    let x = e.blocks[p.b].span_before(p.o + 1).extra
+    if x == 0 || !e.links[x - 1].starts_with("⁍") { return .None }
+    let at = (try std.text.rfind(e.links[x - 1], "\x01")).ok() ?? 0
+    let got: Option<str> = try formula(e.links[x - 1][at + 1..].clone())
+    got
+}
+
+priv fn formula(mark: str) -> str fails { std.json.Bad } { std.json.Cursor.new(mark).index(1)?.as_str()? }
+
+/// Notion's marks in a span's `extra` with the colour taken out, and `color` put in.
+priv fn recolor(x: str, color: str) -> str {
+    let at = match (try std.text.rfind(x, "\x01")) { .Ok(i) => i + 1, .Err(_) => 0 }
+    let head: view str = if at == 0 { "\x01\x01" } else { x[..at] }
+    let kept: Vec<str> = []
+    if color != "" { kept.push("[\"h\",\"$color\"]") }
+    let all = "[${x[at..]}]"
+    let _: Option<()> = try each_mark(all, { m => if !m.starts_with("[\"h\"") { kept.push(m.clone()) } })
+    if kept.is_empty() && head.starts_with("\x01") { return "" }
+    let out = head.to_owned()
+    for i in 0..kept.len() { if i > 0 { out.push(",") }; out.push(kept[i]) }
+    out
+}
+
+priv fn each_mark(all: str, f: |str|) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(all)
+    while c.next_elem()? is .Some(m) { f(std.text.from_utf8_lossy(m.raw()?)) }
+}
+
+/// Colours the selected words. An empty `color` takes colour away.
+pub fn Editor.set_ink(mut e: Editor, color: str) {
+    if e.sel.empty() { return }
+    e.remember(.None)
+    for b in e.sel.lo().b..=e.sel.hi().b {
+        let (lo, hi) = e.range_in(b)
+        if lo >= hi || e.blocks[b].kind.is_raw() { continue }
+        let n = e.blocks[b].text.len()
+        let out = spans_slice(e.blocks[b].spans, 0, lo)
+        for s in spans_slice(e.blocks[b].spans, lo, hi) {
+            let x = recolor(if s.extra == 0 { "" } else { e.links[s.extra - 1].clone() }, color)
+            let extra: u32 = 0
+            if x != "" {
+                // Two mentions side by side stay two.
+                let same: Option<u64> = if x.starts_with("\x01") { e.links.find_index({ l => l == x }) } else { .None }
+                if same is .Some(i) { extra = (i + 1).to_u32() } else { e.links.push(move x); extra = e.links.len().to_u32() }
+            }
+            push_span(mut out, Span { extra, ..s })
+        }
+        for s in spans_slice(e.blocks[b].spans, hi, n) { push_span(mut out, s) }
+        e.blocks[b].spans = move out
+        e.touch(b)
+    }
+    e.edits += 1
+}
+
+// ---- how one block looks
+
+/// Changes one block by hand. What is changed is up to `change`.
+pub fn Editor.alter(mut e: Editor, b: u64, change: |mut Block|) {
+    e.remember(.None)
+    change(mut e.blocks[b])
+    e.touch(b)
+    e.edits += 1
+}
+
+/// Changes the page's icon, cover or font.
+pub fn Editor.dress(mut e: Editor, change: |mut potion.notion.Looks|) {
+    e.remember(.None)
+    change(mut e.look)
+    e.edits += 1
+}
+
+/// A file that has finished uploading. Where its block was waiting for it, in undo too, it is filled in;
+/// a block that showed something else is changed like any other edit.
+pub fn Editor.give_art(mut e: Editor, src: str, art: Art) {
+    let .Some(i) = e.blocks.find_index({ b => b.src == src }) else { e.fill_all(src, art); return }
+    if e.blocks[i].art is .Some(had) && had.url != "" {
+        e.remember(.None)
+        // What was said about the old one stays.
+        e.blocks[i].art = .Some(Art { note: had.note.clone(), align: had.align.clone(), ..art.clone() })
+        e.blocks[i].target = "${art.url}\x01${art.name}"
+    } else { e.fill_all(src, art) }
+    e.touch(i)
+    e.edits += 1
+}
+
+priv fn Editor.fill_all(mut e: Editor, src: str, art: Art) {
+    for b in mut e.blocks { b.fill(src, art) }
+    for s in mut e.undo { for b in mut s.blocks { b.fill(src, art) } }
+    for s in mut e.redo { for b in mut s.blocks { b.fill(src, art) } }
+}
+
+priv fn Block.fill(mut b: Block, src: str, art: Art) {
+    if b.src != src { return }
+    if b.art is .Some(a) && a.url == "" { b.art = .Some(Art { url: art.url.clone(), name: art.name.clone(), kind: art.kind.clone(), ..a.clone() }); b.target = "${art.url}\x01${art.name}" }
+}
+
+/// What Notion found out about pictures and bookmarks, which is not an edit. False when more than that
+/// is different in `now`.
+pub fn Editor.take_arts(mut e: Editor, now: [Block], links: [str], look: potion.notion.Looks) -> bool {
+    if e.look != look || print_of(bare(e.blocks), e.links) != print_of(bare(now), links) { return false }
+    for b in now {
+        if b.art is .None { continue }
+        for x in mut e.blocks { x.renew(b) }
+        for s in mut e.undo { for x in mut s.blocks { x.renew(b) } }
+        for s in mut e.redo { for x in mut s.blocks { x.renew(b) } }
+    }
+    for i in 0..e.blocks.len() { if e.blocks[i].kind is .Media { e.touch(i) } }
+    true
+}
+
+/// The same address is the same picture or page, so what is newly known of it is true of older versions too.
+priv fn Block.renew(mut b: Block, from: Block) {
+    if b.src != from.src { return }
+    if b.art is .Some(a) { if from.art is .Some(f) { if a.url == f.url && a.kind == f.kind {
+        b.art = .Some(Art { name: f.name.clone(), about: f.about.clone(), icon: f.icon.clone(), cover: f.cover.clone(), ratio: if a.ratio > 0.01 { a.ratio } else { f.ratio }, w: if a.w > 0.0 { a.w } else { f.w }, ..a.clone() })
+        b.target = from.target.clone()
+    } } }
+}
+
+/// Blocks without what is only known of a picture or bookmark by looking it up.
+priv fn bare(blocks: [Block]) -> Vec<Block> {
+    let out = blocks.to_vec()
+    for b in mut out { if b.art is .Some(a) { b.target = ""; b.art = .Some(Art { kind: a.kind.clone(), url: a.url.clone(), note: a.note.clone(), fill: a.fill, align: a.align.clone() }) } }
+    out
+}
+
+/// A picture uploaded for the page itself.
+pub fn Editor.wear(mut e: Editor, what: str, url: str) {
+    e.dress({ mut k => if what == "cover" { k.cover = url.clone(); k.cover_at = 0.5 } else { k.icon = url.clone() } })
+}
+
+/// Puts blocks from outside before `to`, at `deep`. 
+pub fn Editor.drop_in(mut e: Editor, move blocks: Vec<Block>, to: u64, deep: u64) {
+    e.remember(.None)
+    let k = to
+    for b in move blocks { b.indent += deep; e.place(k, move b); e.touch(k); k += 1 }
+    e.sel = Sel.at(Pos { b: to, o: 0 })
+    e.settle()
+}
+
+/// A move to another page can't be done again by only taking the blocks out.
+pub fn Editor.no_redo(mut e: Editor) { e.redo.clear() }
+
+/// Types in a plain table. `was` is the table before anyone typed in it, so that Undo can go back to it.
+pub fn Editor.set_grid(mut e: Editor, id: str, was: potion.table.Table, now: potion.table.Table) {
+    if !e.grids.contains(id) { let _ = e.grids.put(id.clone(), was.clone()) }
+    e.remember(.None)
+    let _ = e.grids.put(id.clone(), now.clone())
+    e.edits += 1
+}
+
+/// Whether `a..z` has pages, tables or something else that can't be copied.
+pub fn Editor.has_page(e: Editor, a: u64, z: u64) -> bool {
+    for i in a..z { if (e.blocks[i].kind is .Page && e.blocks[i].at == "") || e.blocks[i].strange() { return true } }
+    false
+}

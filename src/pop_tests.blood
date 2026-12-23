@@ -212,3 +212,17 @@ test "a formula says what it gives, so Notion can sort and filter by it" {
         assert potion.props.ordered(potion.drive.table(s).columns[potion.drive.col(s, "Double")])
     }
 }
+
+test "the line of links to a row's page sits under its properties" {
+    // Its page holds only a title so far, so the page ends where the next block would start.
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        assert play(mut s, "row 0") == "" && s.panel.is_on()
+        let had = s.lay.height
+        s.around.page.links = [potion.notion.Glance {}]
+        s.around.page.of = s.open.clone()
+        s.arrange()
+        assert s.lay.height == had + potion.page.LINKS
+        assert potion.panel.top(s) + s.panel.h - 22.0 <= s.doc_top() - s.scroll + s.lay.height - potion.page.LINKS - 6.0
+    }
+}

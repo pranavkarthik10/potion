@@ -54,7 +54,7 @@ pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> 
     0
 }
 
-pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs, std.sys.Stdio } {
+pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     // `quick=words+page:Title` opens something from `around.blood` over a scene.
     let plus = if told.starts_with("quick") || told.starts_with("tabs") || told.starts_with("seek") || told.starts_with("talk") || told.starts_with("bin") || told.starts_with("info") || told.starts_with("move") { (try told.find("+")).ok() ?? told.len() } else { 0 }
     let scene = if plus == 0 { told.clone() } else { told[std.num.min(plus + 1, told.len())..].clone() }
@@ -62,13 +62,15 @@ pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>)
     if plus > 0 { potion.around.stage(mut s, told[..plus], mut c) }
 }
 
-priv fn stage_page(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs, std.sys.Stdio } {
+priv fn stage_page(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     if scene.starts_with("every") { potion.sample.stage(mut s, scene, mut c); return }
     if scene == "quiet" {
         // Draws nothing of interest: it says what saving your real pages untouched would send.
         let (pages, noisy) = potion.bench.loud(s)
         for n in noisy { std.sys.Stdio.eprintln("would change $n") }
         std.sys.Stdio.eprintln("$pages pages, ${noisy.len()} would change")
+        let runs = potion.bench.opening(mut s)
+        if !runs.is_empty() { std.sys.Stdio.eprintln("opening one before drawing: median ${runs[runs.len() / 2] / 1000} µs, slowest ${runs[runs.len() - 1] / 1000} µs") }
         return
     }
     if scene.starts_with("page:") {
@@ -129,6 +131,19 @@ priv fn stage_page(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.ap
             s.ed.insert("/")
             s.slash = .Some(potion.app.Slash { from: potion.doc.Pos { b: s.ed.sel.caret.b, o: 0 }, found: potion.cmd.slashes() })
             s.arrange()
+        }
+        "kinds" | "kinds2" | "emoji" | "sum-panel" | "grip" | "turn" => {
+            potion.showcase.sign_in(mut s)
+            potion.showcase.open(mut s, "Every kind", potion.showcase.every())
+            s.ed.look.icon = "🧪"
+            s.arrange()
+            s.y = 300.0
+            s.x = 300.0
+            if scene == "kinds2" { s.scroll = 620.0; s.grip = .Some(18) }
+            if scene == "emoji" { s.ask(potion.cmd.ICON, 0, "") }
+            if scene == "sum-panel" { s.scroll = 500.0; s.ask(potion.cmd.MATH, 18, s.ed.blocks[18].target.clone()) }
+            if scene == "grip" { s.grip = .Some(5); s.drop = .Some(.Beside { near: 7, left: false, x: 600.0, y: 400.0, h: 40.0 }) }
+            if scene == "turn" { let b = s.ed.blocks.len() - 1; s.caret_to(potion.doc.Pos { b, o: 7 }, false); s.scroll = 1200.0; s.arrange(); s.ed.newline(); s.type_text("/"); s.update_slash(); s.arrange() }
         }
         "blank" => s.make(false, mut c)
         _ => { s.show(first); s.typing = true }

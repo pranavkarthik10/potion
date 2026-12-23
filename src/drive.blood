@@ -201,5 +201,10 @@ pub layer Agrees: potion.mac.Mac {
     fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
     fn pdf(_html: str, _path: str) -> bool { false }
     fn live(_keys: str) {}
+    fn pick(_pictures: bool, _many: bool) -> str { "" }
+    fn paste_files() -> str { "" }
+    fn dropped() -> Option<str> { .None }
+    fn put(_file: str, _url: str, _heads: str, _tag: str) -> bool { false }
+    fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
     fn pic_next() -> Option<potion.mac.Pic> { .None }
 }

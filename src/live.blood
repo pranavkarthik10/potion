@@ -76,7 +76,6 @@ pub fn wanted(s: potion.app.State) -> str {
     }
     let ids: Vec<str> = []
     for id in x.nodes.keys_view() { ids.push(id.clone()) }
-    for id in x.holders.keys_view() { ids.push(id.clone()) }
     // In one order, so that the same page is the same list.
     ids.sort_by({ a, b => std.text.cmp(a, b) })
     for id in ids { if seen.len() < MOST { key(s, "block", id, mut out, mut seen) } }

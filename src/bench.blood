@@ -69,12 +69,16 @@ pub fn loud(s: potion.app.State) -> (u64, Vec<str>) {
 }
 
 /// Opens every page there is, without drawing.
-pub fn think(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+pub fn think(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { let runs = opening(mut s); told("open a page, before drawing", move runs) }
+
+/// How long each page took to open, in nanoseconds, quickest first.
+pub fn opening(mut s: potion.app.State) -> Vec<i64> needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     let ids: Vec<str> = []
     for m in s.lib.notes { if m.notion && !m.trashed { ids.push(m.id.clone()) } }
     let runs: Vec<i64> = []
     for id in ids { let a = ns(); s.show(id); runs.push(ns() - a) }
-    told("open a page, before drawing", move runs)
+    runs.sort()
+    runs
 }
 
 /// Some pages to open with drawing.

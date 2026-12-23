@@ -9,16 +9,45 @@ pub const STRIKE: u8 = 8
 pub const CODE: u8 = 16
 
 priv const UNDO_LIMIT: u64 = 200
-pub const MAX_INDENT: u64 = 6
+pub const MAX_INDENT: u64 = 60
 
-/// `Title` is always the first block and only the first block, as in Apple Notes.
+/// `Title` is always the first block and only the first block, as in Apple Notes. The last five are
+/// only there to hold what is inside them, and have no line of their own: side by side columns and
+/// each of them, a callout with no words of its own, a synced block, and a copy of one.
 @derive(Copy, Eq, Show)
-pub enum Kind { Title, H1, H2, H3, Body, Bullet, Number, Todo, Quote, Code, Divider, Page, Media }
+pub enum Kind { Title, H1, H2, H3, Body, Bullet, Number, Todo, Toggle, Quote, Callout, Code, Math, Divider, Page, Media, Toc, Crumb, Columns, Column, Box, Group, Ref }
 
-pub fn Kind.is_list(k: Kind) -> bool { k is .Bullet | .Number | .Todo }
+pub fn Kind.is_list(k: Kind) -> bool { k is .Bullet | .Number | .Todo | .Toggle }
+pub fn Kind.is_head(k: Kind) -> bool { k is .H1 | .H2 | .H3 }
 
 /// Blocks that hold no editable text of their own.
-pub fn Kind.is_atom(k: Kind) -> bool { k is .Divider | .Page | .Media }
+pub fn Kind.is_atom(k: Kind) -> bool { k is .Divider | .Page | .Media | .Math | .Toc | .Crumb }
+
+/// Blocks with no line at all, so the caret is never in one.
+pub fn Kind.is_hold(k: Kind) -> bool { k is .Columns | .Column | .Box | .Group | .Ref }
+
+/// Text kept to itself, with no styles in it.
+pub fn Kind.is_raw(k: Kind) -> bool { k is .Code }
+
+/// A picture, bookmark, file or anything else with no text of its own.
+@derive(Eq)
+pub struct Art {
+    /// Notion's name for what it is.
+    pub kind: str = ""
+    pub url: str = ""
+    pub name: str = ""
+    /// The caption, and for a bookmark what its page says about itself.
+    pub note: str = ""
+    pub about: str = ""
+    pub icon: str = ""
+    pub cover: str = ""
+    pub w: f32 = 0.0
+    /// Height over width.
+    pub ratio: f32 = 0.0
+    pub fill: bool = false
+    /// `left`, `right`, or centred.
+    pub align: str = ""
+}
 
 /// A run of bytes sharing one style. `link` is 0, or one more than an index into `Doc.links`.
 @derive(Copy, Eq, Show)
@@ -28,22 +57,45 @@ pub struct Span {
     pub link: u32 = 0
     /// Notion styling this app does not draw, kept so that it survives an edit. Counts like `link`.
     pub extra: u32 = 0
+    /// A mention or equation. Two side by side stay two.
+    pub solo: bool = false
 }
 
 pub struct Block {
     /// Changes on every edit, so a cached layout knows when it is stale.
     pub rev: u64 = 0
     pub kind: Kind = .Body
+    /// How many blocks it is inside. What is inside a block follows it, one deeper.
     pub indent: u64 = 0
     pub done: bool = false
     pub text: str = ""
     pub spans: Vec<Span> = []
-    /// The note a `Page` block opens, the language of a `Code` block, or the address and name of `Media`,
-    /// parted by `\x01`.
+    /// The note a `Page` block opens, the language of a `Code` block, the formula of `Math`, what a `Ref`
+    /// is a copy of, or the address and name of `Media`, parted by `\x01`.
     pub target: str = ""
+    /// For a `Page` that is only a link, the block in Notion it opens.
+    pub at: str = ""
     /// The Notion block this is, or empty for one Notion hasn't seen.
     pub src: str = ""
+    /// Notion's name for its colour, such as `red` or `red_background`.
+    pub tone: str = ""
+    /// A callout's emoji or picture.
+    pub icon: str = ""
+    /// A heading that folds, and whether what is in a toggle shows. Being open is not an edit.
+    pub fold: bool = false
+    pub open: bool = false
+    /// A column's part of the width.
+    pub share: f32 = 0.0
+    pub art: Option<Art> = .None
 }
+
+/// What a copy of a page's block links to: the page, which is not copied.
+pub fn Block.link_to(b: Block) -> str { if b.kind is .Page && b.at == "" { b.src.clone() } else { b.at.clone() } }
+
+pub fn Block.folds(b: Block) -> bool { b.kind is .Toggle || (b.fold && b.kind.is_head()) }
+
+/// Whether Notion lets other blocks go inside this one.
+pub fn Block.holds(b: Block) -> bool { b.kind.is_list() || b.kind.is_hold() || b.folds() || b.kind is .Body | .Quote | .Callout }
 
 @derive(Copy, Eq, Ord, Show)
 pub struct Pos { pub b: u64 = 0, pub o: u64 = 0 }
@@ -56,14 +108,20 @@ pub fn Sel.empty(s: Sel) -> bool { s.anchor == s.caret }
 pub fn Sel.lo(s: Sel) -> Pos { if s.anchor < s.caret { s.anchor } else { s.caret } }
 pub fn Sel.hi(s: Sel) -> Pos { if s.anchor < s.caret { s.caret } else { s.anchor } }
 
-priv struct Snap { blocks: Vec<Block>, sel: Sel }
+priv struct Snap { blocks: Vec<Block>, sel: Sel, look: potion.notion.Looks, grids: Map<str, potion.table.Table> }
 
 @derive(Copy, Eq)
-priv enum Group { None, Typing, Erasing }
+pub enum Group { None, Typing, Erasing }
 
 pub struct Editor {
     pub blocks: Vec<Block> = []
     pub links: Vec<str> = []
+    /// The page's icon, cover and font.
+    pub look: potion.notion.Looks = potion.notion.Looks {}
+    /// Plain tables in the page that were typed in, by the note each one is.
+    pub grids: Map<str, potion.table.Table> = Map.new()
+    /// Only lists can be indented, for notes kept as Markdown.
+    pub flat: bool = false
     pub sel: Sel = Sel {}
     /// Styles chosen with no selection, waiting for the next typed text.
     pub pending: Option<u8> = .None
@@ -73,6 +131,8 @@ pub struct Editor {
     undo: Vec<Snap> = []
     redo: Vec<Snap> = []
     group: Group = .None
+    /// Blocks that hold more or less than they should, but did when the page was read.
+    pub odd: Map<str, bool> = Map.new()
 }
 
 // ---- spans
@@ -80,7 +140,7 @@ pub struct Editor {
 pub fn push_span(mut out: Vec<Span>, s: Span) {
     if s.len == 0 { return }
     let n = out.len()
-    if n > 0 && out[n - 1].marks == s.marks && out[n - 1].link == s.link && out[n - 1].extra == s.extra {
+    if n > 0 && !s.solo && !out[n - 1].solo && out[n - 1].marks == s.marks && out[n - 1].link == s.link && out[n - 1].extra == s.extra {
         out[n - 1].len += s.len
         return
     }
@@ -116,9 +176,9 @@ pub fn Block.plain(kind: Kind, text: str) -> Block {
 }
 
 /// Replaces bytes `lo..hi` with `text` in one style.
-priv fn Block.splice(mut b: Block, lo: u64, hi: u64, text: str, marks: u8, link: u32) { b.splice_as(lo, hi, text, Span { len: 0, marks, link }) }
+pub fn Block.splice(mut b: Block, lo: u64, hi: u64, text: str, marks: u8, link: u32) { b.splice_as(lo, hi, text, Span { len: 0, marks, link }) }
 
-priv fn Block.splice_as(mut b: Block, lo: u64, hi: u64, text: str, like: Span) {
+pub fn Block.splice_as(mut b: Block, lo: u64, hi: u64, text: str, like: Span) {
     let spans = spans_slice(b.spans, 0, lo)
     push_span(mut spans, Span { len: text.len(), ..like })
     let tail = spans_slice(b.spans, hi, b.text.len())
@@ -132,24 +192,53 @@ priv fn Block.splice_as(mut b: Block, lo: u64, hi: u64, text: str, like: Span) {
 }
 
 /// Appends the text and styles of `other`.
-priv fn Block.absorb(mut b: Block, other: Block) {
+pub fn Block.absorb(mut b: Block, other: Block) {
     b.text.push(other.text)
     for s in other.spans { push_span(mut b.spans, s) }
 }
 
-priv fn Block.part(b: Block, lo: u64, hi: u64) -> Block {
+pub fn Block.part(b: Block, lo: u64, hi: u64) -> Block {
     Block {
         kind: b.kind, indent: b.indent, done: b.done
         text: b.text[lo..hi].clone()
         spans: spans_slice(b.spans, lo, hi)
-        target: b.target.clone()
+        target: b.target.clone(), at: b.link_to(), tone: b.tone.clone(), icon: b.icon.clone(), fold: b.fold, open: b.open, share: b.share, art: b.art.clone()
     }
+}
+
+// ---- mentions and equations
+
+
+/// The mention or equation that has `p` inside it.
+pub fn Editor.token_over(e: Editor, p: Pos) -> Option<(u64, u64)> {
+    let at: u64 = 0
+    for s in e.blocks[p.b].spans {
+        if p.o <= at { return .None }
+        if p.o < at + s.len { return if s.solo { .Some((at, at + s.len)) } else { .None } }
+        at += s.len
+    }
+    .None
 }
 
 // ---- editor basics
 
 pub fn Editor.new(move blocks: Vec<Block>, move links: Vec<str>) -> Editor {
-    let e = Editor { blocks: move blocks, links: move links }
+    Editor.start(Editor { blocks: move blocks, links: move links })
+}
+
+/// A note kept as Markdown, where only lists can go inside each other.
+pub fn Editor.plain(move blocks: Vec<Block>, move links: Vec<str>) -> Editor {
+    Editor.start(Editor { blocks: move blocks, links: move links, flat: true })
+}
+
+priv fn Editor.start(move e: Editor) -> Editor {
+    // Whatever Notion has that this editor would never make is left the way it is.
+    for i in 1..e.blocks.len() {
+        let b = e.blocks[i]
+        let n = e.kids(i).len()
+        let least: u64 = if b.kind is .Columns { 2 } else { 1 }
+        if b.src != "" && (if b.kind.is_hold() { n < least } else { n > 0 && !b.holds() }) { let _ = e.odd.put(b.src.clone(), true) }
+    }
     e.settle()
     for i in 0..e.blocks.len() { e.touch(i) }
     e.edits = 0
@@ -161,10 +250,10 @@ pub fn Editor.touch(mut e: Editor, i: u64) {
     e.blocks[i].rev = e.revs
 }
 
-priv fn Editor.place(mut e: Editor, i: u64, move b: Block) { let _ = try e.blocks.insert(i, move b) }
+pub fn Editor.place(mut e: Editor, i: u64, move b: Block) { let _ = try e.blocks.insert(i, move b) }
 
 /// Restores the rules every document keeps: a title comes first and there is only one.
-priv fn Editor.settle(mut e: Editor) {
+pub fn Editor.settle(mut e: Editor) {
     if e.blocks.is_empty() || e.blocks[0].kind.is_atom() {
         e.place(0, Block { kind: .Title })
         e.touch(0)
@@ -178,23 +267,28 @@ priv fn Editor.settle(mut e: Editor) {
         e.blocks[0].text = e.blocks[0].text.replace("\n", " ")
         e.touch(0)
     }
-    for i in 1..e.blocks.len() {
-        if e.blocks[i].kind is .Title { e.blocks[i].kind = .Body; e.touch(i) }
-        if !e.blocks[i].kind.is_list() && e.blocks[i].indent != 0 { e.blocks[i].indent = 0; e.touch(i) }
-    }
+    for i in 1..e.blocks.len() { if e.blocks[i].kind is .Title { e.blocks[i].kind = .Body; e.touch(i) } }
+    e.level()
     e.sel = Sel { anchor: e.clamp(e.sel.anchor), caret: e.clamp(e.sel.caret) }
     e.edits += 1
 }
 
 pub fn Editor.clamp(e: Editor, p: Pos) -> Pos {
     let b = std.num.min(p.b, e.blocks.len() - 1)
+    let past = p.b > b
+    // What only holds other blocks gives way to the first line in it, or else the one before it.
+    let from = b
+    while b < e.blocks.len() && e.blocks[b].kind.is_hold() { b += 1; past = false }
+    if b == e.blocks.len() { b = from; past = true; while e.blocks[b].kind.is_hold() { b -= 1 } }
     let t = e.blocks[b].text
-    let o = if p.b > b { t.len() } else { std.num.min(p.o, t.len()) }
-    Pos { b, o: t.floor_char_boundary(o) }
+    let o = t.floor_char_boundary(if past { t.len() } else if b != from { 0 } else { std.num.min(p.o, t.len()) })
+    if e.token_over(Pos { b, o }) is .Some((lo, hi)) { o = if o - lo < hi - o { lo } else { hi } }
+    Pos { b, o }
 }
 
 pub fn Editor.end(e: Editor) -> Pos {
     let b = e.blocks.len() - 1
+    while e.blocks[b].kind.is_hold() { b -= 1 }
     Pos { b, o: e.blocks[b].text.len() }
 }
 
@@ -202,17 +296,22 @@ pub fn Editor.title(e: Editor) -> str { e.blocks[0].text.trim() }
 
 // ---- undo
 
-priv fn Editor.remember(mut e: Editor, group: Group) {
+pub fn Editor.remember(mut e: Editor, group: Group) {
     let joins = !(group is .None) && e.group == group && !e.undo.is_empty()
     e.group = group
     e.redo.clear()
     if joins { return }
     if e.undo.len() >= UNDO_LIMIT { let _ = try e.undo.remove(0) }
-    e.undo.push(Snap { blocks: e.blocks.clone(), sel: e.sel })
+    e.undo.push(Snap { blocks: e.blocks.clone(), sel: e.sel, look: e.look.clone(), grids: e.grids.clone() })
 }
 
 priv fn Editor.restore(mut e: Editor, move s: Snap) {
+    // Opening and closing toggles isn't an edit, so it isn't undone.
+    let open = e.opened()
     e.blocks = move s.blocks
+    e.reopen(open)
+    e.look = move s.look
+    e.grids = move s.grids
     e.sel = s.sel
     e.group = .None
     e.pending = .None
@@ -225,17 +324,26 @@ pub fn Editor.depth(e: Editor) -> u64 { e.undo.len() }
 
 pub fn Editor.undo_once(mut e: Editor) -> bool {
     let .Ok(s) = try e.undo.pop() else { return false }
-    e.redo.push(Snap { blocks: e.blocks.clone(), sel: e.sel })
+    e.redo.push(Snap { blocks: e.blocks.clone(), sel: e.sel, look: e.look.clone(), grids: e.grids.clone() })
     e.restore(move s)
     true
 }
 
 pub fn Editor.redo_once(mut e: Editor) -> bool {
     let .Ok(s) = try e.redo.pop() else { return false }
-    e.undo.push(Snap { blocks: e.blocks.clone(), sel: e.sel })
+    e.undo.push(Snap { blocks: e.blocks.clone(), sel: e.sel, look: e.look.clone(), grids: e.grids.clone() })
     e.restore(move s)
     true
 }
+
+/// The toggles that are open, by block, so that they can stay so in a page read again.
+pub fn Editor.opened(e: Editor) -> Map<str, bool> {
+    let out = Map.new<str, bool>()
+    for b in e.blocks { if b.src != "" && b.folds() { let _ = out.put(b.src.clone(), b.open) } }
+    out
+}
+
+pub fn Editor.reopen(mut e: Editor, open: Map<str, bool>) { for b in mut e.blocks { if open.lookup(b.src) is .Some(x) { b.open = x } } }
 
 /// Ends the current run of typing, so the next edit is its own undo step.
 pub fn Editor.pause(mut e: Editor) { e.group = .None }
@@ -289,20 +397,24 @@ pub fn word_right(t: str, from: u64) -> u64 {
 
 pub fn Editor.left_of(e: Editor, p: Pos, word: bool) -> Pos {
     if p.o == 0 {
-        if p.b == 0 { return p }
-        return Pos { b: p.b - 1, o: e.blocks[p.b - 1].text.len() }
+        let .Some(b) = e.before(p.b) else { return p }
+        return Pos { b, o: e.blocks[b].text.len() }
     }
     let t = e.blocks[p.b].text
-    Pos { b: p.b, o: if word { word_left(t, p.o) } else { t.prev_grapheme(p.o) } }
+    let q = Pos { b: p.b, o: if word { word_left(t, p.o) } else { t.prev_grapheme(p.o) } }
+    if e.token_over(q) is .Some((lo, _)) { q.o = lo }
+    q
 }
 
 pub fn Editor.right_of(e: Editor, p: Pos, word: bool) -> Pos {
     let t = e.blocks[p.b].text
     if p.o >= t.len() {
-        if p.b + 1 >= e.blocks.len() { return p }
-        return Pos { b: p.b + 1, o: 0 }
+        let .Some(b) = e.after(p.b) else { return p }
+        return Pos { b, o: 0 }
     }
-    Pos { b: p.b, o: if word { word_right(t, p.o) } else { t.next_grapheme(p.o) } }
+    let q = Pos { b: p.b, o: if word { word_right(t, p.o) } else { t.next_grapheme(p.o) } }
+    if e.token_over(q) is .Some((_, hi)) { q.o = hi }
+    q
 }
 
 pub fn Editor.left(mut e: Editor, word: bool, extend: bool) {
@@ -338,24 +450,7 @@ pub fn Editor.select_block(mut e: Editor, b: u64) {
 
 // ---- editing
 
-priv fn Editor.cut_range(mut e: Editor, lo: Pos, hi: Pos) {
-    if lo == hi { return }
-    if lo.b == hi.b {
-        e.blocks[lo.b].splice(lo.o, hi.o, "", 0, 0)
-    } else {
-        let tail = e.blocks[hi.b].part(hi.o, e.blocks[hi.b].text.len())
-        let n = e.blocks[lo.b].text.len()
-        e.blocks[lo.b].splice(lo.o, n, "", 0, 0)
-        // Deleting from the start of a divider or link takes the whole thing with it.
-        if e.blocks[lo.b].kind.is_atom() { e.blocks[lo.b] = Block {} }
-        if !e.blocks[hi.b].kind.is_atom() { e.blocks[lo.b].absorb(tail) }
-        for _ in lo.b..hi.b { let _ = try e.blocks.remove(lo.b + 1) }
-    }
-    e.touch(lo.b)
-    e.sel = Sel.at(lo)
-}
-
-priv fn Editor.erase_selection(mut e: Editor) {
+pub fn Editor.erase_selection(mut e: Editor) {
     let lo = e.sel.lo()
     let hi = e.sel.hi()
     e.cut_range(lo, hi)
@@ -373,7 +468,7 @@ pub fn Editor.typing_marks(e: Editor) -> u8 {
     if e.pending is .Some(m) { return m }
     let p = if e.sel.empty() { e.sel.caret } else { e.right_of(e.sel.lo(), false) }
     let b = e.blocks[p.b]
-    if b.kind is .Code { return 0 }
+    if b.kind.is_raw() { return 0 }
     b.span_before(p.o).marks
 }
 
@@ -385,11 +480,9 @@ pub fn Editor.insert(mut e: Editor, text: str) {
     e.erase_selection()
     let p = e.sel.caret
     if e.blocks[p.b].kind.is_atom() {
-        e.place(p.b + 1, Block {})
-        e.touch(p.b + 1)
-        e.sel = Sel.at(Pos { b: p.b + 1, o: 0 })
+        e.open_below(p.b)
     }
-    if e.blocks[e.sel.caret.b].kind is .Code || !text.contains("\n") {
+    if e.blocks[e.sel.caret.b].kind.is_raw() || !text.contains("\n") {
         e.put(text, marks)
     } else {
         let first = true
@@ -402,10 +495,10 @@ pub fn Editor.insert(mut e: Editor, text: str) {
     e.pending = .None
     e.settle()
     if text == " " { e.block_shortcut() }
-    if text.len() == 1 && e.blocks[e.sel.caret.b].kind != .Code { e.inline_shortcut() }
+    if text.len() == 1 && !e.blocks[e.sel.caret.b].kind.is_raw() { e.inline_shortcut() }
 }
 
-priv fn Editor.put(mut e: Editor, text: str, marks: u8) {
+pub fn Editor.put(mut e: Editor, text: str, marks: u8) {
     let p = e.sel.caret
     // Typing at the very end of a link leaves it; typing inside one extends it.
     let run = e.blocks[p.b].span_before(p.o)
@@ -413,34 +506,13 @@ priv fn Editor.put(mut e: Editor, text: str, marks: u8) {
         && spans_slice(e.blocks[p.b].spans, p.o, p.o + 1)[0].link == run.link
     let link: u32 = if inside && p.o > 0 { run.link } else { 0 }
     let after = spans_slice(e.blocks[p.b].spans, p.o, p.o + 1)
-    let extra: u32 = if p.o > 0 && !after.is_empty() && after[0].extra == run.extra { run.extra } else { 0 }
-    let m = if e.blocks[p.b].kind is .Code { 0 } else { marks }
+    // Colour goes on past its end. Comments and the like only grow from inside.
+    let hued = run.extra != 0 && e.links[run.extra - 1].starts_with("\x01\x01[\"h\"") && !e.links[run.extra - 1].contains("],[")
+    let extra: u32 = if p.o > 0 && !run.solo && (hued || (!after.is_empty() && after[0].extra == run.extra)) { run.extra } else { 0 }
+    let m = if e.blocks[p.b].kind.is_raw() { 0 } else { marks }
     e.blocks[p.b].splice_as(p.o, p.o, text, Span { len: 0, marks: m, link, extra })
     e.touch(p.b)
     e.sel = Sel.at(Pos { b: p.b, o: p.o + text.len() })
-}
-
-/// Splits the caret's block in two and puts the caret at the start of the second.
-priv fn Editor.split(mut e: Editor) {
-    let p = e.sel.caret
-    let n = e.blocks[p.b].text.len()
-    let rest = e.blocks[p.b].part(p.o, n)
-    e.blocks[p.b].splice(p.o, n, "", 0, 0)
-    let kind = e.blocks[p.b].kind
-    rest.done = false
-    if kind is .H1 | .H2 | .H3 && p.o == 0 && n > 0 {
-        // Return before a heading makes room above it.
-        e.blocks[p.b].kind = .Body
-    } else if !kind.is_list() && !(kind is .Quote) {
-        rest.kind = .Body
-        rest.target = ""
-    }
-    // The text stays the block it was when Return only makes room above it.
-    if p.o == 0 && n > 0 && p.b > 0 { rest.src = std.mem.take(mut e.blocks[p.b].src) }
-    e.place(p.b + 1, move rest)
-    e.touch(p.b)
-    e.touch(p.b + 1)
-    e.sel = Sel.at(Pos { b: p.b + 1, o: 0 })
 }
 
 /// A new line inside the same block.
@@ -454,87 +526,12 @@ pub fn Editor.soft_break(mut e: Editor) {
     e.settle()
 }
 
-pub fn Editor.newline(mut e: Editor) {
-    e.remember(.None)
-    e.erase_selection()
-    let p = e.sel.caret
-    let kind = e.blocks[p.b].kind
-    let n = e.blocks[p.b].text.len()
-    if kind is .Body && e.blocks[p.b].text.starts_with("```") && p.o == n {
-        e.blocks[p.b] = Block { kind: .Code, target: e.blocks[p.b].text[3..].trim() }
-        e.touch(p.b)
-        e.sel = Sel.at(Pos { b: p.b, o: 0 })
-    } else if kind is .Body && e.blocks[p.b].text == "---" {
-        e.blocks[p.b] = Block { kind: .Divider }
-        e.touch(p.b)
-        e.open_below(p.b)
-    } else if kind is .Code {
-        if p.o == n && (n == 0 || e.blocks[p.b].text.ends_with("\n")) {
-            // A second Return on the last line leaves the code block.
-            if n > 0 { e.blocks[p.b].splice(n - 1, n, "", 0, 0) }
-            e.touch(p.b)
-            e.open_below(p.b)
-        } else {
-            e.put("\n", 0)
-        }
-    } else if kind.is_atom() {
-        e.open_below(p.b)
-    } else if n == 0 && (kind.is_list() || kind is .Quote) {
-        if e.blocks[p.b].indent > 0 { e.blocks[p.b].indent -= 1 } else { e.blocks[p.b].kind = .Body }
-        e.blocks[p.b].done = false
-        e.touch(p.b)
-    } else {
-        e.split()
-    }
-    e.settle()
-}
-
-priv fn Editor.open_below(mut e: Editor, b: u64) {
-    e.place(b + 1, Block {})
-    e.touch(b + 1)
-    e.sel = Sel.at(Pos { b: b + 1, o: 0 })
-}
-
-/// Backspace. `to` is where a non-empty delete starts, or `.None` for one character.
-pub fn Editor.backspace(mut e: Editor, to: Option<Pos>) {
-    if !e.sel.empty() { e.delete_selection(); return }
-    let p = e.sel.caret
-    if p.o > 0 {
-        let from = to ?? e.left_of(p, false)
-        e.remember(if to is .None { .Erasing } else { .None })
-        e.cut_range(from, p)
-        e.settle()
-        return
-    }
-    let kind = e.blocks[p.b].kind
-    if p.b == 0 { return }
-    e.remember(.None)
-    if kind.is_atom() {
-        e.blocks[p.b] = Block {}
-        e.touch(p.b)
-    } else if e.blocks[p.b].indent > 0 {
-        e.blocks[p.b].indent -= 1
-        e.touch(p.b)
-    } else if !(kind is .Body) {
-        e.blocks[p.b].kind = .Body
-        e.blocks[p.b].done = false
-        e.blocks[p.b].target = ""
-        e.touch(p.b)
-    } else if e.blocks[p.b - 1].kind.is_atom() {
-        let _ = try e.blocks.remove(p.b - 1)
-        e.sel = Sel.at(Pos { b: p.b - 1, o: 0 })
-    } else {
-        let prev = Pos { b: p.b - 1, o: e.blocks[p.b - 1].text.len() }
-        e.cut_range(prev, p)
-    }
-    e.settle()
-}
-
 pub fn Editor.delete_forward(mut e: Editor, word: bool) {
     if !e.sel.empty() { e.delete_selection(); return }
     let p = e.sel.caret
     let q = e.right_of(p, word)
-    if p == q { return }
+    // Columns and synced blocks keep to themselves.
+    if p == q || e.wall(p.b) != e.wall(q.b) { return }
     e.remember(.None)
     e.cut_range(p, q)
     e.settle()
@@ -547,6 +544,7 @@ priv fn Editor.block_shortcut(mut e: Editor) {
     let p = e.sel.caret
     let b = e.blocks[p.b]
     let from_list = b.kind is .Bullet
+    if b.kind.is_hold() { return }
     if p.b == 0 || !(b.kind is .Body || from_list) { return }
     let head = b.text[..p.o].clone()
     let next: Option<Kind> = if head == "[] " || head == "[ ] " || head == "[x] " { .Some(.Todo) }
@@ -556,13 +554,14 @@ priv fn Editor.block_shortcut(mut e: Editor) {
         else if head == "### " { .Some(.H3) }
         else if head == "- " || head == "* " { .Some(.Bullet) }
         else if head == "1. " || head == "1) " { .Some(.Number) }
-        else if head == "> " { .Some(.Quote) }
+        else if head == "> " { .Some(if e.flat { .Quote } else { .Toggle }) }
+        else if head == "\" " || head == "| " || head == "\u{201c} " { .Some(.Quote) }
         else { .None }
     let .Some(kind) = next else { return }
     // Undo first gives back what was typed.
     e.remember(.None)
     e.blocks[p.b].splice(0, p.o, "", 0, 0)
-    e.blocks[p.b].kind = kind
+    e.become(p.b, kind, false)
     e.blocks[p.b].done = head == "[x] "
     e.touch(p.b)
     e.sel = Sel.at(Pos { b: p.b, o: 0 })
@@ -576,6 +575,7 @@ priv fn Editor.inline_shortcut(mut e: Editor) {
     let (mark, style): (str, u8) = if head.ends_with("**") { ("**", BOLD) }
         else if head.ends_with("~~") { ("~~", STRIKE) }
         else if head.ends_with("`") { ("`", CODE) }
+        else if head.ends_with("$$") && !e.flat { ("$$", 0) }
         else if head.ends_with("*") { ("*", ITALIC) }
         else { return }
     let m = mark.len()
@@ -587,6 +587,7 @@ priv fn Editor.inline_shortcut(mut e: Editor) {
     if first >= close || body.byte(first) == ' ' || body.byte(close - 1) == ' ' { return }
     if mark == "*" && open > 0 && body.byte(open - 1) == '*' { return }
     e.remember(.None)
+    if mark == "$$" { e.put_token(p.b, open, p.o, sum_of(body[first..]), ""); return }
     e.blocks[p.b].splice(close, close + m, "", 0, 0)
     e.blocks[p.b].splice(open, open + m, "", 0, 0)
     e.style_range(p.b, open, close - m, style, true)
@@ -599,7 +600,7 @@ priv fn Editor.inline_shortcut(mut e: Editor) {
 
 // ---- styles
 
-priv fn Editor.style_range(mut e: Editor, b: u64, lo: u64, hi: u64, style: u8, on: bool) {
+pub fn Editor.style_range(mut e: Editor, b: u64, lo: u64, hi: u64, style: u8, on: bool) {
     let n = e.blocks[b].text.len()
     let out = spans_slice(e.blocks[b].spans, 0, lo)
     let mid = spans_slice(e.blocks[b].spans, lo, hi)
@@ -643,7 +644,7 @@ pub fn Editor.toggle_style(mut e: Editor, style: u8) {
     }
     e.remember(.None)
     for b in e.sel.lo().b..=e.sel.hi().b {
-        if e.blocks[b].kind is .Code { continue }
+        if e.blocks[b].kind.is_raw() { continue }
         let (lo, hi) = e.range_in(b)
         if lo < hi { e.style_range(b, lo, hi, style, on) }
     }
@@ -661,7 +662,7 @@ pub fn Editor.set_link(mut e: Editor, url: str) {
     }
     for b in e.sel.lo().b..=e.sel.hi().b {
         let (lo, hi) = e.range_in(b)
-        if lo >= hi || e.blocks[b].kind is .Code { continue }
+        if lo >= hi || e.blocks[b].kind.is_raw() { continue }
         let n = e.blocks[b].text.len()
         let out = spans_slice(e.blocks[b].spans, 0, lo)
         for s in spans_slice(e.blocks[b].spans, lo, hi) { push_span(mut out, Span { link, ..s }) }
@@ -677,71 +678,12 @@ pub fn Editor.link_at(e: Editor, p: Pos) -> str {
     if link == 0 { "" } else { e.links[link - 1].clone() }
 }
 
-/// Turns the selected blocks into `kind`, or back into body text if they all are already.
-pub fn Editor.set_kind(mut e: Editor, kind: Kind) {
-    e.remember(.None)
-    let lo = std.num.max(e.sel.lo().b, 1)
-    let hi = e.sel.hi().b
-    let all = true
-    for b in lo..=hi { if e.blocks[b].kind != kind { all = false } }
-    let to = if all && lo <= hi { Kind.Body } else { kind }
-    for b in lo..=hi {
-        if e.blocks[b].kind.is_atom() { continue }
-        if e.blocks[b].kind is .Code && !(to is .Code) && e.blocks[b].text.contains("\n") {
-            e.blocks[b].text = e.blocks[b].text.replace("\n", " ")
-        }
-        if to is .Code {
-            let n = e.blocks[b].text.len()
-            e.blocks[b].spans = []
-            push_span(mut e.blocks[b].spans, Span { len: n })
-        }
-        e.blocks[b].kind = to
-        e.blocks[b].done = false
-        e.touch(b)
-    }
-    e.settle()
-}
-
-/// Tab and Shift-Tab. Returns false when no selected block is in a list.
-pub fn Editor.indent(mut e: Editor, deeper: bool) -> bool {
-    let any = false
-    for b in e.sel.lo().b..=e.sel.hi().b { if e.blocks[b].kind.is_list() { any = true } }
-    if !any { return false }
-    e.remember(.None)
-    for b in e.sel.lo().b..=e.sel.hi().b {
-        if !e.blocks[b].kind.is_list() { continue }
-        let at = e.blocks[b].indent
-        if deeper && at < MAX_INDENT { e.blocks[b].indent = at + 1 }
-        if !deeper && at > 0 { e.blocks[b].indent = at - 1 }
-        e.touch(b)
-    }
-    e.settle()
-    true
-}
-
 pub fn Editor.toggle_done(mut e: Editor, b: u64) {
     if !(e.blocks[b].kind is .Todo) { return }
     e.remember(.None)
     e.blocks[b].done = !e.blocks[b].done
     e.touch(b)
     e.edits += 1
-}
-
-/// Moves the selected blocks up or down past their neighbour. The title stays put.
-pub fn Editor.shift_blocks(mut e: Editor, up: bool) {
-    let lo = e.sel.lo().b
-    let hi = e.sel.hi().b
-    if lo == 0 || (up && lo == 1) || (!up && hi + 1 >= e.blocks.len()) { return }
-    e.remember(.None)
-    let (from, to) = if up { (lo - 1, hi) } else { (hi + 1, lo) }
-    if (try e.blocks.remove(from)) is .Ok(b) { e.place(to, move b) }
-    let s = e.sel
-    e.sel = if up {
-        Sel { anchor: Pos { b: s.anchor.b - 1, ..s.anchor }, caret: Pos { b: s.caret.b - 1, ..s.caret } }
-    } else {
-        Sel { anchor: Pos { b: s.anchor.b + 1, ..s.anchor }, caret: Pos { b: s.caret.b + 1, ..s.caret } }
-    }
-    e.settle()
 }
 
 // ---- whole blocks
@@ -755,74 +697,19 @@ pub fn Editor.erase_before(mut e: Editor, len: u64) {
     e.settle()
 }
 
-/// Puts a divider or a page link where the caret is, and the caret on the line after it.
-pub fn Editor.insert_atom(mut e: Editor, move atom: Block) {
-    e.remember(.None)
-    let p = e.sel.caret
-    let at = if p.b > 0 && e.blocks[p.b].text.is_empty() && !e.blocks[p.b].kind.is_atom() {
-        e.blocks[p.b] = move atom
-        p.b
-    } else {
-        e.place(p.b + 1, move atom)
-        p.b + 1
-    }
-    e.touch(at)
-    if at + 1 >= e.blocks.len() { e.open_below(at) } else { e.sel = Sel.at(Pos { b: at + 1, o: 0 }) }
-    e.settle()
-}
-
 /// The selection as blocks, for copying.
 pub fn Editor.copy_blocks(e: Editor) -> Vec<Block> {
     let out: Vec<Block> = []
     if e.sel.empty() { return out }
+    let top = MAX_INDENT
+    for b in e.sel.lo().b..=e.sel.hi().b { top = std.num.min(top, e.blocks[b].indent) }
     for b in e.sel.lo().b..=e.sel.hi().b {
         let (lo, hi) = e.range_in(b)
-        out.push(e.blocks[b].part(lo, hi))
+        let one = e.blocks[b].part(lo, hi)
+        one.indent -= top
+        out.push(move one)
     }
-    out
-}
-
-/// Pastes blocks whose links index `links`. One plain block joins the line it lands on.
-pub fn Editor.paste(mut e: Editor, move blocks: Vec<Block>, links: [str]) {
-    if blocks.is_empty() { return }
-    e.remember(.None)
-    e.erase_selection()
-    let base = e.links.len().to_u32()
-    for l in links { e.links.push(l.clone()) }
-    for b in mut blocks { for s in mut b.spans { if s.link > 0 { s.link += base } } }
-    let p = e.sel.caret
-    let n = e.blocks[p.b].text.len()
-    if e.blocks[p.b].kind.is_atom() { e.open_below(p.b); p = e.sel.caret; n = 0 }
-    let tail = e.blocks[p.b].part(p.o, n)
-    e.blocks[p.b].splice(p.o, n, "", 0, 0)
-    let count = blocks.len()
-    let first = true
-    let at = p.b
-    for b in move blocks {
-        let blank = e.blocks[at].text.is_empty() && at > 0
-        if first && !b.kind.is_atom() && (b.kind is .Body || !blank) {
-            e.blocks[at].absorb(b)
-        } else if first && blank {
-            e.blocks[at] = move b
-        } else {
-            e.place(at + 1, move b)
-            at += 1
-        }
-        e.touch(at)
-        first = false
-    }
-    let _ = count
-    if e.blocks[at].kind.is_atom() {
-        tail.kind = .Body
-        e.place(at + 1, move tail)
-        e.touch(at + 1)
-        e.sel = Sel.at(Pos { b: at + 1, o: 0 })
-    } else {
-        let o = e.blocks[at].text.len()
-        e.blocks[at].absorb(tail)
-        e.sel = Sel.at(Pos { b: at, o })
-    }
-    e.settle()
+    loosen(move out)
 }
 
 /// The number shown beside a numbered item: its place in the run at its own indent.
@@ -831,7 +718,7 @@ pub fn Editor.number_of(e: Editor, b: u64) -> u64 {
     let i = b
     while i > 0 {
         i -= 1
-        if !e.blocks[i].kind.is_list() || e.blocks[i].indent < e.blocks[b].indent { break }
+        if e.blocks[i].indent < e.blocks[b].indent || i == 0 { break }
         if e.blocks[i].indent == e.blocks[b].indent {
             if !(e.blocks[i].kind is .Number) { break }
             n += 1
@@ -843,13 +730,22 @@ pub fn Editor.number_of(e: Editor, b: u64) -> u64 {
 /// Two notes with the same print look the same and are the same blocks in Notion.
 pub fn print_of(blocks: [Block], links: [str]) -> u64 {
     let out: str = ""
-    for b in blocks {
-        out.push("\x02${b.kind} ${b.indent} ${b.done} ${b.src} ${b.target}\x02${b.text}")
+    for i in 0..blocks.len() {
+        let b = blocks[i]
+        // A callout whose own words are gone is read back as only a holder.
+        let kind = if b.kind is .Callout && b.text == "" && i + 1 < blocks.len() && blocks[i + 1].indent > b.indent { Kind.Box } else { b.kind }
+        out.push("\x02$kind ${b.indent} ${b.done} ${b.src} ${b.target} ${b.at} ${b.tone} ${b.icon} ${b.fold} ${b.share}\x02${b.text}")
+        if b.art is .Some(a) { out.push("\x02${a.kind} ${a.url} ${a.name} ${a.note} ${a.about} ${a.icon} ${a.cover} ${a.w} ${a.ratio} ${a.fill} ${a.align}") }
+        // Neighbours that look alike are one run, however they came to be.
+        let last: str = ""
+        let len: u64 = 0
         for s in b.spans {
-            out.push("\x02${s.len} ${s.marks} ")
-            if s.link != 0 { out.push(links[s.link - 1]) }
-            if s.extra != 0 { out.push("\x02${links[s.extra - 1]}") }
+            let how = "${s.marks} ${if s.link != 0 { links[s.link - 1] } else { "" }}\x02${if s.extra != 0 { links[s.extra - 1] } else { "" }}"
+            if len > 0 && (how != last || s.solo) { out.push("\x02$len $last"); len = 0 }
+            len += s.len
+            last = move how
         }
+        if len > 0 { out.push("\x02$len $last") }
     }
     std.hash.xxh64(out, 7)
 }

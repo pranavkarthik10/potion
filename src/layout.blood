@@ -4,6 +4,15 @@ namespace potion.layout
 
 pub const FACE_ITALIC: u8 = 16
 pub const FACE_BOLD_ITALIC: u8 = 17
+/// A page set in serif or mono has five faces of its own: regular, semibold, bold, italic, both.
+pub const FACE_SERIF: u8 = 18
+pub const FACE_FIXED: u8 = 23
+
+/// What a page is set in: 0, or the first of its own faces. Small text is smaller all over.
+@derive(Copy, Eq)
+pub struct Set { pub font: u8 = 0, pub small: bool = false }
+
+pub fn Set.of(k: potion.notion.Looks) -> Set { Set { font: if k.font == "serif" { FACE_SERIF } else if k.font == "mono" { FACE_FIXED } else { 0 }, small: k.small } }
 
 pub service Metrics { fn width(text: [u8], pt: f32, face: u8) -> f32 }
 
@@ -18,7 +27,28 @@ pub layer Metrics.Fixed: Metrics {
 
 /// How a kind of block is set.
 @derive(Copy)
-pub struct Look { pub pt: f32, pub face: u8, pub line: f32, pub above: f32, pub below: f32, pub inset: f32 }
+pub struct Look { pub pt: f32, pub face: u8, pub line: f32, pub above: f32, pub below: f32, pub inset: f32, pub font: u8 = 0 }
+
+/// The same on a page with a font or size of its own.
+pub fn look_in(k: potion.doc.Kind, set: Set) -> Look {
+    let l = look(k)
+    if !(k is .Code) { l.font = set.font }
+    if set.small && !(k is .Title) { l.pt *= 0.89; l.line = std.f32.round(l.line * 0.89) }
+    l.face = dressed(l, l.face)
+    l
+}
+
+/// A plain face as the page's own font has it.
+priv fn dressed(l: Look, face: u8) -> u8 {
+    if l.font == 0 || face == ui.FACE_MONO || face >= FACE_SERIF { return face }
+    match face {
+        ui.FACE_SEMIBOLD => l.font + 1
+        ui.FACE_BOLD => l.font + 2
+        FACE_ITALIC => l.font + 3
+        FACE_BOLD_ITALIC => l.font + 4
+        _ => l.font
+    }
+}
 
 pub fn look(k: potion.doc.Kind) -> Look {
     match k {
@@ -27,12 +57,15 @@ pub fn look(k: potion.doc.Kind) -> Look {
         .H2 => Look { pt: 22.5, face: ui.FACE_SEMIBOLD, line: 30.0, above: 21.0, below: 3.0, inset: 0.0 }
         .H3 => Look { pt: 18.5, face: ui.FACE_SEMIBOLD, line: 25.0, above: 15.0, below: 3.0, inset: 0.0 }
         .Body => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 0.0 }
-        .Bullet | .Number | .Todo => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 26.0 }
+        .Bullet | .Number | .Todo | .Toggle => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 26.0 }
         .Quote => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 17.0 }
         .Code => Look { pt: 13.0, face: ui.FACE_MONO, line: 20.0, above: 24.0, below: 24.0, inset: 22.0 }
         .Divider => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 15.0, above: 0.0, below: 0.0, inset: 0.0 }
         .Page => Look { pt: 15.5, face: ui.FACE_MEDIUM, line: 28.0, above: 2.0, below: 2.0, inset: 28.0 }
-        .Media => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 0.0, below: 0.0, inset: 0.0 }
+        .Callout => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 0.0 }
+        .Math => Look { pt: 18.0, face: ui.FACE_REGULAR, line: 34.0, above: 10.0, below: 10.0, inset: 0.0 }
+        .Toc | .Crumb => Look { pt: 14.0, face: ui.FACE_REGULAR, line: 28.0, above: 3.0, below: 3.0, inset: 0.0 }
+        .Media | .Columns | .Column | .Box | .Group | .Ref => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 0.0, below: 0.0, inset: 0.0 }
     }
 }
 
@@ -41,10 +74,10 @@ pub const INDENT: f32 = 26.0
 /// The font a run is drawn in, as a face and a size.
 pub fn face_of(l: Look, marks: u8) -> (u8, f32) {
     if (marks & potion.doc.CODE) != 0 { return (ui.FACE_MONO, l.pt * 0.88) }
-    let bold = (marks & potion.doc.BOLD) != 0 || l.face == ui.FACE_BOLD
+    let bold = (marks & potion.doc.BOLD) != 0 || l.face == ui.FACE_BOLD || (l.font != 0 && l.face == l.font + 2)
     let italic = (marks & potion.doc.ITALIC) != 0
     let face = if italic && bold { FACE_BOLD_ITALIC } else if italic { FACE_ITALIC } else if bold { ui.FACE_BOLD } else { l.face }
-    (face, l.pt)
+    (dressed(l, face), l.pt)
 }
 
 /// One run of text in one style on one line. `x` is from the block's text edge.
@@ -58,11 +91,11 @@ pub struct Placed {
     pub rev: u64 = 0
     pub width: f32 = 0.0
     pub kind: potion.doc.Kind = .Body
-    /// The column or box it is in: its left edge, and which of the columns side by side.
+    /// How it is set.
+    pub l: Look = look(.Body)
+    /// The left edge of what it is in.
     pub left: f32 = 0.0
-    pub group: u32 = 0
-    pub col: u64 = 0
-    /// Folded away inside a closed toggle.
+    /// Has no line to show: folded away in a closed toggle, or only there to hold other blocks.
     pub hidden: bool = false
     /// Left edge of the text, and total height with the space around it.
     pub x: f32 = 0.0
@@ -72,29 +105,29 @@ pub struct Placed {
 }
 
 /// Where a block goes: the room it has, and what is around it.
+@derive(Copy)
 pub struct Slot {
+    /// Room left under the block.
+    pub below: f32 = 0.0
     pub left: f32 = 0.0
     pub wide: f32 = 0.0
-    /// Which run of columns it is in, from 1, and which column of how many.
-    pub group: u32 = 0
-    pub col: u64 = 0
-    pub of: u64 = 0
-    /// Room for a box around it.
-    pub above: f32 = 0.0
-    pub below: f32 = 0.0
+    /// Folded away in a closed toggle.
     pub hidden: bool = false
     /// Extra room before the text, for a toggle's arrow.
     pub nudge: f32 = 0.0
     /// The height of something that isn't text.
     pub tall: f32 = 0.0
-    /// The callout it is in, by block id, and whether it starts or ends its box.
-    pub inside: str = ""
+    /// Columns with too little room, which go under each other.
+    pub narrow: bool = false
 }
 
 pub struct Layout {
+    pub set: Set = Set {}
     pub slots: Vec<Slot> = []
     pub blocks: Vec<Placed> = []
     pub tops: Vec<f32> = []
+    /// Where each block ends, with everything in it.
+    pub ends: Vec<f32> = []
     pub width: f32 = 0.0
     pub height: f32 = 0.0
 }
@@ -143,9 +176,11 @@ priv fn next_break(t: str, i: u64, end: u64) -> (u64, u64) {
     (w, s)
 }
 
-pub fn place(b: potion.doc.Block, width: f32) -> Placed needs { Metrics } {
-    let l = look(b.kind)
-    let p = Placed { rev: b.rev, width, kind: b.kind, x: l.inset + b.indent.to_f32() * INDENT }
+pub fn place(b: potion.doc.Block, width: f32) -> Placed needs { Metrics } { place_in(b, width, Set {}) }
+
+pub fn place_in(b: potion.doc.Block, width: f32, set: Set) -> Placed needs { Metrics } {
+    let l = look_in(b.kind, set)
+    let p = Placed { rev: b.rev, width, kind: b.kind, l, x: l.inset }
     let room = std.num.max(width - p.x - (if b.kind is .Code { l.inset } else { 0.0 }), 40.0)
     let n = b.text.len()
     let start: u64 = 0
@@ -188,9 +223,7 @@ pub fn place(b: potion.doc.Block, width: f32) -> Placed needs { Metrics } {
 
 /// Brings `lay` up to date with the note, measuring only the blocks that changed.
 pub fn update(mut lay: Layout, e: potion.doc.Editor, width: f32) needs { Metrics } {
-    let slots: Vec<Slot> = []
-    for _ in e.blocks { slots.push(Slot { wide: width }) }
-    update_in(mut lay, e, width, move slots)
+    update_in(mut lay, e, width, potion.shape.slots(e, Map.new(), width))
 }
 
 /// The same, with a place for each block.
@@ -199,39 +232,67 @@ pub fn update_in(mut lay: Layout, e: potion.doc.Editor, width: f32, move slots: 
     let seen = Map.new<u64, u64>()
     for i in 0..old.len() { seen.insert(old[i].rev, i) }
     lay.width = width
-    lay.tops.clear()
-    let y: f32 = 0.0
-    // How far down each column of the current run has got.
-    let group: u32 = 0
-    let ends: Vec<f32> = []
+    let set = Set.of(e.look)
+    let as_was = lay.set == set
+    lay.set = set
     for i in 0..e.blocks.len() {
         let b = e.blocks[i]
         let sl = slots[i]
         let was = seen.lookup(b.rev)
-        let keep = match was { .Some(k) => old[k].width == sl.wide - sl.nudge && old[k].kind == b.kind, .None => false }
-        let p = if keep && was is .Some(k) { std.mem.take(mut old[k]) } else { place(b, sl.wide - sl.nudge) }
-        p.x = sl.left + sl.nudge + look(b.kind).inset + b.indent.to_f32() * INDENT
+        let keep = match was { .Some(k) => as_was && old[k].width == sl.wide - sl.nudge && old[k].kind == b.kind, .None => false }
+        let p = if keep && was is .Some(k) { std.mem.take(mut old[k]) } else { place_in(b, sl.wide - sl.nudge, set) }
+        p.x = sl.left + sl.nudge + p.l.inset
         p.left = sl.left
-        p.group = sl.group
-        p.col = sl.col
-        p.hidden = sl.hidden
+        p.hidden = sl.hidden || b.kind.is_hold()
         if sl.tall > 0.0 { p.h = sl.tall }
-        if sl.group != group {
-            if group != 0 { for z in ends { y = std.num.max(y, z) } }
-            group = sl.group
-            ends.clear()
-            for _ in 0..sl.of { ends.push(y) }
-        }
-        let at = if group == 0 { y } else { ends[sl.col] }
-        if !sl.hidden { at += sl.above }
-        lay.tops.push(at)
-        if !sl.hidden { at += p.h + sl.below }
-        if group == 0 { y = at } else { ends[sl.col] = at }
         lay.blocks.push(move p)
     }
-    for z in ends { y = std.num.max(y, z) }
     lay.slots = move slots
-    lay.height = y
+    lay.tops = Vec.filled<f32>(e.blocks.len(), 0.0)
+    lay.ends = Vec.filled<f32>(e.blocks.len(), 0.0)
+    lay.height = flow(mut lay, e, 0, e.blocks.len(), 0.0)
+}
+
+/// Room above, inside and below a callout's box.
+pub const BOX: f32 = 14.0
+pub const BOX_GAP: f32 = 4.0
+
+/// Stacks blocks `i..end` from `y` down. Returns where they end.
+priv fn flow(mut lay: Layout, e: potion.doc.Editor, from: u64, end: u64, top: f32) -> f32 {
+    let i = from
+    let y = top
+    while i < end {
+        let next = e.tail(i)
+        lay.tops[i] = y
+        if !lay.slots[i].hidden {
+            let k = e.blocks[i].kind
+            if k is .Columns && !lay.slots[i].narrow {
+                let low = y
+                let c = i + 1
+                while c < next {
+                    let z = e.tail(c)
+                    lay.tops[c] = y
+                    lay.ends[c] = flow(mut lay, e, c + 1, z, y)
+                    low = std.num.max(low, lay.ends[c])
+                    c = z
+                }
+                y = low
+            } else if k is .Box | .Callout {
+                y += BOX_GAP + BOX
+                lay.tops[i] = y
+                if k is .Callout { y += lay.blocks[i].h }
+                y = flow(mut lay, e, i + 1, next, y) + BOX + BOX_GAP
+            } else {
+                if !k.is_hold() { y += lay.blocks[i].h + lay.slots[i].below }
+                // Room to say that an open toggle is empty.
+                if e.blocks[i].folds() && e.blocks[i].open && next == i + 1 { y += 30.0 }
+                y = flow(mut lay, e, i + 1, next, y)
+            }
+        }
+        lay.ends[i] = y
+        i = next
+    }
+    y
 }
 
 impl std.Default for Placed { fn default() -> Placed { Placed {} } }
@@ -248,7 +309,7 @@ pub fn line_of(p: Placed, o: u64) -> u64 {
 pub fn x_of(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos, line: u64) -> f32 needs { Metrics } {
     let p = lay.blocks[at.b]
     let ln = p.lines[line]
-    let l = look(p.kind)
+    let l = p.l
     let x = p.x
     for k in ln.from..ln.to {
         let f = p.frags[k]
@@ -266,14 +327,14 @@ pub fn x_of(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos, line: u64) ->
 pub fn caret(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos) -> ui.Rect needs { Metrics } {
     let p = lay.blocks[at.b]
     let i = line_of(p, at.o)
-    let l = look(p.kind)
+    let l = p.l
     ui.Rect.new(x_of(lay, e, at, i), lay.tops[at.b] + p.lines[i].y, 2.0, l.line)
 }
 
 pub fn hit_line(lay: Layout, e: potion.doc.Editor, b: u64, line: u64, x: f32) -> potion.doc.Pos needs { Metrics } {
     let p = lay.blocks[b]
     let ln = p.lines[line]
-    let l = look(p.kind)
+    let l = p.l
     let t = e.blocks[b].text
     let want = x - p.x
     let o = ln.hi
@@ -298,31 +359,37 @@ pub fn hit_line(lay: Layout, e: potion.doc.Editor, b: u64, line: u64, x: f32) ->
 }
 
 /// The block under a point, or the nearest one above it.
-pub fn block_at(lay: Layout, x: f32, y: f32) -> u64 {
-    let best: u64 = 0
-    for i in 0..lay.tops.len() { if !lay.blocks[i].hidden && lay.tops[i] <= y && lay.tops[i] >= lay.tops[best] { best = i } }
-    let g = lay.blocks[best].group
-    if g == 0 { return best }
-    // Beside other columns, the nearest column wins.
-    let near: f32 = 1_000_000.0
-    let col: u64 = 0
-    for i in 0..lay.tops.len() {
-        let p = lay.blocks[i]
-        if p.group != g || p.hidden { continue }
-        let off = std.num.max(std.num.max(p.left - x, x - p.left - p.width), 0.0)
-        if off < near { near = off; col = p.col }
+pub fn block_at(lay: Layout, e: potion.doc.Editor, x: f32, y: f32) -> u64 { within(lay, e, 0, e.blocks.len(), x, y) ?? 0 }
+
+priv fn within(lay: Layout, e: potion.doc.Editor, from: u64, end: u64, x: f32, y: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let i = from
+    while i < end {
+        // An empty holder has nowhere to put a caret.
+        let some = !lay.slots[i].hidden && (!lay.blocks[i].hidden || lay.ends[i] > lay.tops[i])
+        if some && (best is .None || lay.tops[i] <= y) { best = .Some(i) }
+        i = e.tail(i)
     }
-    let found: Option<u64> = .None
-    for i in 0..lay.tops.len() {
-        let p = lay.blocks[i]
-        if p.group != g || p.hidden || p.col != col { continue }
-        if found is .None || lay.tops[i] <= y { found = .Some(i) }
+    let .Some(b) = best else { return .None }
+    let next = e.tail(b)
+    if e.blocks[b].kind is .Columns && !lay.slots[b].narrow {
+        // Beside other columns, the nearest one wins.
+        let near: f32 = 1_000_000.0
+        let col = b + 1
+        for c in e.kids(b) {
+            let off = std.num.max(std.num.max(lay.slots[c].left - x, x - lay.slots[c].left - lay.slots[c].wide), 0.0)
+            if off < near && within(lay, e, c + 1, e.tail(c), x, y) is .Some(_) { near = off; col = c }
+        }
+        return within(lay, e, col + 1, e.tail(col), x, y)
     }
-    found ?? best
+    let own = !lay.blocks[b].hidden
+    if own && y < lay.tops[b] + lay.blocks[b].h { return .Some(b) }
+    let inner = within(lay, e, b + 1, next, x, y)
+    if inner is .None && own { .Some(b) } else { inner }
 }
 
 pub fn hit(lay: Layout, e: potion.doc.Editor, x: f32, y: f32) -> potion.doc.Pos needs { Metrics } {
-    let b = block_at(lay, x, y)
+    let b = block_at(lay, e, x, y)
     let p = lay.blocks[b]
     let i = p.lines.len() - 1
     while i > 0 && lay.tops[b] + p.lines[i].y > y { i -= 1 }
@@ -335,15 +402,28 @@ pub fn vertical(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos, x: f32, d
     if down {
         if i + 1 < lay.blocks[at.b].lines.len() { return hit_line(lay, e, at.b, i + 1, x) }
         let n = at.b + 1
-        while n < lay.blocks.len() && lay.blocks[n].hidden { n += 1 }
+        while n < lay.blocks.len() && (lay.blocks[n].hidden || beside(lay, e, at.b, n)) { n += 1 }
         if n < lay.blocks.len() { return hit_line(lay, e, n, 0, x) }
         return e.end()
     }
     if i > 0 { return hit_line(lay, e, at.b, i - 1, x) }
     let n = at.b
-    while n > 0 && lay.blocks[n - 1].hidden { n -= 1 }
-    if n > 0 { return hit_line(lay, e, n - 1, lay.blocks[n - 1].lines.len() - 1, x) }
-    potion.doc.Pos {}
+    while n > 0 && (lay.blocks[n - 1].hidden || beside(lay, e, at.b, n - 1)) { n -= 1 }
+    if n == 0 { return potion.doc.Pos {} }
+    // Of several columns above, the one over the caret.
+    let to = block_at(lay, e, x, lay.ends[n - 1] - 2.0)
+    if e.wall(to) != e.wall(n - 1) && e.wall(n - 1) != e.wall(at.b) { n = to + 1 }
+    hit_line(lay, e, n - 1, lay.blocks[n - 1].lines.len() - 1, x)
+}
+
+/// Whether two blocks are in different columns of one row.
+priv fn beside(lay: Layout, e: potion.doc.Editor, a: u64, b: u64) -> bool {
+    let at = b
+    while e.up(at) is .Some(u) {
+        if e.blocks[u].kind is .Columns { if a > u && a < e.tail(u) && !lay.slots[u].narrow { return a < at || a >= e.tail(at) } }
+        at = u
+    }
+    false
 }
 
 /// The start or end of the line `at` is on.

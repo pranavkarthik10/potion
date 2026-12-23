@@ -1,0 +1,310 @@
+/// The commands and menus for blocks: what `/` and `@` offer, the menu of one block, colours and languages.
+namespace potion.cmd
+
+pub const TOGGLE: i32 = 250
+pub const TOGGLE_H1: i32 = 251
+pub const TOGGLE_H2: i32 = 252
+pub const TOGGLE_H3: i32 = 253
+pub const CALLOUT: i32 = 254
+pub const MATH: i32 = 255
+pub const TOC: i32 = 256
+pub const BOOKMARK: i32 = 257
+pub const EMBED: i32 = 258
+pub const TABLE: i32 = 259
+pub const COLS2: i32 = 260
+pub const COLS3: i32 = 261
+pub const COLS4: i32 = 262
+pub const IMAGE: i32 = 263
+pub const FILE: i32 = 264
+pub const IMAGE_LINK: i32 = 265
+pub const CAPTION: i32 = 266
+pub const BLOCK_MENU: i32 = 267
+pub const DELETE_BLOCK: i32 = 268
+pub const BLOCK_COPY: i32 = 269
+pub const BLOCK_LINK: i32 = 270
+pub const SUM: i32 = 271
+pub const ICON: i32 = 272
+pub const COVER: i32 = 273
+pub const NO_ICON: i32 = 274
+pub const NO_COVER: i32 = 275
+pub const FONT_PLAIN: i32 = 276
+pub const FONT_SERIF: i32 = 277
+pub const FONT_MONO: i32 = 278
+pub const SMALL: i32 = 279
+pub const WIDE: i32 = 280
+pub const CRUMB: i32 = 281
+pub const SYNCED: i32 = 282
+pub const INK_MENU: i32 = 283
+pub const PAGE_LINK: i32 = 284
+pub const BLOCK_MOVE: i32 = 285
+pub const LANGUAGE: i32 = 286
+pub const COPY_CODE: i32 = 287
+pub const OPEN: i32 = 288
+pub const FILL: i32 = 289
+pub const ALIGN_LEFT: i32 = 290
+pub const ALIGN_MID: i32 = 291
+pub const ALIGN_RIGHT: i32 = 292
+pub const REPLACE: i32 = 293
+pub const EDIT: i32 = 294
+pub const EMOJI: i32 = 295
+pub const MENTION: i32 = 296
+
+// Choices of a menu whose answer is used right away. They are never sent as commands.
+/// Turn into the kind at this place in `KINDS`.
+pub const TURN: i32 = 1000
+/// Colour with the one at this place in `INKS`, as words and then as what is behind them.
+pub const INK: i32 = 1100
+pub const BACK_INK: i32 = 1120
+/// What a mention is of.
+pub const TO_DAY: i32 = 1200
+pub const TO_PERSON: i32 = 1201
+pub const TO_PAGE: i32 = 1202
+/// What to make of an address that was pasted.
+pub const AS_LINK: i32 = 1210
+pub const AS_BOOKMARK: i32 = 1211
+pub const AS_EMBED: i32 = 1212
+pub const AS_PAGE: i32 = 1213
+/// Rows and columns of a plain table.
+pub const ROW_ABOVE: i32 = 1220
+pub const ROW_BELOW: i32 = 1221
+pub const COL_LEFT: i32 = 1222
+pub const COL_RIGHT: i32 = 1223
+pub const ROW_GONE: i32 = 1224
+pub const COL_GONE: i32 = 1225
+/// Pictures Notion has ready for covers.
+pub const READY: i32 = 1300
+pub const COVER_FILE: i32 = 1350
+pub const COVER_LINK: i32 = 1351
+
+pub const INKS: [str; 10] = ["", "gray", "brown", "orange", "yellow", "teal", "blue", "purple", "pink", "red"]
+priv const INK_NAMES: [str; 10] = ["Default", "Gray", "Brown", "Orange", "Yellow", "Green", "Blue", "Purple", "Pink", "Red"]
+
+/// The colour a menu choice stands for: Notion's name for it.
+pub fn ink_of(id: i32) -> Option<str> {
+    if id >= INK && id < INK + 10 { return .Some(INKS[(id - INK).to_u64()].clone()) }
+    if id == BACK_INK { return .Some("") }
+    if id > BACK_INK && id < BACK_INK + 10 { return .Some("${INKS[(id - BACK_INK).to_u64()]}_background") }
+    .None
+}
+
+/// Kinds a block can be turned into, and whether they fold.
+priv const KINDS: [(potion.doc.Kind, bool, str, str); 15] = [
+    (.Body, false, "Text", "text.alignleft"), (.H1, false, "Heading", "textformat.size.larger"), (.H2, false, "Subheading", "textformat.size"), (.H3, false, "Small Heading", "textformat.size.smaller")
+    (.Bullet, false, "Bulleted List", "list.bullet"), (.Number, false, "Numbered List", "list.number"), (.Todo, false, "Checklist", "checklist"), (.Toggle, false, "Toggle List", "chevron.right")
+    (.H1, true, "Toggle Heading", "chevron.right.2"), (.H2, true, "Toggle Subheading", "chevron.right.2"), (.H3, true, "Toggle Small Heading", "chevron.right.2")
+    (.Callout, false, "Callout", "lightbulb"), (.Quote, false, "Quote", "text.quote"), (.Code, false, "Code", "curlybraces"), (.Math, false, "Equation", "function")
+]
+
+pub fn turned(id: i32) -> Option<(potion.doc.Kind, bool)> {
+    if id < TURN || id >= TURN + KINDS.len().to_i32() { return .None }
+    let (k, fold, _n, _s) = KINDS[(id - TURN).to_u64()]
+    .Some((k, fold))
+}
+
+/// Lines for turning into something else, with a tick by what it is now.
+pub fn turns(mut m: str, now: potion.doc.Kind, fold: bool) {
+    for i in 0..KINDS.len() {
+        let (k, f, name, symbol) = KINDS[i]
+        let same = f == fold && (k == now || (k is .Callout && now is .Box))
+        line(mut m, TURN + i.to_i32(), if same { "c" } else { "" }, "", name, symbol)
+    }
+}
+
+/// Lines for colours. A symbol of `ink:name` is a sample of it.
+pub fn inks(mut m: str, now: str) {
+    for i in 0..10u64 { line(mut m, INK + i.to_i32(), if now == INKS[i] { "c" } else { "" }, "", if i == 0 { "Default Text" } else { "${INK_NAMES[i]} Text" }, "ink:${INKS[i]}") }
+    m.push("-\n")
+    for i in 1..10u64 { line(mut m, BACK_INK + i.to_i32(), if now == "${INKS[i]}_background" { "c" } else { "" }, "", "${INK_NAMES[i]} Background", "ink:${INKS[i]}_background") }
+}
+
+/// What the menu of a block has to know about it.
+pub struct About {
+    pub kind: potion.doc.Kind
+    pub fold: bool = false
+    pub tone: str = ""
+    /// For something that isn't text: what it is, whether it fills the width, and where it sits.
+    pub art: str = ""
+    pub fill: bool = false
+    pub align: str = ""
+    pub notion: bool = true
+    pub many: bool = false
+    /// The page itself, or only a link to one.
+    pub page: bool = false
+}
+
+/// What the six dots beside a block offer.
+pub fn block_menu(a: About) -> str {
+    let m: str = ""
+    let k = a.kind
+    if !a.many {
+        if a.art == "image" {
+            line(mut m, REPLACE, "", "", "Replace…", "arrow.triangle.2.circlepath")
+            line(mut m, CAPTION, "", "", "Caption", "text.below.photo")
+            m.push(">Align\n")
+            line(mut m, ALIGN_LEFT, if a.align == "left" { "c" } else { "" }, "", "Left", "align.horizontal.left")
+            line(mut m, ALIGN_MID, if a.align == "" || a.align == "center" { "c" } else { "" }, "", "Center", "align.horizontal.center")
+            line(mut m, ALIGN_RIGHT, if a.align == "right" { "c" } else { "" }, "", "Right", "align.horizontal.right")
+            m.push("<\n")
+            line(mut m, FILL, if a.fill { "c" } else { "" }, "", "Fill Width", "arrow.left.and.right")
+            line(mut m, OPEN, "", "", "Open Original", "arrow.up.forward")
+            m.push("-\n")
+        } else if a.art != "" {
+            line(mut m, OPEN, "", "", "Open", "arrow.up.forward")
+            if a.art == "bookmark" || a.art == "embed" { line(mut m, EDIT, "", "", "Edit Address…", "link") }
+            if a.art == "file" || a.art == "pdf" || a.art == "video" || a.art == "audio" { line(mut m, REPLACE, "", "", "Replace…", "arrow.triangle.2.circlepath") }
+            if potion.shape.fills(a.art) { line(mut m, CAPTION, "", "", "Caption", "text.below.photo") }
+            m.push("-\n")
+        }
+        if k is .Code { line(mut m, LANGUAGE, "", "", "Language…", "chevron.left.forwardslash.chevron.right"); line(mut m, COPY_CODE, "", "", "Copy Code", "document.on.document"); m.push("-\n") }
+        if k is .Math { line(mut m, EDIT, "", "", "Edit Equation…", "function"); m.push("-\n") }
+        if k is .Box | .Callout { line(mut m, EMOJI, "", "", "Change Icon…", "face.smiling"); m.push("-\n") }
+    }
+    if !k.is_atom() || k is .Math { m.push(">Turn Into\n"); turns(mut m, if a.many { .Title } else { k }, a.fold); m.push("<\n") }
+    if a.notion && a.art == "" && !(k is .Divider | .Page) { m.push(">Color\n"); inks(mut m, if a.many { "?" } else { a.tone }); m.push("<\n") }
+    if !k.is_atom() || a.notion { m.push("-\n") }
+    if a.notion { line(mut m, BLOCK_LINK, "", "", "Copy Link to Block", "link") }
+    if !a.page { line(mut m, BLOCK_COPY, "", "c:d", "Duplicate", "plus.square.on.square") }
+    if a.notion { line(mut m, BLOCK_MOVE, "", "", "Move to…", "arrow.turn.up.right") }
+    line(mut m, UP, "", "c^:\u{f700}", "Move Up", "arrow.up")
+    line(mut m, DOWN, "", "c^:\u{f701}", "Move Down", "arrow.down")
+    m.push("-\n")
+    line(mut m, DELETE_BLOCK, "", "", "Delete", "trash")
+    m
+}
+
+/// Rows and columns of a plain table.
+pub fn cell_menu(rows: u64, cols: u64) -> str {
+    let m: str = ""
+    line(mut m, ROW_ABOVE, "", "", "Insert Row Above", "arrow.up")
+    line(mut m, ROW_BELOW, "", "", "Insert Row Below", "arrow.down")
+    line(mut m, COL_LEFT, "", "", "Insert Column Left", "arrow.left")
+    line(mut m, COL_RIGHT, "", "", "Insert Column Right", "arrow.right")
+    m.push("-\n")
+    line(mut m, ROW_GONE, if rows > 1 { "" } else { "d" }, "", "Delete Row", "trash")
+    line(mut m, COL_GONE, if cols > 1 { "" } else { "d" }, "", "Delete Column", "trash")
+    m.push("-\n")
+    line(mut m, DELETE_BLOCK, "", "", "Delete Table", "trash")
+    m
+}
+
+/// The top of the … menu for a page in Notion.
+pub fn page_menu(k: potion.notion.Looks) -> str {
+    let m: str = ">Font\n"
+    line(mut m, FONT_PLAIN, if k.font == "" { "c" } else { "" }, "", "Default", "")
+    line(mut m, FONT_SERIF, if k.font == "serif" { "c" } else { "" }, "", "Serif", "")
+    line(mut m, FONT_MONO, if k.font == "mono" { "c" } else { "" }, "", "Mono", "")
+    m.push("<\n")
+    line(mut m, SMALL, if k.small { "c" } else { "" }, "", "Small Text", "textformat.size.smaller")
+    line(mut m, WIDE, if k.wide { "c" } else { "" }, "", "Full Width", "arrow.left.and.right")
+    line(mut m, ICON, "", "", if k.icon == "" { "Add Icon…" } else { "Change Icon…" }, "face.smiling")
+    line(mut m, COVER, "", "", if k.cover == "" { "Add Cover" } else { "Change Cover…" }, "photo")
+    m.push("-\n")
+    m
+}
+
+// ---- covers
+
+priv const COVERS: [(str, str); 11] = [
+    ("solid_red.png", "Red"), ("solid_yellow.png", "Yellow"), ("solid_blue.png", "Blue"), ("solid_beige.png", "Beige")
+    ("gradients_8.png", "Gradient 1"), ("gradients_4.png", "Gradient 2"), ("gradients_2.png", "Gradient 3"), ("gradients_11.jpg", "Gradient 4"), ("gradients_10.jpg", "Gradient 5"), ("gradients_5.png", "Gradient 6"), ("gradients_3.png", "Gradient 7")
+]
+
+pub fn ready_cover(n: u64) -> str { "/images/page-cover/${COVERS[n % COVERS.len()].0}" }
+
+pub fn cover_menu() -> str {
+    let m: str = ""
+    line(mut m, COVER_FILE, "", "", "Upload…", "square.and.arrow.up")
+    line(mut m, COVER_LINK, "", "", "From a Link…", "link")
+    m.push("-\n")
+    for i in 0..COVERS.len() { line(mut m, READY + i.to_i32(), "", "", COVERS[i].1, "") }
+    m.push("-\n")
+    line(mut m, NO_COVER, "", "", "Remove", "trash")
+    m
+}
+
+// ---- what `/` offers
+
+/// Everything `/` offers in a page of Notion's, in the order Notion has it.
+priv fn all() -> Vec<Slash> {
+    let base = slashes()
+    let out: Vec<Slash> = []
+    for x in base {
+        let id = x.id
+        // A divider and what follows it in the short list come after what only Notion has.
+        if id == SUBPAGE { out.push(Slash { id: TABLE, name: "Table", hint: "Rows and columns of text", symbol: "tablecells", also: "simple grid" }) }
+        out.push(x.clone())
+        if id == H3 {
+            out.push(Slash { id: TOGGLE_H1, name: "Toggle Heading", hint: "A large heading that folds", symbol: "chevron.right.2", also: "h1" })
+            out.push(Slash { id: TOGGLE_H2, name: "Toggle Subheading", hint: "A medium heading that folds", symbol: "chevron.right.2", also: "h2 heading" })
+            out.push(Slash { id: TOGGLE_H3, name: "Toggle Small Heading", hint: "A small heading that folds", symbol: "chevron.right.2", also: "h3" })
+        }
+        if id == NUMBER { out.push(Slash { id: TOGGLE, name: "Toggle List", hint: "Folds away what is inside", symbol: "chevron.right", also: "collapse fold" }) }
+        if id == QUOTE { out.push(Slash { id: CALLOUT, name: "Callout", hint: "A box that stands out", symbol: "lightbulb", also: "note info box" }) }
+    }
+    let more: Vec<Slash> = [
+        Slash { id: PAGE_LINK, name: "Link to Page", hint: "Open another page from here", symbol: "arrow.up.forward.square" }
+        Slash { id: IMAGE, name: "Image", hint: "Upload a picture", symbol: "photo", also: "picture photo media" }
+        Slash { id: IMAGE_LINK, name: "Image from Link", hint: "Show a picture from the web", symbol: "photo.badge.arrow.down", also: "picture" }
+        Slash { id: FILE, name: "File", hint: "Upload any file", symbol: "paperclip", also: "pdf video audio attachment media" }
+        Slash { id: BOOKMARK, name: "Web Bookmark", hint: "A link with its picture", symbol: "bookmark", also: "url website" }
+        Slash { id: EMBED, name: "Embed", hint: "Another site in this page", symbol: "rectangle.on.rectangle", also: "iframe" }
+        Slash { id: MATH, name: "Equation", hint: "A formula on its own line", symbol: "function", also: "math tex latex katex" }
+        Slash { id: SUM, name: "Inline Equation", hint: "A formula in your text", symbol: "x.squareroot", also: "math tex latex" }
+        Slash { id: TOC, name: "Table of Contents", hint: "This page’s headings", symbol: "list.bullet.indent", also: "outline toc" }
+        Slash { id: CRUMB, name: "Breadcrumb", hint: "Where this page is", symbol: "chevron.forward.2", also: "path" }
+        Slash { id: SYNCED, name: "Synced Block", hint: "The same words in many places", symbol: "arrow.triangle.2.circlepath" }
+        Slash { id: COLS2, name: "2 Columns", hint: "Side by side", symbol: "rectangle.split.2x1", also: "two" }
+        Slash { id: COLS3, name: "3 Columns", hint: "Side by side", symbol: "rectangle.split.3x1", also: "three" }
+        Slash { id: COLS4, name: "4 Columns", hint: "Side by side", symbol: "rectangle.split.3x1", also: "four" }
+        Slash { id: MENTION, name: "Mention", hint: "A person, page or date", symbol: "at", also: "person people" }
+        Slash { id: EMOJI, name: "Emoji", hint: "A little picture", symbol: "face.smiling" }
+    ]
+    for x in more { out.push(x.clone()) }
+    out
+}
+
+/// What `/` offers for what was typed after it: names that start with it first, then the rest.
+pub fn offers(query: str, notion: bool) -> Vec<Slash> {
+    let every = if notion { all() } else { slashes() }
+    if query == "" { return every }
+    let q = std.text.lower(query)
+    if notion {
+        for i in 0..10u64 { every.push(Slash { id: INK + i.to_i32(), name: if i == 0 { "Default Color" } else { INK_NAMES[i].clone() }, hint: "Color this block", symbol: "ink:${INKS[i]}", also: "color" }) }
+        for i in 1..10u64 { every.push(Slash { id: BACK_INK + i.to_i32(), name: "${INK_NAMES[i]} Background", hint: "Color behind this block", symbol: "ink:${INKS[i]}_background", also: "color" }) }
+    }
+    let first: Vec<Slash> = []
+    let rest: Vec<Slash> = []
+    for x in every {
+        let name = std.text.lower(x.name)
+        if name.starts_with(q) { first.push(x.clone()) } else if name.contains(q) || x.also.contains(q) || std.text.lower(x.hint).contains(q) { rest.push(x.clone()) }
+    }
+    for x in rest { first.push(x.clone()) }
+    first
+}
+
+/// What to make of a pasted address.
+pub fn pasted(page: bool) -> Vec<Slash> {
+    let out: Vec<Slash> = []
+    if page { out.push(Slash { id: AS_PAGE, name: "Mention", hint: "Show the page’s name", symbol: "at" }) }
+    out.push(Slash { id: AS_LINK, name: "Link", hint: "Keep the address", symbol: "link" })
+    out.push(Slash { id: AS_BOOKMARK, name: "Bookmark", hint: "Show its title and picture", symbol: "bookmark" })
+    out.push(Slash { id: AS_EMBED, name: "Embed", hint: "Show it in the page", symbol: "rectangle.on.rectangle" })
+    out
+}
+
+// ---- languages
+
+pub const LANGUAGES: [str; 62] = [
+    "Plain Text", "ABAP", "Arduino", "Assembly", "Bash", "BASIC", "C", "C#", "C++", "Clojure", "CoffeeScript", "CSS", "Dart", "Diff", "Docker", "Elixir", "Elm", "Erlang", "F#", "Flow", "Fortran"
+    "Gherkin", "GLSL", "Go", "GraphQL", "Groovy", "Haskell", "HTML", "Java", "JavaScript", "JSON", "Julia", "Kotlin", "LaTeX", "Less", "Lisp", "Lua", "Makefile", "Markdown", "MATLAB", "Mermaid", "Nix"
+    "Objective-C", "OCaml", "Pascal", "Perl", "PHP", "PowerShell", "Protobuf", "Python", "R", "Ruby", "Rust", "Sass", "Scala", "Scheme", "Shell", "SQL", "Swift", "TypeScript", "XML", "YAML"
+]
+
+/// A code block's language by the name people know it by.
+pub fn language_name(tag: str) -> str {
+    if tag == "" { return "Plain Text" }
+    let t = std.text.lower(tag).replace("-", " ")
+    for l in LANGUAGES { if std.text.lower(l).replace("-", " ") == t { return l.clone() } }
+    let n = tag.next_grapheme(0)
+    "${std.text.upper(tag[0..n].clone())}${tag[n..]}"
+}

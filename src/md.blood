@@ -151,13 +151,26 @@ priv fn number_prefix(line: str) -> u64 {
 pub fn write(blocks: [potion.doc.Block], links: [str], form: Form) -> str {
     let out: str = ""
     let counts: [u64; 8] = [0; 8]
+    let begun = false
+    // What is around the current line, and how deep each is.
+    let ups: Vec<(u64, potion.doc.Kind)> = []
     for i in 0..blocks.len() {
         let b = blocks[i]
-        if i > 0 { out.push("\n") }
-        let level = std.num.min(b.indent, 7)
+        while !ups.is_empty() && ups[ups.len() - 1].0 >= b.indent { let _ = try ups.pop() }
+        let plain_around: u64 = 0
+        let quoted = false
+        for (_d, k) in ups { if !k.is_list() && (form is .Clip || k.is_hold() || k is .Callout) { plain_around += 1 }; if k is .Box | .Callout | .Quote { quoted = true } }
+        ups.push((b.indent, b.kind))
+        // What only holds other blocks has no line, and neither does what is made from the page.
+        if b.kind.is_hold() || b.kind is .Toc | .Crumb { continue }
+        if begun { out.push("\n") }
+        begun = true
+        // Markdown only nests lists. What is in a quote or callout is a quote.
+        let deep: u64 = if b.kind.is_list() { b.indent - std.num.min(plain_around, b.indent) } else { 0 }
+        let level = std.num.min(deep, 7)
         for k in 0..8 { if k > level || !(b.kind.is_list()) { counts[k] = 0 } }
         if b.kind is .Number { counts[level] += 1 } else { counts[level] = 0 }
-        for _ in 0..b.indent { out.push("    ") }
+        for _ in 0..deep { out.push("    ") }
         let body = if b.kind is .Code { "" } else { inline(b, links) }
         // Readers drop spaces after a marker, so a leading one is spelled out.
         if body.starts_with(" ") { body = "&#32;${body[1..]}" }
@@ -167,10 +180,12 @@ pub fn write(blocks: [potion.doc.Block], links: [str], form: Form) -> str {
             .H1 => out.push("$down# $body")
             .H2 => out.push("$down## $body")
             .H3 => out.push("$down### $body")
-            .Bullet => out.push("- $body")
+            .Bullet | .Toggle => out.push("- $body")
             .Number => out.push("${counts[level]}. $body")
             .Todo => out.push(if b.done { "- [x] $body" } else { "- [ ] $body" })
-            .Quote => out.push("> $body")
+            .Quote | .Callout => out.push("> $body")
+            .Math => out.push("$$${b.target}$$")
+            .Toc | .Crumb | .Columns | .Column | .Box | .Group | .Ref => {}
             .Divider => out.push("---")
             .Media => {
                 let cut = (try b.target.find("\x01")).ok() ?? b.target.len()
@@ -183,6 +198,7 @@ pub fn write(blocks: [potion.doc.Block], links: [str], form: Form) -> str {
                 while b.text.contains(fence) { fence.push("`") }
                 out.push("$fence${b.target}\n${b.text}\n$fence")
             }
+            .Body if quoted => out.push("> $body")
             .Body => {
                 if needs_guard(body) {
                     let n = number_prefix(body)

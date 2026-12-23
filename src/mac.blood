@@ -29,6 +29,11 @@ pub extern service Sys {
     fn trace(label: [u8]) = "rn_trace"
     fn pdf(html: [u8], path: [u8]) -> i32 = "rn_pdf"
     fn live(keys: [u8]) = "rn_live"
+    fn pick(pictures: i32, many: i32) -> i32 = "rn_pick"
+    fn paste_files() -> i32 = "rn_paste_files"
+    fn dropped() -> i32 = "rn_dropped"
+    fn put(file: [u8], url: [u8], heads: [u8], tag: [u8]) -> i32 = "rn_put"
+    fn pic_file(file: [u8], key: [u8], max: f32, crop: f32) = "rn_pic_file"
 }
 
 /// The rows of a query, one a line.
@@ -71,6 +76,15 @@ pub service Mac {
     fn pdf(html: str, path: str) -> bool
     /// Which records to hear about when they change, as `key version` lines. `notion_reply` gives the news as `live`.
     fn live(keys: str)
+    /// Files someone picks, or has copied. Each is one line, as `potion.sync.files_in` reads it.
+    fn pick(pictures: bool, many: bool) -> str
+    fn paste_files() -> str
+    /// What a drag of files over the window did next, then its files.
+    fn dropped() -> Option<str>
+    /// Sends a file to an address. `notion_reply` gives the answer later, under `tag`.
+    fn put(file: str, url: str, heads: str, tag: str) -> bool
+    /// The same as `pic`, for a file on this Mac.
+    fn pic_file(file: str, key: str, max: f32, crop: f32)
 }
 
 priv fn result() -> str needs { Sys } {
@@ -119,6 +133,11 @@ pub layer Mac.Live: Mac needs { Sys } {
     fn notion_sign_out() { Sys.notion_sign_out() }
     fn notion_post(name: str, body: str, tag: str) -> bool { Sys.notion_post(name, body, tag) == 1 }
     fn notion_reply() -> Option<str> { if Sys.notion_reply() == 1 { .Some(result()) } else { .None } }
+    fn pick(pictures: bool, many: bool) -> str { if Sys.pick(if pictures { 1 } else { 0 }, if many { 1 } else { 0 }) == 1 { result() } else { "" } }
+    fn paste_files() -> str { if Sys.paste_files() == 1 { result() } else { "" } }
+    fn dropped() -> Option<str> { if Sys.dropped() == 1 { .Some(result()) } else { .None } }
+    fn put(file: str, url: str, heads: str, tag: str) -> bool { Sys.put(file, url, heads, tag) == 1 }
+    fn pic_file(file: str, key: str, max: f32, crop: f32) { Sys.pic_file(file, key, max, crop) }
     fn pic(url: str, key: str, max: f32, crop: f32, at: f32) { Sys.pic(url, key, max, crop, at) }
     fn pdf(html: str, path: str) -> bool { Sys.pdf(html, path) == 1 }
     fn live(keys: str) { Sys.live(keys) }
@@ -161,4 +180,9 @@ pub layer Mac.Absent: Mac {
     fn pdf(_html: str, _path: str) -> bool { false }
     fn live(_keys: str) {}
     fn pic_next() -> Option<Pic> { .None }
+    fn pick(_pictures: bool, _many: bool) -> str { "" }
+    fn paste_files() -> str { "" }
+    fn dropped() -> Option<str> { .None }
+    fn put(_file: str, _url: str, _heads: str, _tag: str) -> bool { false }
+    fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
 }

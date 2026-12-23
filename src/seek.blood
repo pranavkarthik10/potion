@@ -113,8 +113,7 @@ pub fn show(mut s: potion.app.State) needs { potion.layout.Metrics } {
     }
     if p.a >= s.lay.blocks.len() { return }
     if s.lay.blocks[p.a].hidden {
-        let folds: Vec<str> = if s.lib.live.get_view(s.open) is .Some(x) { potion.shape.folds_around(x, s.ed.blocks[p.a].src) } else { [] }
-        for f in folds { let _ = s.opened.put(f.clone(), true) }
+        let _ = s.ed.reveal(p.a)
         s.arrange()
     }
     let y = s.doc_top() + s.lay.tops[p.a]

@@ -1,0 +1,196 @@
+/// Sends pictures and files to Notion: asks where each may go, puts it there, then tells its block.
+namespace potion.sync
+
+/// A file on this Mac, as `mac/shell.m` describes it.
+pub struct File { pub path: str = "", pub name: str = "", pub mime: str = "", pub size: u64 = 0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+/// One file on its way. `what` is the thing it is for: a block's contents, or the page's icon or cover.
+pub struct Upload { pub n: u64 = 0, pub page: str = "", pub block: str = "", pub what: str = "art", pub file: File = File {}, pub art: Option<potion.doc.Art> = .None, pub url: str = "", sent: bool = false }
+
+/// A key for the picture of a file that Notion doesn't have yet.
+pub fn local_key(path: str) -> str { "file:$path" }
+
+priv fn amount(t: str) -> f32 { let x: Option<f64> = try std.num.parse_f64(t); (x ?? 0.0).to_f32() }
+
+/// Each line is `width height size`, the type, the name and the path, parted by tabs.
+pub fn files_in(text: str) -> Vec<File> {
+    let out: Vec<File> = []
+    for line in text.split("\n") {
+        let bits: Vec<str> = []
+        for x in line.split("\t") { bits.push(x.clone()) }
+        if bits.len() < 4 { continue }
+        let nums: Vec<f32> = []
+        for x in bits[0].split(" ") { nums.push(amount(x)) }
+        if nums.len() < 3 { continue }
+        out.push(File { w: nums[0], h: nums[1], size: nums[2].to_u64(), mime: bits[1].clone(), name: bits[2].clone(), path: bits[3].clone() })
+    }
+    out
+}
+
+/// What Notion calls a file of this type.
+pub fn kind_for(mime: str) -> str {
+    if mime.starts_with("image/") { "image" } else if mime.starts_with("video/") { "video" } else if mime.starts_with("audio/") { "audio" } else if mime == "application/pdf" { "pdf" } else { "file" }
+}
+
+/// A size the way people read it.
+pub fn size_text(n: u64) -> str {
+    let k = n.to_f64() / 1000.0
+    let (x, unit) = if k < 1000.0 { (k, "KB") } else if k < 1_000_000.0 { (k / 1000.0, "MB") } else { (k / 1_000_000.0, "GB") }
+    let tenths = (x * 10.0 + 0.5).to_u64()
+    "${tenths / 10}${if tenths % 10 == 0 { "" } else { ".${tenths % 10}" }} $unit"
+}
+
+/// Puts a file in the queue. `block` is the block it is for, which Notion must have by the time it goes.
+pub fn upload(mut s: potion.app.State, page: str, block: str, what: str, f: File, art: Option<potion.doc.Art>) {
+    s.net.sent += 1
+    s.net.files.push(Upload { n: s.net.sent, page: page.clone(), block: block.clone(), what: what.clone(), file: f.clone(), art: art.clone() })
+}
+
+/// Asks where the next file may go. One at a time, after everything typed has been sent.
+priv fn pump_files(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.net.files.is_empty() || s.net.files[0].sent || s.dirty { return }
+    let u = s.net.files[0].clone()
+    let .Some(x) = s.lib.live.get_view(u.page) else { drop_file(mut s, u.n); return }
+    let on = if u.block != "" { u.block.clone() } else { x.raw.clone() }
+    let body = "{\"bucket\":\"secure\",\"name\":${q(u.file.name)},\"contentType\":${q(u.file.mime)},\"record\":{\"table\":\"block\",\"id\":${q(on)},\"spaceId\":${q(x.space)}},\"supportExtraHeaders\":true,\"contentLength\":${u.file.size}}"
+    s.net.files[0].sent = post("getUploadFileUrl", body, "upload ${u.n}")
+}
+
+priv fn drop_file(mut s: potion.app.State, n: u64) {
+    if s.net.files.find_index({ u => u.n == n }) is .Some(i) { let _ = s.net.files.try_remove(i) }
+}
+
+priv fn failed(mut s: potion.app.State, n: u64, why: str) {
+    let .Some(i) = s.net.files.find_index({ u => u.n == n }) else { return }
+    let u = s.net.files[i].clone()
+    let _ = s.net.files.try_remove(i)
+    let _ = s.previews.remove(u.block)
+    s.notice = "Couldn’t upload “${u.file.name}”$why. Click its place in the page to try again."
+}
+
+/// Where a file goes, what its address will be, and what has to be said when it is put there.
+priv fn place_in(body: str) -> (str, str, str) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(body)
+    let url = c.str_or("url", "")?
+    let to = c.str_or("signedPutUrl", "")?
+    let heads: str = ""
+    if c.opt_field("putHeaders")? is .Some(hs) {
+        let each = hs
+        while each.next_elem()? is .Some(h) { heads.push("${h.str_or("name", "")?}: ${h.str_or("value", "")?}\n") }
+    }
+    (move url, move to, move heads)
+}
+
+/// The answer to `getUploadFileUrl`.
+priv fn told_where(mut s: potion.app.State, n: u64, code: str, body: str) needs { potion.mac.Mac } {
+    let .Some(i) = s.net.files.find_index({ u => u.n == n }) else { return }
+    let got: Option<(str, str, str)> = try place_in(body)
+    let (url, to, heads) = got ?? ("", "", "")
+    if code != "200" || url == "" || to == "" { failed(mut s, n, if body.contains("too large") || code == "413" { ", as it is too large for this workspace" } else { "" }); return }
+    s.net.files[i].url = url.clone()
+    let f = s.net.files[i].file.clone()
+    if !potion.mac.Mac.put(f.path, to, "${heads}Content-Type: ${f.mime}\n", "put $n") { failed(mut s, n, "") }
+}
+
+/// The file is there. Its block, icon or cover is changed like any edit, so it is saved like one.
+priv fn told_done(mut s: potion.app.State, n: u64, code: str) needs { std.sys.Fs } {
+    if !code.starts_with("2") { failed(mut s, n, ""); return }
+    let .Some(i) = s.net.files.find_index({ u => u.n == n }) else { return }
+    let u = s.net.files[i].clone()
+    let _ = s.net.files.try_remove(i)
+    // The picture that is on show already is the same one.
+    if s.pics.lookup(local_key(u.file.path)) is .Some(p) { let _ = s.pics.put(u.url.clone(), p); s.known(u.url) }
+    let _ = s.previews.remove(u.block)
+    let art: Option<potion.doc.Art> = if u.art is .Some(a) { .Some(potion.doc.Art { url: u.url.clone(), ..a.clone() }) } else { .None }
+    if u.page == s.open {
+        if art is .Some(a) { s.ed.give_art(u.block, a) } else { s.ed.wear(u.what, u.url) }
+        if u.what == "art" && u.file.w < 1.0 { size_of(mut s, u) }
+        return
+    }
+    // The page was left. It is changed as it is, without opening it.
+    let .Some(x) = s.lib.live.lookup(u.page) else { return }
+    let e = potion.doc.Editor.new(x.blocks.clone(), x.links.clone())
+    e.look = x.look.clone()
+    if art is .Some(a) { if e.blocks.any({ b => b.src == u.block }) { e.give_art(u.block, a) } else { return } } else { e.wear(u.what, u.url) }
+    let p = potion.push.page(mut s.net.maker, x, e.blocks, e.links, s.net.user, s.now.ns / 1_000_000)
+    potion.push.dress(mut p, e.look, s.now.ns / 1_000_000)
+    let _ = s.net.hoped.put(u.page.clone(), p.item.print)
+    let ops = p.ops.clone()
+    s.lib.put_live(p.item.clone())
+    send(mut s, u.page, x.space, move ops)
+    if u.what == "art" && u.file.w < 1.0 { size_of(mut s, u) }
+}
+
+/// Notion shows how big a file is beside its name.
+priv fn size_of(mut s: potion.app.State, u: Upload) needs { std.sys.Fs } {
+    let .Some(x) = s.lib.live.get_view(u.page) else { return }
+    let space = x.space.clone()
+    send(mut s, u.page, space, [potion.push.sized(u.block, space, size_text(u.file.size))])
+}
+
+// ---- bookmarks
+
+/// Asks Notion to fetch the title and picture of a new bookmark's page.
+priv fn pump_marks(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.net.marks.is_empty() || s.dirty { return }
+    let .Some((page, block, url)) = s.net.marks.try_remove(0) else { return }
+    let .Some(x) = s.lib.live.get_view(page) else { return }
+    let _ = post("setBookmarkMetadata", "{\"blockId\":${q(block)},\"url\":${q(url)},\"spaceId\":${q(x.space)}}", "mark $block ${x.space}")
+}
+
+/// It takes Notion a few seconds more to have them.
+priv fn marked(mut s: potion.app.State, block: str, space: str) {
+    s.net.touched.push(("block", block.clone(), space.clone()))
+    s.net.sync_at = s.now.ns + 4 * SECOND
+    s.net.checks = 9
+}
+
+// ---- plain tables, and moving blocks to another page
+
+/// A plain table for the open page, with nothing in it. Returns its note and its block.
+pub fn make_simple(mut s: potion.app.State) -> (str, str) needs { std.sys.Fs } {
+    let .Some(up) = s.lib.live.lookup(s.open) else { return ("", "") }
+    let p = potion.push.begin_simple(mut s.net.maker, up, 3, 2, s.net.user, s.now.ns / 1_000_000)
+    let id = p.item.id.clone()
+    let raw = p.item.raw.clone()
+    let space = p.item.space.clone()
+    s.lib.adopt(p.item.clone(), s.now.ns)
+    if s.lib.index(id) is .Some(i) { s.lib.notes[i].seen_at = 1 }
+    // The page finds it like something Undo brings back, so it knows what it is.
+    let _ = up.gone.put(raw.clone(), potion.notion.Node { up: up.raw.clone(), wire: "table" })
+    s.lib.put_live(move up)
+    send(mut s, id, space, p.ops.clone())
+    (id, raw)
+}
+
+/// Sends what was typed in plain tables of the open page.
+priv fn save_grids(mut s: potion.app.State, now: i64) needs { std.sys.Fs } {
+    for id in s.ed.grids.keys() {
+        let .Some(t) = s.ed.grids.lookup(id) else { continue }
+        let .Some(x) = s.lib.live.lookup(id) else { continue }
+        // One that was taken out of the page keeps what it had.
+        if !s.ed.blocks.any({ b => b.kind is .Page && b.target == id }) { continue }
+        let p = potion.push.table(mut s.net.maker, x, t, s.net.user, now)
+        if p.ops.is_empty() { continue }
+        if p.item.table is .Some(done) { let _ = s.ed.grids.put(id.clone(), done.clone()) }
+        let _ = s.net.hoped.put(id.clone(), p.item.print)
+        let space = x.space.clone()
+        s.lib.put_live(p.item.clone())
+        send(mut s, id, space, p.ops.clone())
+    }
+}
+
+/// Moves whole blocks of the open page to the end of another one. The page must be saved.
+pub fn carry(mut s: potion.app.State, a: u64, z: u64, page: str) needs { std.sys.Fs } {
+    let .Some(x) = s.lib.live.lookup(s.open) else { return }
+    let .Some(y) = s.lib.live.lookup(page) else { return }
+    if y.fresh || y.dead || !(y.table is .None) || y.space != x.space { s.notice = "Blocks can’t be moved to that page."; return }
+    let why = potion.push.stuck(x, x.blocks, a, z)
+    if why != "" { s.notice = move why; return }
+    let p = potion.push.give(mut s.net.maker, x, y.raw, a, z, s.net.user, s.now.ns / 1_000_000)
+    let _ = s.net.hoped.remove(s.open)
+    let space = x.space.clone()
+    s.lib.put_live(p.item.clone())
+    send(mut s, s.open.clone(), space, p.ops.clone())
+    s.ed.remove_blocks(a, z)
+}

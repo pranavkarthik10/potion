@@ -106,17 +106,6 @@ pub fn view_at(s: potion.app.State) -> Option<u64> { if s.face() is .Some(f) { i
 /// Whether rows can be put where one likes: not when the view sorts them.
 pub fn loose(s: potion.app.State) -> bool { if s.face() is .Some(f) { f.plan.sorts.is_empty() } else { true } }
 
-/// What a cell shows.
-pub fn shown(t: potion.table.Table, r: u64, c: u64) -> str {
-    let cell = t.rows[r].cells[c].clone()
-    match t.columns[c].kind {
-        .Date => potion.when.pretty(cell)
-        .Number => match potion.table.number(cell) { .Some(x) => potion.table.money(x), .None => cell.clone() }
-        .Check => if cell == "1" { "Yes" } else { "" }
-        _ => cell.clone()
-    }
-}
-
 // ---- changing cells
 
 /// Stores typed text where it was typed.
@@ -142,6 +131,7 @@ pub fn store(mut s: potion.app.State, at: potion.app.Spot, text: str) needs { st
                 .None => s.notice = if kind is .Date { "“$text” isn’t a date Potion understands. Try 2026-12-22, 12/22 or tomorrow." } else { "“$text” isn’t a number." }
             }
         }
+        _ => {}
     }
 }
 
@@ -165,6 +155,8 @@ priv fn know(mut s: potion.app.State, c: u64, cell: str) {
 
 /// Finishes any typing in progress.
 pub fn commit(mut s: potion.app.State) needs { std.sys.Fs } {
+    // A caption or a cell of a simple table in a page.
+    if s.edit is .Some(e) && e.at is .In { .. } | .Caption { .. } { s.commit_spot(); return }
     let .Some(e) = std.mem.take(mut s.edit) else { return }
     s.composing = 0
     store(mut s, e.at, e.f.text)
