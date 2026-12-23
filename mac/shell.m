@@ -984,10 +984,10 @@ void rn_pic(const uint8_t *u, uint64_t un, const uint8_t *k, uint64_t kn, float 
 }
 // Describes the next finished picture as `width height key`. Its pixels come from rn_pic_take.
 // Asked once every turn, so it also lets the next keys in.
-void rn_typing_turn(void);
+void rn_input_turn(void);
 int32_t rn_pic_next(void) {
     @autoreleasepool {
-        rn_typing_turn();
+        rn_input_turn();
         if (!g_pics.count) return 0;
         NSDictionary *p = g_pics.firstObject;
         set_result([NSString stringWithFormat:@"%@ %@ %@", p[@"w"], p[@"h"], p[@"key"]]);
@@ -1127,8 +1127,6 @@ static NSMutableArray<NSString *> *g_drops;
 // The toolkit's window behind a handle, which is of no use once it closes.
 void *blood_mac_nswindow(uint64_t host);
 
-// Gives the bottom left corner of a window as `x y`. The first time it is asked about, the window
-// starts taking dropped files.
 // The empty toolbar makes the strip at the top as high as the tabs need. In full screen macOS draws it as a bar of
 // its own, over the tabs, so there it goes.
 static void bare_in_full_screen(NSWindow *w) {
@@ -1138,6 +1136,8 @@ static void bare_in_full_screen(NSWindow *w) {
     [c addObserverForName:NSWindowWillExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; weak.toolbar.visible = YES; }];
 }
 
+// Gives the bottom left corner of a window as `x y`. The first time it is asked about, the window
+// starts taking dropped files.
 int32_t rn_window(uint64_t host) {
     @autoreleasepool {
         NSWindow *w = (__bridge NSWindow *)blood_mac_nswindow(host);
