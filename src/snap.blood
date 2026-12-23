@@ -31,7 +31,7 @@ pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> 
             { mut s, move m, mut c => potion.act(mut s, move m, mut c) })
         {
             turns += 1
-            if turns == 1 { s.host = r.window_handle(ui.app.MAIN); if own != "" { s.net.spaces = net.spaces.clone(); s.net.names = net.names.clone(); s.net.order = net.order.clone(); s.net.user = net.user.clone(); s.signed_in = true; s.net.local = own.clone(); let _ = potion.sync.fresh_items(mut s) }; potion.staged(mut s, scene, mut c); r.invalidate_all() }
+            if turns == 1 { s.host = r.window_handle(ui.app.MAIN); if own != "" { s.net.spaces = net.spaces.clone(); s.net.names = net.names.clone(); s.net.order = net.order.clone(); s.net.user = net.user.clone(); s.signed_in = true; s.net.local = own.clone(); let _ = potion.sync.fresh_items(mut s); if scene == "page:quiet" { std.sys.Stdio.eprintln(potion.bench.untouched(s.net)); break } }; potion.staged(mut s, scene, mut c); r.invalidate_all() }
             let n = if turns >= 3 { turns - 3 } else { 0u64 }
             if turns >= 3 && !taps.is_empty() && n <= taps.len() {
                 let (x, y) = taps[std.num.min(n, taps.len() - 1)]
