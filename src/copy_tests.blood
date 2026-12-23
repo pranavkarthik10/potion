@@ -160,6 +160,9 @@ test "without a connection every page opens as it was, with its database and row
         potion.around_tests.send(mut off, .Tick)
         assert off.ed.blocks.len() == 2 && off.ed.blocks[1].text == "Likes pancakes" && off.why_frozen() == ""
         for p in posts() { assert !p.1.starts_with("copy ") }
+        // Saving what came from the copy, with nothing typed, sends nothing.
+        let (pages, noisy) = potion.bench.loud(off)
+        assert pages >= 3 && noisy.is_empty() && off.net.out.is_empty()
         let _ = potion.mac.Mac.store("shut", "", "", "", "")
     }
     d.close()?
