@@ -37,6 +37,8 @@ pub struct Spec {
     pub sofar: bool = false
     /// The colour of what has none of its own.
     pub tint: str = "blue"
+    /// No colour was chosen, so bars take turns.
+    pub auto: bool = true
     /// What Notion draws and this app doesn't.
     pub odd: Vec<str> = []
     /// Why it can't be drawn, or empty.
@@ -94,7 +96,7 @@ pub fn read(format: str) -> Spec {
     s.side = k.word("axisGroupStyle") == "side_by_side"
     s.full = k.word("axisGroupStyle") == "percent" && s.by is .Some(_) && form is .Column | .Bar && s.adds()
     s.sofar = k.yes("axisCumulative", false) && s.order is .Name && potion.views.one_of(s.how, ["count", "sum"]) && !(form is .Donut | .Number)
-    if own(k.word("colorTheme")) != "" { s.tint = own(k.word("colorTheme")) }
+    if own(k.word("colorTheme")) != "" { s.tint = own(k.word("colorTheme")); s.auto = false }
     if k.yes("axisHideEmptyGroups", false) { if s.x is .Some(g) { let to = g.clone(); to.hide_empty = true; s.x = .Some(move to) } }
     if k.at("axisTrendLine").word("type") == "linear" { s.odd.push("the trend line") }
     if !k.at("yAxisMin").none() || !k.at("yAxisMax").none() { s.odd.push("the ends of the scale") }
@@ -183,8 +185,8 @@ pub struct Data {
 
 /// Most colours that can be told apart side by side. The rest are gathered into one.
 pub const MOST: u64 = 7
-/// Notion's colours, in an order where neighbours stay apart for people who see fewer of them.
-pub const TINTS: [str; 7] = ["blue", "orange", "pink", "yellow", "red", "purple", "green"]
+/// Notion's colours, in the order its charts give them out.
+pub const TINTS: [str; 7] = ["blue", "yellow", "green", "purple", "orange", "pink", "red"]
 /// Days, weeks and so on that nothing happened in are filled in up to this many.
 priv const FILL: u64 = 750
 
@@ -235,6 +237,11 @@ pub fn work(t: potion.table.Table, s: Spec, rows: [u64], today: i64) -> Data {
     }
     d.xs = names(xs, s.form is .Donut, s.tint)
     d.parts = names(ps, true, s.tint)
+    // As in Notion, bars that have no colour of their own take turns. With parts, those have the colours.
+    if s.auto && s.form is .Column | .Bar && ps.is_empty() && !xs.any({ b => own(b.tint) != "" }) {
+        let n: u64 = 0
+        for i in 0..d.xs.len() { if xs[i].key != "" && !xs[i].rows.is_empty() { d.xs[i].tint = TINTS[n % TINTS.len()].clone(); n += 1 } }
+    }
     sort(mut d, s.order, dates || (t.columns.any({ c => c.id == g.prop && c.kind is .Number })))
     if s.sofar { add_up(mut d) }
     d

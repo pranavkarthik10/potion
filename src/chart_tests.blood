@@ -275,7 +275,7 @@ priv fn sample(format: str) -> str {
     l.push("{\"t\":\"v\",\"id\":\"v2\",\"space\":\"s\",\"kind\":\"table\",\"up\":\"db\",\"name\":\"All\",\"format\":\"{}\",\"query\":\"\",\"kids\":\"[]\"}\n")
     for i in 1..10u64 {
         let props = "{\"title\":[[\"Chore $i\"]],\"st\":[[\"${if i % 3 == 0 { "Todo" } else { "Done" }}\"]]}"
-        l.push("{\"t\":\"b\",\"id\":\"r$i\",\"space\":\"s\",\"kind\":\"page\",\"up\":\"cc\",\"within\":\"collection\",\"props\":${q(props)},\"made\":${100 + i},\"edited\":6}\n")
+        l.push("{\"t\":\"b\",\"id\":\"r$i\",\"space\":\"s\",\"kind\":\"page\",\"up\":\"cc\",\"within\":\"collection\",\"props\":${q(props)},\"made\":${100 + 9 - i},\"edited\":6}\n")
     }
     l
 }
@@ -359,4 +359,34 @@ test "a chart is offered only where Notion made one" {
     t.views = [potion.views.View { id: "a", wire: "chart", format: potion.charted.told("stack") }, potion.views.View { id: "b", wire: "table", format: "{}" }, potion.views.View { id: "c", wire: "table", format: potion.charted.told("radar") }]
     assert offers(t, 0) && !offers(t, 1) && !offers(t, 2)
     assert !potion.tabs.makes().acts.any({ a => a is .Make(w) && w == "chart" })
+}
+
+/// What Notion stores for a new chart, but for the name of its property.
+priv fn stored(kind: str) -> str { "{\"chart_config\":{\"chartFormat\":{\"mainSort\":\"x-ascending\"},\"type\":\"$kind\",\"dataConfig\":{\"type\":\"groups_reducer\",\"groupBy\":{\"type\":\"date\",\"property\":\"da\",\"groupBy\":\"day\",\"sort\":{\"type\":\"ascending\"}},\"aggregationConfig\":{\"aggregation\":{\"aggregator\":\"count\"},\"seriesFormat\":{\"displayType\":\"column\"}}}}}" }
+
+test "a year of days with one busy day a month fits, as in Notion" {
+    provide { potion.layout.Metrics.Fixed } {
+        let t = potion.charted.table(0)
+        for i in 0..24u64 { let m = i % 12 + 1; t.rows.push(potion.table.Row { id: "r$i", cells: ["Order $i", "", "", "1", "2026-${if m < 10 { "0" } else { "" }}$m-14", ""] }) }
+        for kind in ["column", "bar", "line"] {
+            let s = potion.chart.read(stored(kind))
+            assert s.why == ""
+            let p = potion.plot.lay(t, s, work(t, s), 700.0, 400.0, false)
+            assert p.empty == "" && p.every == (if kind == "line" { 2 } else { 28 }) && p.w <= 700.0 && p.h <= 420.0
+            if kind == "line" { assert p.lines[0].dots.len() == 12 && p.lines[0].runs.len() == 1; continue }
+            assert p.bars.len() == 12
+            for i in 1..12u64 {
+                let a = p.bars[i - 1].clone()
+                let b = p.bars[i].clone()
+                assert a.tint != b.tint
+                assert if kind == "bar" { a.at.y + a.at.h < b.at.y } else { a.at.x + a.at.w < b.at.x }
+            }
+            // The first and last are inside too.
+            assert if kind == "bar" { p.bars[0].at.y >= 34.0 && p.bars[11].at.y + p.bars[11].at.h <= p.h - 28.0 } else { p.bars[0].at.x >= p.grid[0].x && p.bars[11].at.x + p.bars[11].at.w <= p.w }
+            // A bar has the room around it, and its own rows.
+            let b = p.bars[3].at
+            let hit = if kind == "bar" { p.hit(p.base + 20.0, b.y + b.h + 2.0) } else { p.hit(b.x + b.w + 2.0, p.base - 20.0) }
+            assert hit is .Some((x, _)) && x == p.bars[3].x && p.rows(x, potion.plot.WHOLE) == [3, 15]
+        }
+    }
 }

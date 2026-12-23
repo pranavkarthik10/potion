@@ -36,6 +36,9 @@ pub struct Plot {
     pub at: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
     /// How much of the chart each bar has, and where its values are measured from.
     pub slot: f32 = 0.0
+    /// The least number of places from one bar to the next. On a line of time most days can be empty, and
+    /// the room of those goes to the bars beside them.
+    pub every: u64 = 1
     pub base: f32 = 0.0
     pub grid: Vec<ui.Rect> = []
     pub words: Vec<Word> = []
@@ -88,6 +91,7 @@ pub fn lay(t: potion.table.Table, s: potion.chart.Spec, move d: potion.chart.Dat
     else if d.xs.is_empty() { p.empty = if d.undated > 0 { "None of these pages has a date" } else { "Every group is hidden" } }
     else if !any { p.empty = "Nothing to work out yet" }
     p.data = move d
+    p.every = apart(p.data)
     if p.empty != "" { p.h = std.num.min(tall, 260.0); return p }
     match s.form {
         .Number => number(mut p, t, inset)
@@ -97,6 +101,25 @@ pub fn lay(t: potion.table.Table, s: potion.chart.Spec, move d: potion.chart.Dat
     }
     p
 }
+
+/// How far apart the bars with something in them are at least.
+priv fn apart(d: potion.chart.Data) -> u64 {
+    let out: u64 = 0
+    let last: Option<u64> = .None
+    for i in 0..d.whole.len() {
+        if d.whole[i].rows.is_empty() { continue }
+        if last is .Some(k) { out = if out == 0 { i - k } else { std.num.min(out, i - k) } }
+        last = .Some(i)
+    }
+    // One alone still leaves the others where they are.
+    std.num.max(if out == 0 { std.num.min(d.whole.len(), 30u64) } else { out }, 1)
+}
+
+/// Half the room of a bar goes past the first and last place, so that those bars are inside too.
+priv fn Plot.lead(p: Plot) -> f32 { (p.every - 1).to_f32() / 2.0 * p.slot }
+
+/// Whether a place on a line of time stands empty. It gets no point and no name.
+priv fn bare(p: Plot, i: u64) -> bool { p.every > 1 && p.data.whole[i].rows.is_empty() }
 
 /// The names of the parts, under the title. Gives where the chart itself can start.
 priv fn legend(mut p: Plot, w: f32) -> f32 needs { potion.layout.Metrics } {
@@ -161,12 +184,15 @@ priv fn put_bars(mut p: Plot, lo: f64, hi: f64) {
     let flat = p.spec.form is .Bar
     let long = (if flat { p.at.w } else { p.at.h }).to_f64()
     let span = hi - lo
-    let thick = std.num.min(p.slot * (if p.slot < 20.0 { 0.75 } else { 0.62 }), if flat { 26.0 } else { 52.0 })
+    // What a bar has, with the empty places around it.
+    let wide = p.slot * p.every.to_f32()
+    let thick = std.num.min(wide * (if wide < 20.0 { 0.75 } else { 0.62 }), if flat { 26.0 } else if p.every > 1 { 24.0 } else { 52.0 })
     for i in 0..p.data.xs.len() {
         p.first.push(p.bars.len())
+        if bare(p, i) { continue }
         let (each, side) = split(p, i)
         // Bars side by side have a little space between them.
-        let one = if side == 1 { thick } else { std.num.max((p.slot * 0.8 - (side - 1).to_f32() * 2.0) / side.to_f32(), 2.0) }
+        let one = if side == 1 { thick } else { std.num.max((wide * 0.8 - (side - 1).to_f32() * 2.0) / side.to_f32(), 2.0) }
         let all = if side == 1 { one } else { one * side.to_f32() + (side - 1).to_f32() * 2.0 }
         let start = i.to_f32() * p.slot + (p.slot - all) / 2.0
         for j in 0..each.len() {
@@ -216,14 +242,18 @@ priv fn upright(mut p: Plot, t: potion.table.Table) needs { potion.layout.Metric
     if ends { for x in p.data.parts { right = std.num.max(right, std.num.min(wide(x.name, PT), 110.0) + 14.0) } }
     let room = std.num.max(p.w - left - right, 40.0)
     let side = if p.data.parts.is_empty() || p.stacked() { 1u64 } else { p.data.parts.len() }
-    let least = if line { 0.0 } else if side == 1 { THIN } else { side.to_f32() * 8.0 + 6.0 }
-    p.slot = std.num.max(room / n.to_f32(), least)
-    p.at = ui.Rect.new(left, top, p.slot * n.to_f32(), h)
-    p.w = std.num.max(p.w, left + p.at.w + right)
+    let timed = if p.spec.x is .Some(g) { t.columns.any({ c => c.id == g.prop && potion.views.dated(c) }) } else { false }
+    // Days are fitted in as far as they can be seen, as one long stretch says more than its pieces.
+    let least = if line { 0.0 } else if side == 1 && timed && p.every == 1 { 3.0 } else if side == 1 { THIN } else { side.to_f32() * 8.0 + 6.0 }
+    if line { p.every = if p.every > 1 { 2 } else { 1 } }
+    p.slot = std.num.max(room / (n + p.every - 1).to_f32(), least / p.every.to_f32())
+    p.at = ui.Rect.new(left + p.lead(), top, p.slot * n.to_f32(), h)
+    let all = p.at.w + p.lead() * 2.0
+    p.w = std.num.max(p.w, left + all + right)
     p.base = top + h - ((0.0 - bottom) / span * h.to_f64()).to_f32()
     for i in 0..ticks.len() {
         let y = top + h - ((ticks[i] - bottom) / span * h.to_f64()).to_f32()
-        p.grid.push(ui.Rect.new(left, y, p.at.w, 1.0))
+        p.grid.push(ui.Rect.new(left, y, all, 1.0))
         p.words.push(Word { text: names[i].clone(), at: ui.Rect.new(0.0, y - 9.0, left - 10.0, 18.0), side: .Right })
     }
     under(mut p, t)
@@ -232,13 +262,17 @@ priv fn upright(mut p: Plot, t: potion.table.Table) needs { potion.layout.Metric
     if side > 1 { return }
     // Values over the bars, when every one of them fits.
     let said: Vec<str> = []
-    for i in 0..n { if n > 60 { return }; let one = total(p, t, i); if wide(one, PT) > p.slot - 4.0 { return }; said.push(move one) }
+    let some: u64 = 0
+    for x in p.data.whole { if !x.rows.is_empty() || p.every == 1 { some += 1 } }
+    if some > 60 { return }
+    let own = p.slot * p.every.to_f32()
+    for i in 0..n { let one = if bare(p, i) { "" } else { total(p, t, i) }; if wide(one, PT) > own - 4.0 { return }; said.push(move one) }
     for i in 0..n {
         let y = p.base
         let v = p.data.whole[i].v ?? 0.0
         for k in p.first[i]..p.first[i + 1] { y = if v < 0.0 { std.num.max(y, p.bars[k].at.y + p.bars[k].at.h) } else { std.num.min(y, p.bars[k].at.y) } }
-        if p.first[i] == p.first[i + 1] { continue }
-        p.words.push(Word { text: said[i].clone(), at: ui.Rect.new(left + i.to_f32() * p.slot, if v < 0.0 { y + 2.0 } else { y - 19.0 }, p.slot, 18.0), side: .Middle, strong: true })
+        if p.first[i] == p.first[i + 1] || said[i] == "" { continue }
+        p.words.push(Word { text: said[i].clone(), at: ui.Rect.new(p.at.x + (i.to_f32() + 0.5) * p.slot - own / 2.0, if v < 0.0 { y + 2.0 } else { y - 19.0 }, own, 18.0), side: .Middle, strong: true })
     }
 }
 
@@ -252,6 +286,19 @@ priv fn under(mut p: Plot, t: potion.table.Table) needs { potion.layout.Metrics 
     let most: f32 = 0.0
     for i in 0..n { let name = axis_name(p.data.xs[i], by); if i < 400 { most = std.num.max(most, wide(name, PT)) }; names.push(move name) }
     // Names in a row can be told from their neighbours, so they are left out before they are cut.
+    if p.every > 1 {
+        // Only what has a bar is named, as far as there is room.
+        let end: f32 = -100.0
+        for i in 0..n {
+            if bare(p, i) { continue }
+            let across = wide(names[i], PT) + 2.0
+            let at = std.num.min(std.num.max(p.at.x + (i.to_f32() + 0.5) * p.slot - across / 2.0, 0.0), std.num.max(p.w - across, 0.0))
+            if at < end + 14.0 { continue }
+            p.words.push(Word { text: names[i].clone(), at: ui.Rect.new(at, p.at.y + p.at.h + 7.0, across, 18.0), side: .Middle })
+            end = at + across
+        }
+        return
+    }
     let need = if lined { std.num.min(most, 120.0) + 14.0 } else { std.num.min(most + 8.0, 46.0) }
     let step: u64 = 1
     while step.to_f32() * p.slot < need && step < n { step += 1 }
@@ -275,6 +322,10 @@ priv fn put_lines(mut p: Plot, bottom: f64, span: f64, ends: bool) needs { potio
         let l = Line { part: if whole { WHOLE } else { k }, tint: if whole { p.spec.tint.clone() } else { p.data.parts[k].tint.clone() } }
         let run: Vec<(f32, f32)> = []
         for i in 0..p.data.xs.len() {
+            // As in Notion, the line goes on over days that nothing happened in.
+            if bare(p, i) && !p.spec.sofar { continue }
+            // As in Notion, the line goes on over days that nothing happened in.
+            if bare(p, i) && !p.spec.sofar { continue }
             let c = if whole { p.data.whole[i].v } else { p.data.cells[i][k].v }
             // Nothing counted is none, but nothing to average is a gap.
             let v = if c is .None && p.spec.adds() && p.spec.each == "" { Option<f64>.Some(0.0) } else { c }
@@ -321,11 +372,11 @@ priv fn thinned(run: [(f32, f32)]) -> Vec<(f32, f32)> {
 priv fn across(mut p: Plot, t: potion.table.Table, inset: bool) needs { potion.layout.Metrics } {
     let n = p.data.xs.len()
     let more: u64 = 0
-    if inset && n > INSET { more = n - INSET; n = INSET; p.data.xs.truncate(n); p.data.whole.truncate(n); if !p.data.cells.is_empty() { p.data.cells.truncate(n) } }
+    if inset && n / p.every > INSET { more = n - INSET * p.every; n = INSET * p.every; p.data.xs.truncate(n); p.data.whole.truncate(n); if !p.data.cells.is_empty() { p.data.cells.truncate(n) } }
     let top = legend(mut p, p.w)
     let side = if p.data.parts.is_empty() || p.stacked() { 1u64 } else { p.data.parts.len() }
     let foot = 28.0 + (if more > 0 { 24.0 } else { 0.0 })
-    p.slot = std.num.max(std.num.min((p.h - top - foot) / n.to_f32(), 46.0), if side == 1 { ROW } else { side.to_f32() * 10.0 + 8.0 })
+    p.slot = std.num.max(std.num.min((p.h - top - foot) / (n + p.every - 1).to_f32(), 46.0), (if p.every > 1 { 24.0 } else if side == 1 { ROW } else { side.to_f32() * 10.0 + 8.0 }) / p.every.to_f32())
     let by = if p.spec.x is .Some(g) { g.by.clone() } else { "" }
     let left: f32 = 0.0
     for i in 0..std.num.min(n, 400u64) { left = std.num.max(left, wide(axis_name(p.data.xs[i], by), PT + 0.5)) }
@@ -338,17 +389,19 @@ priv fn across(mut p: Plot, t: potion.table.Table, inset: bool) needs { potion.l
     let ticks = potion.chart.scale(lo, hi, std.num.min(std.num.max((room / 90.0).to_u64(), 2), 8), p.spec.counts())
     let bottom = ticks[0]
     let span = ticks[ticks.len() - 1] - bottom
-    p.at = ui.Rect.new(left, top, room, p.slot * n.to_f32())
-    p.h = top + p.at.h + foot
+    p.at = ui.Rect.new(left, top + p.lead(), room, p.slot * n.to_f32())
+    let all = p.at.h + p.lead() * 2.0
+    p.h = top + all + foot
     p.base = left + ((0.0 - bottom) / span * room.to_f64()).to_f32()
     for x in ticks {
         let px = left + ((x - bottom) / span * room.to_f64()).to_f32()
-        p.grid.push(ui.Rect.new(px, top, 1.0, p.at.h))
-        p.words.push(Word { text: tick(p, t, x), at: ui.Rect.new(std.num.max(px - 40.0, 0.0), top + p.at.h + 4.0, 80.0 + std.num.min(px - 40.0, 0.0) * 2.0, 18.0), side: .Middle })
+        p.grid.push(ui.Rect.new(px, top, 1.0, all))
+        p.words.push(Word { text: tick(p, t, x), at: ui.Rect.new(std.num.max(px - 40.0, 0.0), top + all + 4.0, 80.0 + std.num.min(px - 40.0, 0.0) * 2.0, 18.0), side: .Middle })
     }
     put_bars(mut p, bottom, bottom + span)
     for i in 0..n {
-        let y = top + i.to_f32() * p.slot + p.slot / 2.0 - 9.0
+        if bare(p, i) { continue }
+        let y = p.at.y + (i.to_f32() + 0.5) * p.slot - 9.0
         p.words.push(Word { text: short(axis_name(p.data.xs[i], by), left - 12.0, PT + 0.5), at: ui.Rect.new(0.0, y, left - 10.0, 18.0), side: .Right, pt: PT + 0.5 })
         if side > 1 || p.first[i] == p.first[i + 1] { continue }
         let end = p.base
@@ -430,8 +483,18 @@ pub fn Plot.hit(p: Plot, x: f32, y: f32) -> Option<(u64, u64)> {
     }
     let flat = p.spec.form is .Bar
     // The names beside and under the bars belong to them.
-    if flat { if y < p.at.y || y >= p.at.y + p.at.h || x < 0.0 || x > p.w { return .None } } else if x < p.at.x || x >= p.at.x + p.at.w || y < p.at.y - 14.0 || y > p.at.y + p.at.h + 26.0 { return .None }
-    let i = std.num.min(((if flat { y - p.at.y } else { x - p.at.x }) / p.slot).to_u64(), p.data.xs.len() - 1)
+    if flat { if y < p.at.y - p.lead() || y >= p.at.y + p.at.h + p.lead() || x < 0.0 || x > p.w { return .None } } else if x < p.at.x - p.lead() || x >= p.at.x + p.at.w + p.lead() || y < p.at.y - 14.0 || y > p.at.y + p.at.h + 26.0 { return .None }
+    let i = std.num.min((std.num.max(if flat { y - p.at.y } else { x - p.at.x }, 0.0) / p.slot).to_u64(), p.data.xs.len() - 1)
+    if p.every > 1 {
+        // The nearest that has something, within the room that is its.
+        let near: Option<u64> = .None
+        for k in 0..p.every / 2 + 1 {
+            if i + k < p.data.xs.len() && !bare(p, i + k) { near = .Some(i + k); break }
+            if k <= i && !bare(p, i - k) { near = .Some(i - k); break }
+        }
+        let .Some(k) = near else { return .None }
+        i = k
+    }
     let part = WHOLE
     if p.spec.form is .Line {
         let near: f32 = 16.0

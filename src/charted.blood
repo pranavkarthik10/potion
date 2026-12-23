@@ -34,7 +34,7 @@ pub fn table(n: u64) -> potion.table.Table {
     for i in 0..n {
         let k = std.hash.xxh64("order $i", 7)
         let wave = if i * 9 / std.num.max(n, 1) % 3 == 1 { 3u64 } else { 1 }
-        t.rows.push(potion.table.Row { id: "r$i", made: 1000 + i.to_i64(), cells: [
+        t.rows.push(potion.table.Row { id: "r$i", made: 100000 - i.to_i64(), cells: [
             "Order ${i + 1}", st[k % 7].clone(), ki[k / 7 % 5].clone(), if k % 13 == 0 { "" } else { "${(k / 35 % 90 + 10) * wave}" }
             if k % 17 == 0 { "" } else { potion.views.iso(from + (i * 540 / std.num.max(n, 1)).to_i64()) }, ci[k / 131 % 11].clone()
         ] })
