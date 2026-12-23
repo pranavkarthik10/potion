@@ -103,8 +103,7 @@ pub fn part(mut s: potion.app.State) -> bool needs { potion.layout.Metrics, poti
     s.tabs = potion.strip.Tabs {}
     s.pop = .None
     s.previews = Map.new()
-    s.pics = Map.new()
-    s.pics_size = 0
+    s.clear_pics()
     s.past = []
     s.ahead = []
     let theirs = s.lib.live.contains(s.open)

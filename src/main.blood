@@ -108,14 +108,24 @@ priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.
             bench.think.push(potion.when.now().ns - bench.began)
             r.invalidate_all()
         }
+        // Release renderer image slots queued by sign-out or eviction.
+        if !s.pics_drop.is_empty() {
+            let drop = std.mem.take(mut s.pics_drop)
+            r.with_window(ui.app.MAIN) { mut w => for old in drop { w.release_image(old) } }
+        }
         // Pictures that have arrived go to the window, which hands back what to draw them by.
         loop {
             let .Some(p) = potion.mac.Mac.pic_next() else { break }
             if p.w == 0 || p.px.len() != p.w * p.h * 4 { continue }
+            s.make_pic_room(p.key, p.px.len(), potion.app.MAX_PICS, potion.app.MAX_PIC_BYTES)
+            let drop = std.mem.take(mut s.pics_drop)
             let id = ui.ImageId.none()
-            r.with_window(ui.app.MAIN) { mut w => id = w.upload_image(p.px, p.w, p.h) }
-            s.pics_size += p.px.len()
-            let _ = s.pics.put(p.key.clone(), potion.app.Pic { id, w: p.w.to_f32(), h: p.h.to_f32() })
+            r.with_window(ui.app.MAIN) { mut w =>
+                for old in drop { w.release_image(old) }
+                id = w.upload_image(p.px, p.w, p.h)
+            }
+            if id.is_none() { continue }
+            s.put_pic(p.key, id, p.w.to_f32(), p.h.to_f32(), p.px.len())
             r.invalidate_all()
         }
         let at = provide { potion.layout.Metrics.Live(s.host) } { caret_rect(s) }

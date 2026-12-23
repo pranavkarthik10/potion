@@ -48,7 +48,11 @@ pub enum Msg {
 pub struct Row { pub head: str = "", pub key: str = "", pub more: bool = false, pub note: u64 = 0, pub y: f32 = 0.0, pub h: f32 = 0.0, pub deep: u64 = 0, pub kids: bool = false, pub unfolded: bool = false }
 
 /// A picture the window has, and its size.
-pub struct Pic { pub id: ui.ImageId, pub w: f32, pub h: f32 }
+pub struct Pic { pub id: ui.ImageId, pub w: f32, pub h: f32, pub used: u64 = 0, pub bytes: u64 = 0 }
+
+/// Renderer texture slots kept below the 256-slot Metal limit, and memory budget for uploaded pixels.
+pub const MAX_PICS: u64 = 220
+pub const MAX_PIC_BYTES: u64 = 160_000_000
 
 @derive(Copy, Eq)
 pub enum Drag {
@@ -124,6 +128,8 @@ pub struct State {
     pub opened: Map<str, bool> = Map.new()
     pub pics: Map<str, Pic> = Map.new()
     pub pics_size: u64 = 0
+    pics_tick: u64 = 0
+    pub pics_drop: Vec<ui.ImageId> = []
     asked: Map<str, bool> = Map.new()
     pics_due: bool = true
 
@@ -832,17 +838,85 @@ pub fn picture_url(url: str, block: str, space: str) -> str {
 }
 
 pub fn State.ask_pic(mut s: State, url: str, block: str, space: str, max: f32, crop: f32, at: f32) needs { potion.mac.Mac } {
-    if url == "" || !(url.contains("/") || url.contains(":")) || s.asked.contains(url) { return }
+    if url == "" || !(url.contains("/") || url.contains(":")) { return }
+    if s.pics.lookup(url) is .Some(p) {
+        s.pics_tick += 1
+        let q = p.clone()
+        q.used = s.pics_tick
+        let _ = s.pics.put(url.clone(), move q)
+        return
+    }
+    if s.asked.contains(url) { return }
     let _ = s.asked.put(url.clone(), true)
     potion.mac.Mac.pic(picture_url(url, block, space), url, max, crop, at)
+}
+
+/// Drops every cached picture and queues its renderer slot for release.
+pub fn State.clear_pics(mut s: State) {
+    let seen = Map.new<u32, bool>()
+    for p in s.pics.values_view() {
+        if !p.id.is_none() && !seen.contains(p.id.raw) {
+            let _ = seen.put(p.id.raw, true)
+            s.pics_drop.push(p.id)
+        }
+    }
+    s.pics = Map.new()
+    s.asked = Map.new()
+    s.pics_size = 0
+}
+
+/// Makes room for a picture under `max_slots` and `max_bytes`, queueing evicted slots in `pics_drop`.
+pub fn State.make_pic_room(mut s: State, key: str, need_bytes: u64, max_slots: u64, max_bytes: u64) {
+    if s.pics.lookup(key) is .Some(old) {
+        let _ = s.pics.remove(key)
+        if !old.id.is_none() && !s.pics.values_view().any({ x => x.id.raw == old.id.raw }) {
+            s.pics_size = if s.pics_size > old.bytes { s.pics_size - old.bytes } else { 0 }
+            s.pics_drop.push(old.id)
+        }
+    }
+    loop {
+        // Distinct renderer slots and each slot's latest use across any aliased keys.
+        let latest = Map.new<u32, u64>()
+        let sizes = Map.new<u32, u64>()
+        for p in s.pics.values_view() {
+            if p.id.is_none() { continue }
+            let prev = latest.lookup(p.id.raw) ?? 0
+            if !latest.contains(p.id.raw) || p.used > prev { let _ = latest.put(p.id.raw, p.used) }
+            if !sizes.contains(p.id.raw) { let _ = sizes.put(p.id.raw, p.bytes) }
+        }
+        let slots = latest.len()
+        if slots == 0 || (slots < max_slots && s.pics_size + need_bytes <= max_bytes) { break }
+        let victim: u32 = 0
+        let oldest: u64 = 0
+        let found = false
+        for raw in latest.keys() {
+            let u = latest.lookup(raw) ?? 0
+            if !found || u < oldest { victim = raw; oldest = u; found = true }
+        }
+        if !found { break }
+        let drop_keys: Vec<str> = []
+        for k in s.pics.keys() {
+            if s.pics.get_view(k) is .Some(p) && p.id.raw == victim { drop_keys.push(k.clone()) }
+        }
+        for k in drop_keys { let _ = s.pics.remove(k); let _ = s.asked.remove(k) }
+        let sz = sizes.lookup(victim) ?? 0
+        s.pics_size = if s.pics_size > sz { s.pics_size - sz } else { 0 }
+        s.pics_drop.push(ui.ImageId { raw: victim })
+    }
+}
+
+/// Records a newly uploaded renderer image, ignoring invalid handles.
+pub fn State.put_pic(mut s: State, key: str, id: ui.ImageId, w: f32, h: f32, bytes: u64) {
+    if id.is_none() { return }
+    s.pics_tick += 1
+    s.pics_size += bytes
+    let _ = s.pics.put(key.clone(), Pic { id, w, h, used: s.pics_tick, bytes })
 }
 
 /// Asks for every picture on show that isn't here yet.
 priv fn State.want_pics(mut s: State) needs { potion.mac.Mac } {
     s.pics_due = false
     if !s.signed_in && s.net.user == "" { return }
-    // Start again rather than keep every picture of the day.
-    if s.pics_size > 160_000_000 { s.pics = Map.new(); s.asked = Map.new(); s.pics_size = 0 }
     let icons: Vec<(str, str, str)> = []
     let seen: Vec<str> = []
     for r in s.rows { if r.head == "" { seen.push(s.lib.notes[r.note].id.clone()) } }
