@@ -524,6 +524,10 @@ priv fn pieces_in(ix: Index, c: std.json.Cursor) -> Vec<Piece> fails { std.json.
                     }
                     else if what == "u" { p.text = "@${match ix.users.lookup(d.as_str()?) { .Some(u) => ix.recs[u].name.clone(), .None => "someone" }}" }
                     else if what == "d" { p.text = date_text(d)? }
+                    else if what == "plc" {
+                        let place = d.str_or("name", "")?
+                        p.text = if place != "" { move place } else { d.str_or("address", "")? }
+                    }
                     else if what == "lm" {
                         let href = d.str_or("href", "")?
                         let title = d.str_or("title", "")?

@@ -30,7 +30,9 @@ Notion app's own login is never read. Edits are sent as small changes to single 
 columns, and wait in `.notion.json` in the notes folder when there is no connection. The open page is
 read again every ten seconds.
 
-Not editable here: pictures, files, relations, formulas and people. They are shown or left alone, and
+Every kind of property can be read, and all but files, places and buttons can be edited, in the table
+and at the top of a row's page. Not editable here: pictures, files, places, buttons, and formulas that
+use Notion's newer pieces. They are shown or left alone, and
 **Open in Notion** in the … menu takes you there. If the same block is changed in both places at once,
 the later change wins. Emptying the Trash has to be done in Notion.
 
@@ -45,6 +47,14 @@ Neither the file nor the private API is documented by Notion, so an update could
 | `src/store.blood` | The notes folder |
 | `src/notion.blood` | Reading Notion's records |
 | `src/shape.blood`, `src/emoji.blood` | Columns, callouts, toggles and tables in a page; finding emoji |
+| `src/props.blood`, `src/moment.blood`, `src/figures.blood` | What each kind of property is; dates; numbers and calculations |
+| `src/columns.blood`, `src/base.blood` | Changing columns and choices; changing any database, open or not, with Undo |
+| `src/reckon.blood`, `src/formula.blood`, `src/arith.blood`, `src/pattern.blood`, `src/recipe.blood` | Working out rollups and formulas, and how they are written down |
+| `src/dbread.blood`, `src/dbpush.blood` | Reading a database's properties; turning edits to them into Notion's operations |
+| `src/values.blood` | Drawing a property's value |
+| `src/pop.blood`, `src/poplines.blood`, `src/days.blood`, `src/popview.blood` | The lists and calendar that edit a property |
+| `src/panel.blood`, `src/panelview.blood` | The properties at the top of a row's page |
+| `src/drive.blood`, `src/sample.blood` | Playing clicks and keys from a script; the sample database for tests and pictures |
 | `src/bench.blood` | Timing |
 | `src/push.blood` | Turning an edit into Notion's operations |
 | `src/sync.blood` | Talking to Notion's servers |

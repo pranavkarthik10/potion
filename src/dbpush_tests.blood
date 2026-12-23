@@ -154,6 +154,20 @@ test "an untouched database has nothing to send, whatever is in it" {
     assert potion.push.table(mut mk, x, t, "me", 9).ops.is_empty()
 }
 
+test "a place shows its name, or its address, and is left alone" {
+    let w = World {}
+    w.schema = "{\"title\":{\"name\":\"Name\",\"type\":\"title\"},\"lo\":{\"name\":\"Where\",\"type\":\"location\"}}"
+    w.shown.push(("title", "{\"property\":\"title\",\"visible\":true}"))
+    w.shown.push(("lo", "{\"property\":\"lo\",\"visible\":true}"))
+    let _ = w.pages.put("00000000-0000-4000-8000-000000000001", Page { made: 1, props: "{\"lo\":[[\"‣\",[[\"plc\",{\"lat\":1.5,\"lon\":2,\"name\":\"The Pier\",\"address\":\"1 Sea Rd\"}]]]]}" })
+    let _ = w.pages.put("00000000-0000-4000-8000-000000000002", Page { made: 2, props: "{\"lo\":[[\"‣\",[[\"plc\",{\"lat\":1.5,\"lon\":2,\"address\":\"1 Sea Rd\"}]]]]}" })
+    let x = w.read()
+    let t = table_of(x)
+    assert t.columns[1].locked && t.rows[0].cells[1] == "The Pier" && t.rows[1].cells[1] == "1 Sea Rd"
+    let mk = potion.push.Maker { seed: 3 }
+    assert potion.push.table(mut mk, x, t, "me", 9).ops.is_empty()
+}
+
 test "one changed cell sends that cell only" {
     let x = sample().read()
     let t = table_of(x)
