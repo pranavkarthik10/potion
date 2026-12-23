@@ -1,0 +1,375 @@
+/// The tabs of a database and the menus behind its buttons. A menu is made together with what each
+/// of its lines does, so what a line does can be tried without the menu.
+namespace potion.tabs
+
+pub enum Act {
+    Nothing
+    Pick(str), Make(str), Rename, Copy, Delete, Move(bool)
+    Layout(str), Show { id: str, on: bool }, ShowAll(bool), Wrap(bool), Cover(str), Size(str), DateBy(str)
+    SortBy { id: str, down: bool }, Unsort(str)
+    GroupBy(str), HideGroup { key: str, on: bool }, HideEmpty(bool)
+    /// A new filter on a column: what it asks, and the kind and words of its value.
+    Filter { id: str, ask: str, kind: str, text: str }
+    /// The same, once the value has been typed or a day picked.
+    FilterAsk(str)
+    RuleAsk { at: u64, ask: str }, RuleValue { at: u64, kind: str, text: str }, RuleType(u64), RuleDrop(u64)
+}
+
+pub struct Menu { pub spec: str = "", pub acts: Vec<Act> = [] }
+
+priv fn Menu.add(mut m: Menu, move a: Act, name: str, symbol: str, on: bool) {
+    m.acts.push(move a)
+    potion.cmd.line(mut m.spec, m.acts.len().to_i32(), if on { "c" } else { "" }, "", name, symbol)
+}
+priv fn Menu.off(mut m: Menu, name: str) { potion.cmd.line(mut m.spec, 0, "d", "", name, "") }
+priv fn Menu.open(mut m: Menu, name: str) { m.spec.push(">${name.replace("|", "/").replace("\n", " ")}\n") }
+priv fn Menu.close(mut m: Menu) { m.spec.push("<\n") }
+priv fn Menu.rule(mut m: Menu) { if m.spec != "" && !m.spec.ends_with("-\n") { m.spec.push("-\n") } }
+
+pub fn Menu.pick(m: Menu, n: i32) -> Act { if n > 0 && n.to_u64() <= m.acts.len() { m.acts[n.to_u64() - 1].clone() } else { .Nothing } }
+
+priv fn symbol_of(c: potion.table.Column) -> str { if potion.views.many(c) { "list.bullet" } else { potion.grid.kind_symbol(c.kind) } }
+
+// ---- the menus
+
+pub fn makes() -> Menu {
+    let m = Menu {}
+    for w in potion.views.shapes() { m.add(.Make(w.clone()), potion.views.shape_name(w), potion.views.symbol(w), false) }
+    m
+}
+
+/// Everything about the view on show.
+pub fn settings(t: potion.table.Table, k: u64) -> Menu {
+    let v = t.views[k]
+    let p = v.plan()
+    let m = Menu {}
+    m.add(.Rename, "Rename…", "pencil", false)
+    m.open("Layout")
+    for w in potion.views.shapes() { m.add(.Layout(w.clone()), potion.views.shape_name(w), potion.views.symbol(w), v.wire == w) }
+    m.close()
+    m.open("Properties")
+    let on: Vec<u64> = []
+    for (c, _w, _r) in p.columns(t) { on.push(c) }
+    for c in 1..t.columns.len() { let col = t.columns[c]; let has = on.contains(c); m.add(.Show { id: col.id.clone(), on: !has }, col.name, symbol_of(col), has) }
+    if t.columns.len() > 1 { m.rule(); m.add(.ShowAll(true), "Show All", "eye", false); m.add(.ShowAll(false), "Hide All", "eye.slash", false) }
+    m.close()
+    match p.shape {
+        .Table => { let wrapped = p.wrap || (!p.props.is_empty() && p.props.all({ x => x.wrap })); m.add(.Wrap(!wrapped), "Wrap All Columns", "text.append", wrapped) }
+        .Gallery | .Board => {
+            m.open("Card Preview")
+            m.add(.Cover("none"), "None", "", p.cover == "" || p.cover == "none")
+            m.add(.Cover("page_cover"), "Page Cover", "", p.cover == "page_cover")
+            m.add(.Cover("page_content"), "Page Content", "", p.cover == "page_content")
+            for c in t.columns { if c.wire == "file" { m.add(.Cover("property:${c.id}"), c.name, "", p.cover == "property:${c.id}") } }
+            m.close()
+            if p.shape is .Gallery { m.open("Card Size"); for (w, name) in [("small", "Small"), ("medium", "Medium"), ("large", "Large")] { m.add(.Size(w.clone()), name, "", p.size == w) }; m.close() }
+        }
+        .Calendar | .Timeline => {
+            m.open("Show By")
+            for c in t.columns { if potion.views.dated(c) { m.add(.DateBy(c.id.clone()), c.name, symbol_of(c), c.id == p.date) } }
+            m.close()
+        }
+        _ => {}
+    }
+    if !(p.shape is .Calendar | .Timeline) {
+        m.open("Group")
+        let by = if p.group is .Some(g) { g.prop.clone() } else { "" }
+        if !(p.shape is .Board) { m.add(.GroupBy(""), "None", "", by == "") }
+        for c in t.columns { if c.id != "title" && (!c.locked || potion.views.dated(c)) { m.add(.GroupBy(c.id.clone()), c.name, symbol_of(c), c.id == by) } }
+        m.close()
+        if p.group is .Some(g) { m.add(.HideEmpty(!g.hide_empty), "Hide Empty Groups", "", g.hide_empty) }
+    }
+    m.open("Filter"); filter_lines(mut m, t, v); m.close()
+    m.open("Sort"); sort_lines(mut m, t, p); m.close()
+    m.rule()
+    m.add(.Move(false), "Move Tab Left", "arrow.left", false)
+    m.add(.Move(true), "Move Tab Right", "arrow.right", false)
+    m.add(.Copy, "Duplicate View", "plus.square.on.square", false)
+    m.add(.Delete, "Delete View…", "trash", false)
+    m
+}
+
+pub fn filters(t: potion.table.Table, k: u64) -> Menu { let m = Menu {}; filter_lines(mut m, t, t.views[k]); m }
+pub fn sorts(t: potion.table.Table, k: u64) -> Menu { let m = Menu {}; sort_lines(mut m, t, t.views[k].plan()); m }
+
+priv fn sort_lines(mut m: Menu, t: potion.table.Table, p: potion.views.Plan) {
+    for s in p.sorts {
+        let c = t.columns.find_index({ k => k.id == s.prop })
+        m.open("${if c is .Some(i) { t.columns[i].name.clone() } else { "A property only Notion shows" }} ${if s.down { "↓" } else { "↑" }}")
+        if !(c is .None) { m.add(.SortBy { id: s.prop.clone(), down: false }, "Ascending", "arrow.up", !s.down); m.add(.SortBy { id: s.prop.clone(), down: true }, "Descending", "arrow.down", s.down) }
+        m.add(.Unsort(s.prop.clone()), "Remove Sort", "trash", false)
+        m.close()
+    }
+    m.rule()
+    m.open(if p.sorts.is_empty() { "Sort By" } else { "Add Sort" })
+    for c in t.columns { if !p.sorts.any({ s => s.prop == c.id }) { m.add(.SortBy { id: c.id.clone(), down: false }, c.name, symbol_of(c), false) } }
+    m.close()
+    if p.sorts.len() > 1 { m.add(.Unsort(""), "Remove All Sorts", "trash", false) }
+}
+
+priv fn filter_lines(mut m: Menu, t: potion.table.Table, v: potion.views.View) {
+    let rules = potion.alter.rules(v)
+    for i in 0..rules.len() {
+        let r = rules[i]
+        m.open(potion.alter.tell(t, r.node))
+        let c = t.columns.find_index({ k => k.id == r.node.prop })
+        if !r.whole && c is .Some(n) {
+            let col = t.columns[n]
+            for (ask, name) in potion.alter.asks(col) { m.add(.RuleAsk { at: i, ask: ask.clone() }, name, "", ask == r.node.ask) }
+            if r.node.ask != "is_empty" && r.node.ask != "is_not_empty" {
+                m.rule()
+                for (kind, text, name) in values(col, r.node.ask) { m.add(.RuleValue { at: i, kind: kind.clone(), text: text.clone() }, name, "", r.node.want.any({ w => w.text == text })) }
+                if typed(col) { m.add(.RuleType(i), if potion.views.dated(col) { "Pick a Date…" } else { "Change Value…" }, "", false) }
+            }
+            m.rule()
+        } else if r.whole { m.off("Its parts can be changed in Notion") }
+        m.add(.RuleDrop(i), "Delete Filter", "trash", false)
+        m.close()
+    }
+    m.rule()
+    m.open("Add Filter")
+    for c in t.columns {
+        let vs = values(c, first_ask(c))
+        if vs.is_empty() { m.add(.FilterAsk(c.id.clone()), "${c.name}…", symbol_of(c), false); continue }
+        m.open(c.name)
+        new_lines(mut m, c)
+        m.close()
+    }
+    m.close()
+}
+
+priv fn first_ask(c: potion.table.Column) -> str { let (a, _n) = potion.alter.asks(c)[0].clone(); a }
+
+/// Whether a value is typed, or a day picked, rather than chosen from a list.
+priv fn typed(c: potion.table.Column) -> bool { !(c.kind is .Select | .Check) && !potion.views.many(c) }
+
+/// The values a filter can be given from a list, as `(kind, value, name)`.
+priv fn values(c: potion.table.Column, ask: str) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    if c.kind is .Check { return [("exact", "true", "Checked"), ("exact", "false", "Unchecked")] }
+    if c.kind is .Select || potion.views.many(c) { for o in c.options { out.push((if c.wire == "status" { "is_option" } else { "exact" }, o.name.clone(), o.name.clone())) }; return out }
+    if potion.views.dated(c) {
+        if ask == "date_is_within" { return [("relative", "the_past_week", "The past week"), ("relative", "the_past_month", "The past month"), ("relative", "the_past_year", "The past year"), ("relative", "this_week", "This week"), ("relative", "the_next_week", "The next week"), ("relative", "the_next_month", "The next month"), ("relative", "the_next_year", "The next year")] }
+        return [("relative", "today", "Today"), ("relative", "tomorrow", "Tomorrow"), ("relative", "yesterday", "Yesterday"), ("relative", "one_week_ago", "One week ago"), ("relative", "one_week_from_now", "One week from now"), ("relative", "one_month_ago", "One month ago"), ("relative", "one_month_from_now", "One month from now")]
+    }
+    out
+}
+
+priv fn new_lines(mut m: Menu, c: potion.table.Column) {
+    let ask = first_ask(c)
+    for (kind, text, name) in values(c, ask) { m.add(.Filter { id: c.id.clone(), ask: ask.clone(), kind: kind.clone(), text: text.clone() }, name, "", false) }
+    if potion.views.dated(c) {
+        m.rule()
+        for (kind, text, name) in values(c, "date_is_within") { m.add(.Filter { id: c.id.clone(), ask: "date_is_within", kind: kind.clone(), text: text.clone() }, name, "", false) }
+        m.rule()
+    }
+    if typed(c) { m.add(.FilterAsk(c.id.clone()), if potion.views.dated(c) { "Pick a Date…" } else { "Contains…" }, "", false) }
+    if !(c.kind is .Check) {
+        m.rule()
+        m.add(.Filter { id: c.id.clone(), ask: "is_empty", kind: "", text: "" }, "Is Empty", "", false)
+        m.add(.Filter { id: c.id.clone(), ask: "is_not_empty", kind: "", text: "" }, "Is Not Empty", "", false)
+    }
+}
+
+// ---- pressing
+
+/// A button of the bar, or a tab. `x`, `y` is where its menu goes, in the window.
+pub fn press(mut s: potion.app.State, p: potion.face.Press, right: bool, x: f32, y: f32, mut c: ui.Cmds<potion.app.Msg>)
+    needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if p is .New { potion.grid.run(mut s, potion.cmd.ADD_ROW, mut c); return }
+    if s.edit is .Some(_) { potion.grid.commit(mut s); s.arrange() }
+    let viewed = potion.grid.view_at(s)
+    if p is .Tab(k) {
+        if viewed is .None { potion.grid.run(mut s, if k == 0 { potion.cmd.GRID } else { potion.cmd.BOARD }, mut c); return }
+        // The open tab gives its menu when it is clicked again.
+        if viewed != .Some(k) { show(mut s, k); if !right { return }; s.arrange() }
+    }
+    if p is .More {
+        let m = Menu {}
+        for k in potion.alter.tabs(s.desk.t, home(s)) { let v = s.desk.t.views[k]; m.add(.Pick(v.id.clone()), v.title(), potion.views.symbol(v.wire), viewed == .Some(k)) }
+        act(mut s, m.pick(potion.mac.Mac.menu(m.spec, x, y)), x, y)
+        return
+    }
+    if s.frozen() { return }
+    if viewed is .None {
+        // One kept on this Mac gets views the first time they are asked for.
+        if s.is_notion() { s.notice = "Potion is still loading this database’s views."; return }
+        s.desk.mark()
+        potion.alter.begin(mut s.desk.t, mut s.net.maker)
+        s.arrange()
+    }
+    let .Some(k) = potion.grid.view_at(s) else { return }
+    let m = match p { .Add => makes(), .Filter => filters(s.desk.t, k), .Sort => sorts(s.desk.t, k), _ => settings(s.desk.t, k) }
+    act(mut s, m.pick(potion.mac.Mac.menu(m.spec, x, y)), x, y)
+}
+
+/// The block whose tabs are shown.
+pub fn home(s: potion.app.State) -> str { s.home_of(s.hub.inner) }
+
+/// Shows a view.
+pub fn show(mut s: potion.app.State, k: u64) needs { std.sys.Fs } {
+    let id = s.desk.t.views[k].id.clone()
+    s.pick_tab(home(s), id)
+    s.cell = (0, 0)
+    s.mark = (0, 0)
+    if s.hub.inner == "" { s.scroll = 0.0; s.sx = 0.0 } else { let _ = s.hub.slid.remove(s.hub.inner) }
+}
+
+/// Asks for the value of a new filter on a column.
+pub fn new_filter(mut s: potion.app.State, c: u64, x: f32, y: f32) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let col = s.desk.t.columns[c].clone()
+    if values(col, first_ask(col)).is_empty() { act(mut s, .FilterAsk(col.id.clone()), x, y); return }
+    let m = Menu {}
+    new_lines(mut m, col)
+    act(mut s, m.pick(potion.mac.Mac.menu(m.spec, x, y)), x, y)
+}
+
+pub fn hide_group(mut s: potion.app.State, key: str, on: bool) {
+    let .Some(k) = potion.grid.view_at(s) else { return }
+    let all: Vec<str> = []
+    if s.face() is .Some(f) { for g in f.groups { all.push(g.key.clone()) }; for g in f.hidden { all.push(g.key.clone()) } }
+    let v = s.desk.t.views[k].clone()
+    potion.alter.hide(s.desk.t, mut v, all, key, on)
+    potion.grid.change_view(mut s, v)
+}
+
+/// Whether one group can be hidden: those that are choices, ticks or words. Notion writes days and people in its own way.
+pub fn hides(s: potion.app.State) -> bool {
+    let .Some(f) = s.face() else { return false }
+    let .Some(g) = f.plan.group else { return false }
+    let .Some(c) = s.desk.t.columns.find_index({ k => k.id == g.prop }) else { return false }
+    let col = s.desk.t.columns[c]
+    f.view is .Some(_) && g.by != "group" && (col.kind is .Select | .Check || potion.views.many(col))
+}
+
+/// What is typed or picked for a filter on a column.
+priv fn value_for(mut s: potion.app.State, c: potion.table.Column, had: str) -> Option<str> needs { potion.mac.Mac } {
+    if potion.views.dated(c) { return match potion.mac.Mac.date(had) { .Set(d) => .Some(d.clone()), _ => .None } }
+    let .Some(text) = potion.mac.Mac.ask("Filter by ${c.name}", "", had, "Filter") else { return .None }
+    let t = text.trim()
+    if t == "" { return .None }
+    if c.kind is .Number { if potion.table.number(t) is .None { s.notice = "“$t” isn’t a number."; return .None }; return .Some(t.replace(",", "")) }
+    .Some(move t)
+}
+
+/// Does what a line of a menu says, as one step of undo.
+pub fn act(mut s: potion.app.State, move a: Act, x: f32, y: f32) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(k) = potion.grid.view_at(s) else { return }
+    let v = s.desk.t.views[k].clone()
+    let t = s.desk.t.clone()
+    let home = home(s)
+    match move a {
+        .Nothing => return
+        .Pick(id) => { if t.views.find_index({ o => o.id == id }) is .Some(n) { show(mut s, n) }; return }
+        .Make(wire) => {
+            let why = potion.alter.lacks(t, wire)
+            if why != "" { s.notice = move why; return }
+            s.desk.mark()
+            let id = s.net.maker.uuid()
+            let n = potion.alter.add(mut s.desk.t, id, v.home, wire)
+            show(mut s, n)
+            return
+        }
+        .Copy => { s.desk.mark(); let id = s.net.maker.uuid(); let n = potion.alter.copy(mut s.desk.t, k, id); show(mut s, n); return }
+        .Rename => { if potion.mac.Mac.ask("Rename View", "", v.title(), "Rename") is .Some(name) { rename(mut s, name) }; return }
+        .Delete => {
+            if potion.alter.tabs(t, home).len() < 2 { s.notice = "A database needs at least one view."; return }
+            if potion.mac.Mac.confirm("Delete the view “${v.title()}”?", "Its rows stay in the database. You can undo this.", "Delete") { delete(mut s) }
+            return
+        }
+        .Move(right) => { s.desk.mark(); let n = potion.alter.slide(mut s.desk.t, k, right); show(mut s, n); return }
+        .Layout(wire) => {
+            let why = potion.alter.lacks(t, wire)
+            if why != "" { s.notice = move why; return }
+            if wire == v.wire { return }
+            s.desk.mark()
+            potion.alter.turn(mut s.desk.t, k, wire)
+            show(mut s, k)
+            return
+        }
+        .Show { id, on } => potion.alter.show(t, mut v, id, on)
+        .ShowAll(on) => for c in 1..t.columns.len() { potion.alter.show(t, mut v, t.columns[c].id.clone(), on) }
+        .Wrap(on) => potion.alter.wrap(mut v, on)
+        .Cover(from) => cover(mut v, from)
+        .Size(size) => potion.alter.format(mut v, if v.wire == "board" { "board_cover_size" } else { "gallery_cover_size" }, potion.tree.words(size))
+        .DateBy(id) => potion.alter.query(mut v, if v.wire == "timeline" { "timeline_by" } else { "calendar_by" }, potion.tree.words(id))
+        .SortBy { id, down } => potion.alter.sort(mut v, id, down)
+        .Unsort(id) => potion.alter.unsort(mut v, id)
+        .GroupBy(id) => potion.alter.group(t, mut v, id)
+        .HideEmpty(on) => { let key = if v.wire == "board" { "board_columns_by" } else { "collection_group_by" }; let g = potion.tree.parse(v.format).at(key); g.set("hideEmptyGroups", .Yes(on)); potion.alter.format(mut v, key, move g) }
+        .HideGroup { key, on } => { hide_group(mut s, key, on); return }
+        .Filter { id, ask, kind, text } => {
+            let .Some(c) = t.columns.find_index({ o => o.id == id }) else { return }
+            let rule = s.net.maker.uuid()
+            if ask == "is_empty" || ask == "is_not_empty" { potion.alter.filter(mut v, rule, t.columns[c], ask, []) } else { potion.alter.filter(mut v, rule, t.columns[c], ask, [(kind.clone(), text.clone())]) }
+        }
+        .FilterAsk(id) => {
+            let .Some(c) = t.columns.find_index({ o => o.id == id }) else { return }
+            let col = t.columns[c].clone()
+            let .Some(text) = value_for(mut s, col, "") else { return }
+            let rule = s.net.maker.uuid()
+            potion.alter.filter(mut v, rule, col, first_ask(col), [("exact", text.clone())])
+        }
+        .RuleDrop(i) => { let rs = potion.alter.rules(v); if i < rs.len() { potion.alter.refilter(mut v, rs[i], .None) } }
+        .RuleAsk { at, ask } => {
+            let rs = potion.alter.rules(v)
+            if at >= rs.len() { return }
+            let .Some(c) = t.columns.find_index({ o => o.id == rs[at].node.prop }) else { return }
+            let keep: Vec<(str, str)> = []
+            // "Within" takes a span and the others a day, so the value goes when that changes.
+            let same = (ask == "date_is_within") == (rs[at].node.ask == "date_is_within")
+            if ask != "is_empty" && ask != "is_not_empty" { for w in rs[at].node.want { if same && w.text != "custom" { keep.push((w.kind.clone(), w.text.clone())) } } }
+            if keep.is_empty() && ask == "date_is_within" { keep.push(("relative", "the_past_week")) }
+            potion.alter.retest(mut v, rs[at], t.columns[c], ask, keep)
+        }
+        .RuleValue { at, kind, text } => {
+            let rs = potion.alter.rules(v)
+            if at >= rs.len() { return }
+            let .Some(c) = t.columns.find_index({ o => o.id == rs[at].node.prop }) else { return }
+            let next: Vec<(str, str)> = []
+            let had = false
+            // Choices are ticked on and off; the rest have one value.
+            if t.columns[c].kind is .Select || potion.views.many(t.columns[c]) { for w in rs[at].node.want { if w.text == text { had = true } else { next.push((w.kind.clone(), w.text.clone())) } } }
+            if !had { next.push((kind.clone(), text.clone())) }
+            potion.alter.retest(mut v, rs[at], t.columns[c], rs[at].node.ask, next)
+        }
+        .RuleType(at) => {
+            let rs = potion.alter.rules(v)
+            if at >= rs.len() { return }
+            let .Some(c) = t.columns.find_index({ o => o.id == rs[at].node.prop }) else { return }
+            let col = t.columns[c].clone()
+            let had = if rs[at].node.want.is_empty() || rs[at].node.want[0].kind == "relative" { "" } else { rs[at].node.want[0].text.clone() }
+            let .Some(text) = value_for(mut s, col, had) else { return }
+            // A day can't be "within"; it is on that day.
+            let ask = if rs[at].node.ask == "date_is_within" { "date_is" } else { rs[at].node.ask.clone() }
+            potion.alter.retest(mut v, rs[at], col, ask, [("exact", text.clone())])
+        }
+    }
+    let _ = (x, y)
+    potion.grid.change_view(mut s, v)
+}
+
+pub fn rename(mut s: potion.app.State, name: str) {
+    let .Some(k) = potion.grid.view_at(s) else { return }
+    let v = s.desk.t.views[k].clone()
+    if name.trim() == "" { return }
+    v.name = name.trim()
+    potion.grid.change_view(mut s, v)
+}
+
+/// Takes the view on show away, and shows the one before it.
+pub fn delete(mut s: potion.app.State) needs { std.sys.Fs } {
+    let .Some(k) = potion.grid.view_at(s) else { return }
+    s.desk.mark()
+    if !potion.alter.drop(mut s.desk.t, k) { return }
+    let mine = potion.alter.tabs(s.desk.t, home(s))
+    let to = mine[0]
+    for n in mine { if n < k { to = n } }
+    show(mut s, to)
+}
+
+priv fn cover(mut v: potion.views.View, from: str) {
+    let c = potion.tree.object()
+    if from.starts_with("property:") { c.set("type", potion.tree.words("property")); c.set("property", potion.tree.words(from[9..].clone())) } else { c.set("type", potion.tree.words(from)) }
+    potion.alter.format(mut v, if v.wire == "board" { "board_cover" } else { "gallery_cover" }, move c)
+}

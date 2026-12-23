@@ -1,0 +1,569 @@
+/// A database laid out in one of its views: where its tabs, columns, rows, cards and days are.
+/// Its top left is 0, 0, whether it fills the window or sits in a page.
+namespace potion.face
+
+pub const HEAD: f32 = 32.0
+pub const LINE: f32 = 32.0
+pub const TEXT: f32 = 20.0
+pub const PAD: f32 = 10.0
+pub const ADD: f32 = 44.0
+pub const LANE: f32 = 260.0
+pub const LANE_GAP: f32 = 12.0
+pub const LANE_TOP: f32 = 46.0
+pub const BAR: f32 = 38.0
+pub const NOTE: f32 = 26.0
+pub const TITLE: f32 = 40.0
+pub const GROUP: f32 = 40.0
+/// A day's width in a timeline.
+pub const DAY: f32 = 36.0
+pub const DAYS: u64 = 92
+priv const GAP: f32 = 14.0
+priv const PT: f32 = 14.0
+priv const FIELD: f32 = 23.0
+
+@derive(Copy, Eq)
+pub enum Press { Tab(u64), More, Add, Filter, Sort, Settings, New, Back, Today, Next }
+
+pub struct Button { pub what: Press, pub x: f32, pub w: f32, pub name: str = "", pub symbol: str = "", pub icon: str = "", pub on: bool = false }
+
+/// A column on show: which of the table's it is, and where.
+pub struct Col { pub c: u64, pub x: f32, pub w: f32, pub wrap: bool }
+
+@derive(Copy, Eq)
+pub enum Kind { Row(u64), Head(u64), Add(u64), More(u64) }
+
+pub struct Line { pub kind: Kind, pub y: f32, pub h: f32 }
+
+/// `row` counts the rows on show, not the table's. `ahead` and `after` when it runs on into another week.
+pub struct Card { pub row: u64, pub at: ui.Rect, pub cover: f32 = 0.0, pub ahead: bool = false, pub after: bool = false }
+pub struct Lane { pub group: u64, pub x: f32, pub foot: f32 }
+pub struct Day { pub day: i64, pub at: ui.Rect, pub faded: bool = false }
+
+pub struct Face {
+    /// What it was made from. Laid out again only when that changes.
+    pub key: str = ""
+    /// The view it shows, as a place in the table's list.
+    pub view: Option<u64> = .None
+    pub shape: potion.views.Shape = .Table
+    pub plan: potion.views.Plan = potion.views.Plan {}
+    pub bar: Vec<Button> = []
+    pub note: str = ""
+    pub cols: Vec<Col> = []
+    /// The table's rows on show, in order, and the group each is shown in.
+    pub rows: Vec<u64> = []
+    pub of: Vec<u64> = []
+    pub ids: Vec<str> = []
+    pub groups: Vec<potion.views.Bucket> = []
+    pub hidden: Vec<potion.views.Bucket> = []
+    pub lines: Vec<Line> = []
+    pub cards: Vec<Card> = []
+    pub lanes: Vec<Lane> = []
+    pub days: Vec<Day> = []
+    /// The month of a calendar, or the span of a timeline, and how many rows have no date to be put at.
+    pub when: str = ""
+    pub undated: u64 = 0
+    pub turn: Vec<Button> = []
+    pub from: i64 = 0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// Where the lines of wrapped cells end, by row on show and column on show.
+    pub breaks: Map<u64, Vec<u64>> = Map.new()
+}
+
+/// What a view is laid out for.
+pub struct Ask {
+    pub key: str = ""
+    pub home: str = ""
+    pub tab: str = ""
+    pub w: f32 = 0.0
+    /// In a page, where only so many rows show until more are asked for.
+    pub inset: bool = false
+    pub more: u64 = 0
+    pub month: i64 = 0
+    pub frozen: bool = false
+    pub plain: bool = false
+    pub today: i64 = 0
+    pub stay: Vec<str> = []
+    pub shut: Vec<str> = []
+}
+
+/// Text already broken into lines, by what it is and the width it has.
+@derive(std.Default)
+pub struct Broken { pub had: Map<u64, Vec<u64>> = Map.new() }
+
+/// Where each line of `text` ends when it has to fit in `w`.
+pub fn broken(mut b: Broken, text: str, w: f32, pt: f32, face: u8) -> Vec<u64> needs { potion.layout.Metrics } {
+    if text == "" { return [0] }
+    // Too short to need measuring.
+    if text.len().to_f32() * pt * 1.05 < w { return [text.len()] }
+    let id = std.hash.xxh64("$w $pt $face $text", 5)
+    if b.had.lookup(id) is .Some(out) { return out }
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    let x: f32 = 0.0
+    let at: u64 = 0
+    while at < text.len() {
+        let to = at
+        while to < text.len() && text.byte(to) != ' ' { to += 1 }
+        let word = potion.layout.Metrics.width(text[at..to], pt, face)
+        while to < text.len() && text.byte(to) == ' ' { to += 1 }
+        let step = if text.byte(to - 1) == ' ' { potion.layout.Metrics.width(text[at..to], pt, face) } else { word }
+        if x > 0.0 && x + word > w { out.push(at); from = at; x = 0.0 }
+        if word > w {
+            // One word longer than the line is cut where it has to be.
+            let i = at
+            while i < to {
+                let n = text.next_grapheme(i)
+                let g = potion.layout.Metrics.width(text[i..n], pt, face)
+                if x > 0.0 && x + g > w && text.byte(i) != ' ' { out.push(i); x = 0.0 }
+                x += g
+                i = n
+            }
+        } else { x += step }
+        at = to
+    }
+    let _ = from
+    out.push(text.len())
+    let _ = b.had.put(id, out.clone())
+    out
+}
+
+priv fn chips(text: str, w: f32) -> u64 needs { potion.layout.Metrics } {
+    let n: u64 = 1
+    let x: f32 = 0.0
+    for one in text.split(", ") {
+        let c = std.num.min(potion.layout.Metrics.width(one, 13.5, ui.FACE_REGULAR) + 22.0, w)
+        if x > 0.0 && x + c - 6.0 > w { n += 1; x = 0.0 }
+        x += c
+    }
+    n
+}
+
+pub fn slot(r: u64, c: u64) -> u64 { r * 4096 + c }
+
+/// What a view without settings of its own shows: a table of everything, or a board by the first choice.
+pub fn bare(t: potion.table.Table) -> potion.views.View {
+    let v = potion.views.View { wire: if t.look is .Board { "board" } else { "table" } }
+    v
+}
+
+pub fn lay(t: potion.table.Table, ask: Ask, mut b: Broken) -> Face needs { potion.layout.Metrics } {
+    let k = potion.alter.current(t, ask.home, ask.tab)
+    let v = match k { .Some(i) => t.views[i].clone(), .None => bare(t) }
+    let plan = v.plan()
+    let f = Face { key: ask.key.clone(), view: k, shape: plan.shape, plan: plan.clone() }
+    let bare_board = k is .None && plan.shape is .Board
+    let cols = plan.columns(t)
+    if bare_board { cols.clear(); for c in 0..t.columns.len() { cols.push((c, 200, false)) } }
+    bar(mut f, t, ask)
+    let odd = plan.odd(t)
+    if !odd.is_empty() {
+        let names: str = ""
+        for i in 0..odd.len() { names.push(if i == 0 { "" } else if i + 1 == odd.len() { " and " } else { ", " }); names.push(odd[i]) }
+        f.note = "This view filters by $names in a way Potion can’t work out, so rows Notion hides may show here."
+    } else if plan.shape is .Other { f.note = "Potion can’t draw this kind of view yet, so it is shown as a table." }
+    let rows = v.rows(t, plan, ask.today, ask.stay)
+    let group = plan.group.clone()
+    if bare_board { if t.board_column() is .Some(c) { group = .Some(potion.views.Group { prop: "" }); f.groups = lanes_of(t, c, rows) } }
+    if !bare_board { if group is .Some(g) { if t.columns.any({ c => c.id == g.prop }) { f.groups = potion.views.buckets(t, g, rows, ask.today) } } }
+    let grouped = !f.groups.is_empty() || (group is .Some(g) && (g.prop == "" || t.columns.any({ c => c.id == g.prop })))
+    if f.groups.is_empty() && !grouped { f.groups = [potion.views.Bucket { name: "", rows: rows.clone() }] }
+    f.hidden = f.groups.filter({ g => g.hidden })
+    f.groups = f.groups.filter({ g => !g.hidden })
+    f.note = if f.note != "" { f.note } else if group is .Some(g) && !grouped && g.prop != "" { "This view is grouped by a property Potion doesn’t show, so its rows aren’t grouped here." } else { "" }
+    match plan.shape {
+        .Board => board(mut f, t, cols, ask, mut b)
+        .Gallery => gallery(mut f, t, cols, ask, grouped, mut b)
+        .Calendar => calendar(mut f, t, cols, rows, ask)
+        .Timeline => timeline(mut f, t, rows, ask)
+        _ => table(mut f, t, cols, ask, grouped, mut b)
+    }
+    f
+}
+
+/// The lanes of a board that says nothing about its groups.
+priv fn lanes_of(t: potion.table.Table, c: u64, rows: [u64]) -> Vec<potion.views.Bucket> {
+    let out: Vec<potion.views.Bucket> = []
+    let none = potion.views.Bucket { name: "No ${t.columns[c].name}" }
+    for r in rows { if t.option_index(c, t.rows[r].cells[c]) is .None { none.rows.push(r) } }
+    if !none.rows.is_empty() || t.columns[c].options.is_empty() { out.push(move none) }
+    for o in t.columns[c].options {
+        let g = potion.views.Bucket { key: o.name.clone(), name: o.name.clone(), color: o.color, choice: true }
+        for r in rows { if t.rows[r].cells[c] == o.name { g.rows.push(r) } }
+        out.push(move g)
+    }
+    out
+}
+
+// ---- the tabs, and the buttons beside them
+
+priv fn bar(mut f: Face, t: potion.table.Table, ask: Ask) needs { potion.layout.Metrics } {
+    if ask.plain { return }
+    let right = ask.w
+    if !ask.frozen { right -= 50.0; f.bar.push(Button { what: .New, x: right, w: 50.0, name: "New" }); right -= 6.0 }
+    let live = f.view is .Some(_) || !ask.frozen
+    if live && !ask.frozen {
+        for (what, symbol, name, on) in [(Press.Settings, "slider.horizontal.3", "View settings", false), (Press.Sort, "arrow.up.arrow.down", "Sort", !f.plan.sorts.is_empty()), (Press.Filter, "line.3.horizontal.decrease", "Filter", !f.plan.filters.is_empty())] {
+            right -= 30.0
+            f.bar.push(Button { what, x: right, w: 28.0, name: name.clone(), symbol: symbol.clone(), on })
+        }
+    }
+    right -= 10.0
+    let x: f32 = 0.0
+    if f.view is .None {
+        let both: [(str, bool); 2] = [("table", t.look is .Grid), ("board", t.look is .Board)]
+        for i in 0..2u64 { let (wire, on) = both[i].clone(); let name = potion.views.shape_name(wire); let w = potion.layout.Metrics.width(name, PT, ui.FACE_MEDIUM) + 42.0; f.bar.push(Button { what: .Tab(i), x, w, name: move name, symbol: potion.views.symbol(wire), on }); x += w + 2.0 }
+        if !ask.frozen { f.bar.push(Button { what: .Add, x, w: 28.0, name: "Add a view", symbol: "plus" }) }
+        return
+    }
+    let tabs = potion.alter.tabs(t, ask.home)
+    let left: u64 = 0
+    for i in 0..tabs.len() {
+        let v = t.views[tabs[i]]
+        let name = v.title()
+        let on = f.view == .Some(tabs[i])
+        let w = std.num.min(potion.layout.Metrics.width(name, PT, ui.FACE_MEDIUM), 180.0) + 42.0
+        // The open tab always shows, even when it has to take the last place.
+        let room = right - (if i + 1 < tabs.len() { 90.0 } else { 34.0 })
+        if x > 0.0 && x + w > room && !on { left += 1; continue }
+        f.bar.push(Button { what: .Tab(tabs[i]), x, w, name: move name, symbol: potion.views.symbol(v.wire), icon: v.icon.clone(), on })
+        x += w + 2.0
+    }
+    if left > 0 { f.bar.push(Button { what: .More, x, w: 66.0, name: "$left more…" }); x += 68.0 }
+    if !ask.frozen { f.bar.push(Button { what: .Add, x, w: 28.0, name: "Add a view", symbol: "plus" }) }
+}
+
+pub fn Face.pressed(f: Face, x: f32) -> Option<Press> { for b in f.bar { if x >= b.x && x < b.x + b.w { return .Some(b.what) } }; .None }
+
+/// Height of the bar and the note under it.
+pub fn Face.top(f: Face) -> f32 { BAR + (if f.note != "" { NOTE } else { 0.0 }) }
+
+// ---- tables and lists
+
+/// How many rows of a group show, in a page. One asked for is left out only with others.
+priv fn shown(f: Face, ask: Ask, n: u64) -> u64 {
+    if !ask.inset { return n }
+    let most = f.plan.limit + ask.more
+    if n <= most + 1 { n } else { most }
+}
+
+priv fn table(mut f: Face, t: potion.table.Table, cols: [(u64, u64, bool)], ask: Ask, grouped: bool, mut b: Broken) needs { potion.layout.Metrics } {
+    let list = f.shape is .List
+    let x: f32 = 0.0
+    for (c, w, wrap) in cols { f.cols.push(Col { c, x, w: w.to_f32(), wrap }); x += w.to_f32() }
+    f.w = if list { ask.w } else { x + ADD }
+    let y = if list { 4.0 } else { HEAD }
+    for g in 0..f.groups.len() {
+        let shut = grouped && ask.shut.contains(f.groups[g].key)
+        if grouped {
+            if g > 0 { y += 10.0 }
+            f.lines.push(Line { kind: .Head(g), y, h: GROUP })
+            y += GROUP
+        }
+        if shut { continue }
+        let rows = f.groups[g].rows.clone()
+        let n = shown(f, ask, rows.len())
+        for i in 0..n {
+            let r = rows[i]
+            let d = f.rows.len()
+            let h = LINE
+            if !list {
+                for k in 0..f.cols.len() {
+                    let col = f.cols[k]
+                    if !col.wrap { continue }
+                    let kind = t.columns[col.c].kind
+                    let lines: u64 = 1
+                    if potion.views.many(t.columns[col.c]) { lines = chips(t.rows[r].cells[col.c], col.w - PAD * 2.0 + 4.0) }
+                    else if kind is .Text {
+                        let indent = if k == 0 && t.rows[r].icon != "" { 24.0 } else { 0.0 }
+                        let ends = broken(mut b, t.rows[r].cells[col.c], col.w - PAD * 1.6 - indent, PT, if col.c == 0 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+                        lines = ends.len()
+                        if lines > 1 { let _ = f.breaks.put(slot(d, k), move ends) }
+                    }
+                    h = std.num.max(h, lines.to_f32() * (if potion.views.many(t.columns[col.c]) { 25.0 } else { TEXT }) + 12.0)
+                }
+            }
+            f.rows.push(r)
+            f.ids.push(t.rows[r].id.clone())
+            f.of.push(g)
+            f.lines.push(Line { kind: .Row(d), y, h })
+            y += h
+        }
+        if n < rows.len() { f.lines.push(Line { kind: .More(g), y, h: LINE }); y += LINE }
+        if !ask.frozen { f.lines.push(Line { kind: .Add(g), y, h: LINE }); y += LINE }
+    }
+    f.h = y
+}
+
+// ---- cards
+
+/// The columns a card shows under its name: those that aren't empty.
+pub fn fields(f: Face, t: potion.table.Table, r: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in f.cols { if k.c != 0 && t.rows[r].cells[k.c] != "" { out.push(k.c) } }
+    out
+}
+
+/// The picture on a row's card, or empty.
+pub fn picture(f: Face, t: potion.table.Table, r: u64) -> str {
+    for a in t.rows[r].art { if a.from == f.plan.cover { return a.url.clone() } }
+    ""
+}
+
+priv fn put_cols(mut f: Face, t: potion.table.Table, cols: [(u64, u64, bool)]) {
+    for (c, w, wrap) in cols {
+        // Everything in a lane has the same choice, so a board with no settings leaves it out.
+        if f.view is .None && t.board_column() == .Some(c) { continue }
+        f.cols.push(Col { c, x: 0.0, w: w.to_f32(), wrap })
+    }
+}
+
+priv fn card_height(mut f: Face, t: potion.table.Table, r: u64, d: u64, w: f32, cover: f32, mut b: Broken) -> f32 needs { potion.layout.Metrics } {
+    let name = if t.rows[r].cells[0] == "" { "Untitled" } else { t.rows[r].cells[0].clone() }
+    let ends = broken(mut b, name, w - 24.0 - (if t.rows[r].icon != "" { 22.0 } else { 0.0 }), PT, ui.FACE_MEDIUM)
+    let lines = std.num.min(ends.len(), 4)
+    ends.truncate(lines)
+    if lines > 1 { let _ = f.breaks.put(slot(d, 0), move ends) }
+    cover + 10.0 + lines.to_f32() * TEXT + fields(f, t, r).len().to_f32() * FIELD + 10.0
+}
+
+priv fn board(mut f: Face, t: potion.table.Table, cols: [(u64, u64, bool)], ask: Ask, mut b: Broken) needs { potion.layout.Metrics } {
+    put_cols(mut f, t, cols)
+    let x: f32 = 4.0
+    let covers = f.plan.cover != "" && f.plan.cover != "none"
+    for g in 0..f.groups.len() {
+        let y = LANE_TOP
+        let rows = f.groups[g].rows.clone()
+        let n = shown(f, ask, rows.len())
+        for i in 0..n {
+            let r = rows[i]
+            let d = f.rows.len()
+            f.rows.push(r)
+            f.ids.push(t.rows[r].id.clone())
+            f.of.push(g)
+            let cover = if covers && picture(f, t, r) != "" { 130.0 } else { 0.0 }
+            let h = card_height(mut f, t, r, d, LANE - 16.0, cover, mut b)
+            f.cards.push(Card { row: d, at: ui.Rect.new(x + 8.0, y, LANE - 16.0, h), cover })
+            y += h + 8.0
+        }
+        if n < rows.len() { f.lines.push(Line { kind: .More(g), y, h: LINE }) ; y += LINE }
+        f.lanes.push(Lane { group: g, x, foot: y })
+        f.h = std.num.max(f.h, y + (if ask.frozen { 10.0 } else { 40.0 }))
+        x += LANE + LANE_GAP
+    }
+    if !f.hidden.is_empty() { f.h = std.num.max(f.h, LANE_TOP + f.hidden.len().to_f32() * 30.0 + 10.0); x += 190.0 }
+    f.w = x
+}
+
+/// Least width of a gallery's cards, and the height of their pictures.
+priv fn sizes(size: str) -> (f32, f32) { match size { "small" => (170.0, 116.0), "large" => (310.0, 240.0), _ => (230.0, 170.0) } }
+
+priv fn gallery(mut f: Face, t: potion.table.Table, cols: [(u64, u64, bool)], ask: Ask, grouped: bool, mut b: Broken) needs { potion.layout.Metrics } {
+    put_cols(mut f, t, cols)
+    let (least, tall) = sizes(f.plan.size)
+    let across = std.num.max(((ask.w + GAP) / (least + GAP)).to_u64(), 1)
+    let w = (ask.w - GAP * (across - 1).to_f32()) / across.to_f32()
+    let cover = if f.plan.cover == "" || f.plan.cover == "none" { 0.0 } else { tall }
+    f.w = ask.w
+    let y: f32 = 4.0
+    for g in 0..f.groups.len() {
+        if grouped { f.lines.push(Line { kind: .Head(g), y, h: GROUP }); y += GROUP + 4.0; if ask.shut.contains(f.groups[g].key) { continue } }
+        let rows = f.groups[g].rows.clone()
+        let n = shown(f, ask, rows.len())
+        let most: f32 = 0.0
+        let start = f.cards.len()
+        for i in 0..n {
+            let r = rows[i]
+            let d = f.rows.len()
+            f.rows.push(r)
+            f.ids.push(t.rows[r].id.clone())
+            f.of.push(g)
+            let h = card_height(mut f, t, r, d, w, cover, mut b)
+            if i % across == 0 && i > 0 { level(mut f, start, i, across, most); y += most + GAP; most = 0.0 }
+            most = std.num.max(most, h)
+            f.cards.push(Card { row: d, at: ui.Rect.new((i % across).to_f32() * (w + GAP), y, w, h), cover })
+        }
+        level(mut f, start, n, across, most)
+        // A blank card to make another page, after the last.
+        if !ask.frozen {
+            if n % across == 0 { if n > 0 { y += most + GAP }; most = 44.0 }
+            f.lanes.push(Lane { group: g, x: (n % across).to_f32() * (w + GAP), foot: y })
+        }
+        y += most + GAP
+        if n < rows.len() { f.lines.push(Line { kind: .More(g), y: y - 6.0, h: LINE }); y += LINE }
+    }
+    f.h = y
+}
+
+/// Cards side by side are as tall as the tallest of them.
+priv fn level(mut f: Face, start: u64, n: u64, across: u64, h: f32) {
+    if n == 0 { return }
+    for i in (n - 1) / across * across..n { if start + i < f.cards.len() { f.cards[start + i].at.h = h } }
+}
+
+// ---- days
+
+priv fn month_first(today: i64, off: i64) -> std.time.Date {
+    let d = potion.views.date_of(today)
+    std.time.add_months(std.time.add_days(d, 1 - d.day.to_i64()), off)
+}
+
+/// Rows with a date, as `(row, first day, last day)`.
+priv fn dated(mut f: Face, t: potion.table.Table, rows: [u64]) -> Vec<(u64, i64, i64)> {
+    let out: Vec<(u64, i64, i64)> = []
+    let .Some(c) = t.columns.find_index({ k => k.id == f.plan.date }) else { f.note = "This view’s date property isn’t one Potion can show."; return out }
+    for r in rows {
+        if potion.views.day_in(t.rows[r].cells[c]) is .Some(a) { out.push((r, a, std.num.max(potion.views.day_end(t.rows[r].cells[c]) ?? a, a))) } else { f.undated += 1 }
+    }
+    out
+}
+
+priv fn calendar(mut f: Face, t: potion.table.Table, cols: [(u64, u64, bool)], rows: [u64], ask: Ask) needs { potion.layout.Metrics } {
+    put_cols(mut f, t, cols)
+    f.groups = [potion.views.Bucket {}]
+    let first = month_first(ask.today, ask.month)
+    f.when = "${std.time.month_long(first.month)} ${first.year}"
+    let one = std.time.days_from_civil(first)
+    let next = std.time.days_from_civil(std.time.add_months(first, 1))
+    f.from = one
+    turns(mut f, ask)
+    let all = dated(mut f, t, rows)
+    let start = one - potion.views.weekday(one).to_i64()
+    let cw = ask.w / 7.0
+    let y: f32 = 62.0
+    f.w = ask.w
+    while start < next {
+        // Each row takes the highest free place in the days it runs over.
+        let taken: Vec<Vec<f32>> = []
+        for _ in 0..7 { taken.push([]) }
+        let low: f32 = 32.0
+        for (r, a, z) in all {
+            if z < start || a > start + 6 { continue }
+            let from = std.num.max(a - start, 0).to_u64()
+            let to = std.num.min(z - start, 6).to_u64()
+            let top: f32 = 30.0
+            for i in from..to + 1 { for e in taken[i] { top = std.num.max(top, e) } }
+            let h = 26.0 + std.num.min(fields(f, t, r).len(), 3).to_f32() * 20.0
+            for i in from..to + 1 { taken[i].push(top + h + 4.0) }
+            low = std.num.max(low, top + h + 4.0)
+            let d = f.rows.len()
+            f.rows.push(r)
+            f.ids.push(t.rows[r].id.clone())
+            f.of.push(0)
+            f.cards.push(Card { row: d, at: ui.Rect.new(from.to_f32() * cw + 4.0, y + top, (to + 1 - from).to_f32() * cw - 8.0, h), ahead: a < start, after: z > start + 6 })
+        }
+        let tall = std.num.max(low + 8.0, if ask.inset { 96.0 } else { 118.0 })
+        for i in 0..7u64 { let day = start + i.to_i64(); f.days.push(Day { day, at: ui.Rect.new(i.to_f32() * cw, y, cw, tall), faded: day < one || day >= next }) }
+        y += tall
+        start += 7
+    }
+    f.h = y + 6.0
+}
+
+/// The buttons that go to another month.
+priv fn turns(mut f: Face, ask: Ask) needs { potion.layout.Metrics } {
+    let right = ask.w
+    let each: [(Press, f32, str, str); 3] = [(Press.Next, 28.0, "Next", "chevron.right"), (Press.Today, 54.0, "Today", ""), (Press.Back, 28.0, "Previous", "chevron.left")]
+    for (what, w, name, symbol) in each {
+        right -= w
+        f.turn.push(Button { what, x: right, w, name: name.clone(), symbol: symbol.clone() })
+    }
+}
+
+priv fn timeline(mut f: Face, t: potion.table.Table, rows: [u64], ask: Ask) needs { potion.layout.Metrics } {
+    f.groups = [potion.views.Bucket {}]
+    let first = month_first(ask.today, ask.month)
+    f.from = std.time.days_from_civil(first)
+    let last = potion.views.date_of(f.from + DAYS.to_i64() - 1)
+    f.when = "${std.time.month_long(first.month)} – ${std.time.month_long(last.month)} ${last.year}"
+    turns(mut f, ask)
+    f.w = DAYS.to_f32() * DAY
+    let y: f32 = 84.0
+    for (r, a, z) in dated(mut f, t, rows) {
+        let d = f.rows.len()
+        f.rows.push(r)
+        f.ids.push(t.rows[r].id.clone())
+        f.of.push(0)
+        let from = std.num.max(a - f.from, 0)
+        let to = std.num.min(z - f.from, DAYS.to_i64() - 1)
+        // One that is all before or after keeps its line, with nothing on it.
+        if to >= from { f.cards.push(Card { row: d, at: ui.Rect.new(from.to_f32() * DAY + 2.0, y + 3.0, (to + 1 - from).to_f32() * DAY - 4.0, 28.0), ahead: a < f.from, after: z > f.from + DAYS.to_i64() - 1 }) }
+        y += 34.0
+    }
+    for i in 0..DAYS { let day = f.from + i.to_i64(); f.days.push(Day { day, at: ui.Rect.new(i.to_f32() * DAY, 62.0, DAY, y - 62.0 + 34.0), faded: potion.views.weekday(day) == 0 || potion.views.weekday(day) == 6 }) }
+    f.h = y + 40.0
+}
+
+// ---- what is under a point
+
+@derive(Copy, Eq)
+pub enum Hit { None, Head(u64), Edge(u64), AddColumn, Gutter(u64), Cell { r: u64, c: u64 }, Open(u64), AddRow(u64), Fold(u64), More(u64), Card(u64), LaneAdd(u64), Unhide(u64), Day(u64), Turn(Press) }
+
+/// The line at a height, found by halving as there can be thousands.
+pub fn Face.line_at(f: Face, y: f32) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = f.lines.len()
+    while lo < hi { let m = (lo + hi) / 2; if f.lines[m].y + f.lines[m].h <= y { lo = m + 1 } else { hi = m } }
+    if lo < f.lines.len() && y >= f.lines[lo].y { .Some(lo) } else { .None }
+}
+
+/// Where a row on show is, as top and height.
+pub fn Face.row_at(f: Face, r: u64) -> (f32, f32) {
+    // Lines come in the order of the rows, with others between them.
+    let lo: u64 = 0
+    let hi = f.lines.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        let k = m
+        while k < hi && !(f.lines[k].kind is .Row(_)) { k += 1 }
+        if k == hi { hi = m; continue }
+        if f.lines[k].kind is .Row(n) { if n == r { return (f.lines[k].y, f.lines[k].h) }; if n < r { lo = k + 1 } else { hi = m } }
+    }
+    (0.0, LINE)
+}
+
+/// What is in the column heads at `x`.
+pub fn Face.head_hit(f: Face, x: f32) -> Hit {
+    let end: f32 = 0.0
+    for i in 0..f.cols.len() {
+        let k = f.cols[i]
+        end = k.x + k.w
+        if x > end - 5.0 && x < end + 5.0 { return .Edge(i) }
+        if x >= k.x && x < end { return .Head(i) }
+    }
+    if x >= end && x < end + ADD { .AddColumn } else { .None }
+}
+
+pub fn Face.hit(f: Face, x: f32, y: f32) -> Hit {
+    match f.shape {
+        .Board | .Gallery | .Calendar | .Timeline => {
+            if y >= 0.0 && y < 34.0 { for b in f.turn { if x >= b.x && x < b.x + b.w { return .Turn(b.what) } } }
+            for i in 0..f.cards.len() { if f.cards[i].at.contains(x, y) { return .Card(i) } }
+            if f.shape is .Board {
+                for i in 0..f.lanes.len() { let l = f.lanes[i]; if x >= l.x && x < l.x + LANE { for n in f.lines { if n.kind == Kind.More(l.group) && y >= n.y && y < n.y + n.h { return .More(l.group) } }; if y >= l.foot && y < l.foot + 32.0 { return .LaneAdd(i) } } }
+                let hx = f.lanes.len().to_f32() * (LANE + LANE_GAP) + 4.0
+                if x >= hx && x < hx + 180.0 && y >= LANE_TOP { let i = ((y - LANE_TOP) / 30.0).to_u64(); if i < f.hidden.len() { return .Unhide(i) } }
+                return .None
+            }
+            for i in 0..f.lanes.len() { let l = f.lanes[i]; if x >= l.x && x < l.x + 170.0 && y >= l.foot && y < l.foot + 44.0 { return .LaneAdd(i) } }
+            for i in 0..f.days.len() { if f.days[i].at.contains(x, y) { return .Day(i) } }
+        }
+        _ => {}
+    }
+    let .Some(i) = f.line_at(y) else { return .None }
+    match f.lines[i].kind {
+        .Head(g) => .Fold(g)
+        .Add(g) => if x >= 0.0 { .AddRow(g) } else { .None }
+        .More(g) => if x >= 0.0 { .More(g) } else { .None }
+        .Row(r) => {
+            if x < 0.0 { return .Gutter(r) }
+            if f.shape is .List { return if x < f.w { .Open(r) } else { .None } }
+            for c in 0..f.cols.len() {
+                let k = f.cols[c]
+                if x < k.x || x >= k.x + k.w { continue }
+                return if k.c == 0 && x > k.x + k.w - 30.0 { .Open(r) } else { .Cell { r, c } }
+            }
+            .None
+        }
+    }
+}

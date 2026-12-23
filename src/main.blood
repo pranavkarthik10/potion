@@ -128,7 +128,7 @@ priv fn caret_rect(s: potion.app.State) -> Option<ui.Rect> needs { potion.layout
     if !s.typing || s.open == "" || s.frozen() { return .None }
     let x = s.side_w()
     let y = s.top_h()
-    if s.is_table() {
+    if s.in_desk() {
         let (r, c) = s.cell
         return .Some(ui.Rect.new(x + potion.grid.col_x(s, c), y + potion.grid.row_y(s, r), 2.0, potion.grid.LINE))
     }
