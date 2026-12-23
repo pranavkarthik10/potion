@@ -1,7 +1,7 @@
 /// A page as one web page of its own, for sharing outside Notion and for printing to PDF.
 namespace potion.html
 
-priv const STYLE: str = "body{font:16px/1.55 -apple-system,'Segoe UI',sans-serif;color:#2c2c2b;max-width:720px;margin:48px auto;padding:0 24px}h1.title{font-size:38px;line-height:1.2;margin:0 0 20px}h1{font-size:28px;margin:28px 0 4px}h2{font-size:22px;margin:22px 0 4px}h3{font-size:18px;margin:16px 0 4px}p{margin:6px 0;min-height:1em}ul,ol{margin:4px 0;padding-left:26px}ul.todo{list-style:none;padding-left:4px}ul.todo ul.todo{padding-left:26px}.done{color:#8e8b86;text-decoration:line-through}blockquote{margin:6px 0;padding:0 0 0 14px;border-left:3px solid #2c2c2b}code{font:85% ui-monospace,Menlo,monospace;background:#f0efed;color:#cf5148;border-radius:4px;padding:2px 5px}pre{background:#f7f6f4;border-radius:8px;padding:18px;overflow:auto;white-space:pre-wrap}pre code{background:none;color:inherit;padding:0}hr{border:0;border-top:1px solid #e4e3e0;margin:14px 0}a{color:inherit;text-underline-offset:3px}img{max-width:100%;border-radius:4px}table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #e4e3e0;padding:6px 9px;text-align:left;vertical-align:top}th{color:#7d7a75;font-weight:500}h1,h2,h3{break-after:avoid}pre,img,tr{break-inside:avoid}@media print{body{margin:0 auto}}"
+priv const STYLE: str = "body{font:16px/1.55 -apple-system,'Segoe UI',sans-serif;color:#2c2c2b;max-width:720px;margin:48px auto;padding:0 24px}h1.title{font-size:38px;line-height:1.2;margin:0 0 20px}h1{font-size:28px;margin:28px 0 4px}h2{font-size:22px;margin:22px 0 4px}h3{font-size:18px;margin:16px 0 4px}p{margin:6px 0;min-height:1em}ul,ol{margin:4px 0;padding-left:26px}ul.todo{list-style:none;padding-left:4px}ul.todo ul.todo{padding-left:26px}.done{color:#8e8b86;text-decoration:line-through}blockquote{margin:6px 0;padding:0 0 0 14px;border-left:3px solid #2c2c2b}code{font:85% ui-monospace,Menlo,monospace;background:#f0efed;color:#cf5148;border-radius:4px;padding:2px 5px}pre{background:#f7f6f4;border-radius:8px;padding:18px;overflow:auto;white-space:pre-wrap}pre code{background:none;color:inherit;padding:0}hr{border:0;border-top:1px solid #e4e3e0;margin:14px 0}a{color:inherit;text-underline-offset:3px}img{max-width:100%;border-radius:4px}table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #e4e3e0;padding:6px 9px;text-align:left;vertical-align:top}th{color:#7d7a75;font-weight:500}h1,h2,h3{break-after:avoid}pre,img,tr{break-inside:avoid}.callout{background:#f7f6f4;border-radius:8px;padding:12px 16px;margin:6px 0}.cols{display:flex;gap:32px}.cols>div{flex:1 1 0;min-width:0}.math{text-align:center;font-family:ui-serif,serif}summary{cursor:pointer}@media print{body{margin:0 auto}}"
 
 pub fn safe(t: str) -> str { t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
 
@@ -40,7 +40,7 @@ priv fn words(b: potion.doc.Block, links: [str]) -> str {
 }
 
 priv fn list_of(k: potion.doc.Kind) -> str { match k { .Bullet => "ul", .Todo => "ul class=\"todo\"", .Number => "ol", _ => "" } }
-priv fn shut(tag: str) -> str { if tag.starts_with("ul") { "</li></ul>" } else { "</li></ol>" } }
+priv fn shut(tag: str) -> str { if tag == "details" { "</details>" } else if tag == "div" { "</div>" } else if tag.starts_with("ul") { "</li></ul>" } else { "</li></ol>" } }
 
 pub fn page(title: str, blocks: [potion.doc.Block], links: [str], item: Option<view potion.notion.Item>) -> str {
     let out: str = ""
@@ -60,6 +60,22 @@ pub fn page(title: str, blocks: [potion.doc.Block], links: [str], item: Option<v
         let t = words(b, links)
         match b.kind {
             .Title => out.push("<h1 class=\"title\">$t</h1>")
+            .Toggle | .H1 | .H2 | .H3 if b.folds() => {
+                let head = match b.kind { .H1 => "h1", .H2 => "h2", .H3 => "h3", _ => "span" }
+                out.push("<details open><summary><$head>$t</$head></summary>")
+                open.push(("details", b.indent))
+            }
+            .Toggle => out.push("<p>$t</p>")
+            .Callout => {
+                let icon = if potion.emoji.any(b.icon) { "${safe(b.icon)} " } else { "" }
+                out.push("<div class=\"callout\">$icon$t")
+                open.push(("div", b.indent))
+            }
+            .Columns => { out.push("<div class=\"cols\">"); open.push(("div", b.indent)) }
+            .Column | .Box | .Group | .Ref => { out.push("<div>"); open.push(("div", b.indent)) }
+            .Math => out.push("<p class=\"math\">${broken(b.target)}</p>")
+            // The page is all there, so it needs no list of its headings, nor the way to it.
+            .Toc | .Crumb => {}
             .H1 => out.push("<h1>$t</h1>")
             .H2 => out.push("<h2>$t</h2>")
             .H3 => out.push("<h3>$t</h3>")
@@ -83,7 +99,7 @@ priv fn media(b: potion.doc.Block, item: Option<view potion.notion.Item>) -> str
     let url = b.target[..cut].clone()
     let name = b.target[std.num.min(cut + 1, b.target.len())..].clone()
     if item is .Some(x) {
-        if x.look.media.lookup(b.src) is .Some(m) {
+        if b.art is .Some(m) {
             if m.kind == "image" { let u = goes(potion.app.picture_url(m.url, b.src, x.space)); if u != "" { return "<p><img src=\"${safe(u)}\" alt=\"${safe(m.name)}\"></p>${if m.note != "" { "<p><small>${safe(m.note)}</small></p>" } else { "" }}" } }
             if m.url != "" { url = m.url.clone() }
         }

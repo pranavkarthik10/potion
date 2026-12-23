@@ -74,7 +74,7 @@ pub fn State.framed(s: State, b: u64) -> bool {
     !d.dead && !d.simple && !(d.table is .None)
 }
 
-priv fn State.ask(s: State, at: str, print: u64, w: f32, simple: bool) -> potion.face.Ask {
+priv fn State.frame_ask(s: State, at: str, print: u64, w: f32, simple: bool) -> potion.face.Ask {
     let home = s.home_of(at)
     let tab = s.hub.tab.lookup(home) ?? ""
     let working = s.hub.inner == at
@@ -92,7 +92,7 @@ priv fn State.ask(s: State, at: str, print: u64, w: f32, simple: bool) -> potion
 pub fn State.reface(mut s: State) -> bool needs { potion.layout.Metrics } {
     if s.is_table() {
         let simple = if s.lib.live.get_view(s.open) is .Some(x) { x.simple } else { false }
-        let ask = s.ask("", 0, s.body_w() - potion.grid.GUT * 2.0, simple)
+        let ask = s.frame_ask("", 0, s.body_w() - potion.grid.GUT * 2.0, simple)
         if s.hub.faces.get_view("") is .Some(f) && f.key == ask.key { return false }
         let b = std.mem.take(mut s.hub.broken)
         let f = potion.face.lay(s.desk.t, ask, mut b)
@@ -108,7 +108,7 @@ pub fn State.reface(mut s: State) -> bool needs { potion.layout.Metrics } {
         let wide = if b < s.lay.slots.len() && s.lay.slots[b].wide > 0.0 { s.lay.slots[b].wide } else { w }
         let working = s.hub.inner == at
         let .Some(d) = s.lib.live.get_view(s.ed.blocks[b].target) else { continue }
-        let ask = s.ask(at, if working { 0 } else { d.print }, wide, false)
+        let ask = s.frame_ask(at, if working { 0 } else { d.print }, wide, false)
         if s.hub.faces.get_view(at) is .Some(f) && f.key == ask.key { continue }
         let br = s.hub.broken.clone()
         let f = if working { potion.face.lay(s.desk.t, ask, mut br) } else if d.table is .Some(t) { potion.face.lay(t, ask, mut br) } else { continue }
@@ -217,7 +217,7 @@ pub fn State.over_frame(s: State, x: f32, y: f32) -> Option<u64> {
     let (cx, _w) = s.column()
     let py = y + s.scroll - s.doc_top()
     if py < 0.0 || py > s.lay.height { return .None }
-    let b = potion.layout.block_at(s.lay, x - cx, py)
+    let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
     if b >= s.ed.blocks.len() || !s.framed(b) || py >= s.lay.tops[b] + s.lay.blocks[b].h { return .None }
     let left = cx + s.lay.blocks[b].left
     if x < left - potion.grid.GUT || x > left + s.lay.slots[b].wide + 8.0 { .None } else { .Some(b) }

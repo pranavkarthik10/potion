@@ -66,31 +66,31 @@ pub struct Node {
     pub wire: str = ""
     /// Deleted along with the block around it, which still lists it.
     pub inside: bool = false
+    /// Moved to another page, which lists it now.
+    pub away: bool = false
+    /// The copy made in another page when this was moved there, and that page.
+    pub twin: str = ""
+    pub host: str = ""
+    /// The synced block of another page it was in when it was deleted.
+    pub realm: str = ""
+    /// What it was when it was deleted.
+    pub was: Option<potion.doc.Block> = .None
 }
 
 /// Something a page or database sits in: a block, a workspace, a database or a team.
 pub struct Holder { pub id: str = "", pub up: str = "", pub within: str = "" }
 
-/// One column of several side by side: the list it is in, which of them it is, and its share of the width.
-pub struct Col { pub list: str = "", pub at: u64 = 0, pub of: u64 = 1, pub share: f32 = 1.0, pub before: f32 = 0.0 }
-
-pub struct Callout { pub icon: str = "", pub tone: str = "" }
-
-/// A picture, bookmark, file or anything else with no text of its own.
-pub struct Media { pub kind: str = "", pub url: str = "", pub name: str = "", pub note: str = "", pub icon: str = "", pub cover: str = "", pub w: f32 = 0.0, pub ratio: f32 = 0.0, pub fill: bool = false }
-
-/// How Notion draws a page, beyond its words. All of it by block id.
+/// How Notion draws a page, beyond its words.
+@derive(Eq)
 pub struct Looks {
     pub icon: str = ""
     pub cover: str = ""
     /// How far down the cover is shown, from 0 to 1.
     pub cover_at: f32 = 0.5
     pub wide: bool = false
-    pub tones: Map<str, str> = Map.new()
-    pub cols: Map<str, Col> = Map.new()
-    pub boxes: Map<str, Callout> = Map.new()
-    pub folds: Map<str, bool> = Map.new()
-    pub media: Map<str, Media> = Map.new()
+    pub small: bool = false
+    /// `serif`, `mono`, or neither.
+    pub font: str = ""
 }
 
 /// A Notion page or database, as this app shows it.
@@ -101,10 +101,6 @@ pub struct Item {
     pub space: str = ""
     pub block: Holder = Holder {}
     pub nodes: Map<str, Node> = Map.new()
-    /// Columns, callouts and the like, which hold blocks but have no line of their own. By id, what each is in.
-    pub holders: Map<str, str> = Map.new()
-    /// Quotes and callouts, whose contents are shown as a quote.
-    pub quoting: Map<str, bool> = Map.new()
     pub look: Looks = Looks {}
     /// A table inside a page rather than a database.
     pub simple: bool = false
@@ -147,6 +143,8 @@ pub struct Haul {
     pub left: u64 = 0
     /// Rows that could not be understood at all.
     pub bad: u64 = 0
+    /// Everyone this Mac knows of in Notion, by id.
+    pub people: Vec<(str, str)> = []
 }
 
 struct Index {
@@ -171,11 +169,8 @@ struct Page {
     links: Vec<str> = []
     left: u64 = 0
     nodes: Map<str, Node> = Map.new()
-    holders: Map<str, str> = Map.new()
-    quoting: Map<str, bool> = Map.new()
     partial: bool = false
     twice: bool = false
-    look: Looks = Looks {}
 }
 
 /// A Notion id as the name of a note here, so copying twice finds the same note.
@@ -418,6 +413,8 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
     let h = Haul {}
     let ix = index(text, over, mut h.bad)
     ix.keep = keep.to_vec()
+    for id in ix.users.keys() { if ix.users.lookup(id) is .Some(i) { if ix.recs[i].name.trim() != "" { h.people.push((id.clone(), ix.recs[i].name.clone())) } } }
+    h.people.sort_by({ a, b => std.text.cmp(a.1, b.1) })
     for i in 0..ix.recs.len() {
         let r = ix.recs[i].clone()
         let own = if r.t == "b" { ix.blocks.lookup(r.id) } else if r.t == "c" { ix.colls.lookup(r.id) } else { Option<u64>.None }
@@ -432,24 +429,19 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
         item.locked = yes(r.format, "block_locked")
         if ix.users.lookup(r.who) is .Some(u) { item.who = ix.recs[u].name.clone() }
         if ix.users.lookup(r.by) is .Some(u) { item.by = ix.recs[u].name.clone() }
+        item.look.small = yes(r.format, "page_small_text")
+        item.look.font = said(r.format, "page_font")
         if r.t == "c" { item.table = .Some(database(ix, r, mut item)) }
         else if r.kind == "table" { item.simple = true; item.table = .Some(simple_table(ix, r, mut item)) }
         else {
             let p = Page {}
             p.add(potion.doc.Block { kind: .Title, src: r.id.clone() }, pieces(ix, r.props, "title"))
             if p.blocks[0].text.contains("\n") { p.blocks[0].text = p.blocks[0].text.replace("\n", " ") }
-            walk(ix, mut p, list_of(r.kids), 0, false, 0, r.id)
+            walk(ix, mut p, list_of(r.kids), 0, r.id)
             h.left += p.left
             item.blocks = move p.blocks
             item.links = move p.links
-            p.look.icon = item.look.icon.clone()
-            p.look.cover = item.look.cover.clone()
-            p.look.cover_at = item.look.cover_at
-            p.look.wide = item.look.wide
-            item.look = move p.look
             item.nodes = move p.nodes
-            item.holders = move p.holders
-            item.quoting = move p.quoting
             item.partial = p.partial
             item.twice = p.twice
             if !ix.talks.is_empty() { let ids: Vec<str> = []; for b in item.blocks { ids.push(b.src.clone()) }; item.talks = talks_on(ix, ids) }
@@ -465,7 +457,7 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
 }
 
 /// Grid or board is this app's own choice, so it is left out.
-pub fn Item.printed(x: Item) -> u64 { if x.table is .Some(t) { std.hash.xxh64(std.json.encode(level(t)), 7) } else { potion.doc.print_of(x.blocks, x.links) } }
+pub fn Item.printed(x: Item) -> u64 { if x.table is .Some(t) { std.hash.xxh64(std.json.encode(level(t)), 7) } else { std.hash.xxh64("${potion.doc.print_of(x.blocks, x.links)} ${x.look.icon} ${x.look.cover} ${if x.look.cover == "" { 0.0 } else { x.look.cover_at }} ${x.look.wide} ${x.look.small} ${x.look.font}", 7) } }
 
 /// A table with what is this app's own choice taken out. With views, they say the order of the rows.
 priv fn level(t: potion.table.Table) -> potion.table.Table {
@@ -483,7 +475,7 @@ priv fn level(t: potion.table.Table) -> potion.table.Table {
 struct Piece { text: str, marks: u8 = 0, url: str = "", extra: str = "" }
 
 /// The 32 hex digits that end a Notion address, as an id with its dashes.
-priv fn id_in(url: str) -> str {
+pub fn id_in(url: str) -> str {
     let end = (try url.find("?")).ok() ?? (try url.find("#")).ok() ?? url.len()
     let hex: str = ""
     let i = end
@@ -550,7 +542,7 @@ priv fn pieces_in(ix: Index, c: std.json.Cursor) -> Vec<Piece> fails { std.json.
                 else if what == "c" { p.marks |= potion.doc.CODE }
                 else if more is .Some(d) {
                     if what == "a" { p.url = ix.address(d.as_str()?) }
-                    else if what == "e" { p.text = d.as_str()?; p.marks |= potion.doc.CODE }
+                    else if what == "e" { p.text = potion.tex.plain(d.as_str()?) }
                     else if what == "p" {
                         let id = d.as_str()?
                         let icon = ix.icon(id)
@@ -639,7 +631,7 @@ priv fn Page.add(mut p: Page, like: potion.doc.Block, ps: [Piece]) {
         if x.extra != "" && !x.extra.starts_with("\x01") { p.links.push(x.extra.clone()); extra = p.links.len().to_u32() }
         else { extra = p.link(x.extra) }
         b.text.push(x.text)
-        potion.doc.push_span(mut b.spans, potion.doc.Span { len: x.text.len(), marks: x.marks, link, extra })
+        potion.doc.push_span(mut b.spans, potion.doc.Span { len: x.text.len(), marks: x.marks, link, extra, solo: x.extra != "" && !x.extra.starts_with("\x01") })
     }
     p.blocks.push(move b)
 }
@@ -652,13 +644,31 @@ priv fn Page.sits(mut p: Page, id: str, up: str, wire: str) {
     let _ = p.nodes.put(id.clone(), Node { up: up.clone(), wire: wire.clone() })
 }
 
-priv fn Page.holds(mut p: Page, id: str, up: str, quoted: bool) {
-    let _ = p.holders.put(id.clone(), up.clone())
-    if quoted { let _ = p.quoting.put(id.clone(), true) }
+/// The kind of block Notion's `k` is here, if it is one this app has a kind for.
+priv fn kind_of(k: str) -> Option<potion.doc.Kind> {
+    match k {
+        "text" => .Some(.Body)
+        "header" => .Some(.H1)
+        "sub_header" => .Some(.H2)
+        "sub_sub_header" | "header_4" => .Some(.H3)
+        "bulleted_list" => .Some(.Bullet)
+        "numbered_list" => .Some(.Number)
+        "to_do" => .Some(.Todo)
+        "toggle" => .Some(.Toggle)
+        "quote" => .Some(.Quote)
+        "callout" => .Some(.Callout)
+        "code" => .Some(.Code)
+        "equation" => .Some(.Math)
+        "divider" => .Some(.Divider)
+        "table_of_contents" => .Some(.Toc)
+        "breadcrumb" => .Some(.Crumb)
+        "transclusion_container" | "ai_block" => .Some(.Group)
+        _ => .None
+    }
 }
 
-priv fn walk(ix: Index, mut p: Page, kids: [str], indent: u64, quoted: bool, deep: u64, up: str) {
-    if deep > 60 { return }
+priv fn walk(ix: Index, mut p: Page, kids: [str], deep: u64, up: str) {
+    if deep >= potion.doc.MAX_INDENT { p.partial = true; return }
     for id in kids {
         let .Some(i) = ix.blocks.lookup(id) else { p.partial = true; continue }
         let r = ix.recs[i].clone()
@@ -666,103 +676,94 @@ priv fn walk(ix: Index, mut p: Page, kids: [str], indent: u64, quoted: bool, dee
         let k = r.kind.clone()
         let inner = list_of(r.kids)
         let text = pieces(ix, r.props, "title")
-        let tone = said(r.format, "block_color")
-        if tone != "" && tone != "default" { let _ = p.look.tones.put(id.clone(), move tone) }
-        if k == "toggle" || yes(r.format, "toggleable") { let _ = p.look.folds.put(id.clone(), true) }
-        let list: Option<potion.doc.Kind> = if k == "bulleted_list" || k == "toggle" { .Some(.Bullet) } else if k == "numbered_list" { .Some(.Number) } else if k == "to_do" { .Some(.Todo) } else { .None }
-        if list is .Some(kind) {
-            p.sits(id, up, k)
-            p.add(potion.doc.Block { kind, src: id.clone(), indent: std.num.min(indent, potion.doc.MAX_INDENT), done: k == "to_do" && words(ix, r.props, "checked") == "Yes" }, text)
-            walk(ix, mut p, inner, indent + 1, false, deep + 1, id)
-            continue
-        }
+        let b = potion.doc.Block { src: id.clone(), indent: deep, tone: said(r.format, "block_color") }
+        if b.tone == "default" { b.tone = "" }
         if k == "page" || k == "table" || k == "collection_view" || k == "collection_view_page" {
-            if ix.opens(id) is .Some(n) { p.sits(id, up, k); p.blocks.push(potion.doc.Block { kind: .Page, target: n.clone(), src: id.clone() }) }
-            else if !r.hide { p.left += 1; p.sits(id, up, k); p.away(ix.title(id), id) }
-            continue
-        }
-        if k == "code" || k == "equation" {
-            p.sits(id, up, k)
-            p.add(potion.doc.Block { kind: .Code, src: id.clone(), target: if k == "code" { language(words(ix, r.props, "language")) } else { "latex" } }, text)
-            walk(ix, mut p, inner, indent, quoted, deep + 1, id)
-            continue
-        }
-        if k == "divider" { p.sits(id, up, k); p.blocks.push(potion.doc.Block { kind: .Divider, src: id.clone() }); continue }
-        if k == "table_of_contents" || k == "breadcrumb" { continue }
-        if k == "transclusion_reference" {
-            let c = std.json.Cursor.new(r.format)
-            let at: Option<Option<std.json.Cursor>> = try c.opt_field("transclusion_reference_pointer")
-            if at is .Some(.Some(q)) {
-                let to: Option<str> = try q.str_or("id", "")
-                if ix.blocks.lookup(to ?? "") is .Some(s) {
-                    p.holds(id, up, false)
-                    p.holds(ix.recs[s].id, id, false)
-                    walk(ix, mut p, list_of(ix.recs[s].kids), indent, quoted, deep + 1, ix.recs[s].id)
-                } else { p.partial = true }
-            }
-            continue
-        }
-        let holder = k == "column_list" || k == "column" || k == "transclusion_container" || k == "ai_block"
-        if k == "column_list" {
-            let shares: Vec<f32> = []
-            let sum: f32 = 0.0
-            let ids: Vec<str> = []
-            for c in inner {
-                let .Some(n) = ix.blocks.lookup(c) else { continue }
-                if ix.recs[n].dead { continue }
-                let share = amount(ix.recs[n].format, "column_ratio")
-                shares.push(share)
-                sum += share
-                ids.push(c.clone())
-            }
-            let before: f32 = 0.0
-            for n in 0..ids.len() {
-                // Columns that say nothing about their width share it equally.
-                let share = if sum > 0.01 && shares.all({ x => x > 0.0 }) { shares[n] / sum } else { 1.0 / ids.len().to_f32() }
-                let _ = p.look.cols.put(ids[n].clone(), Col { list: id.clone(), at: n, of: ids.len(), share, before })
-                before += share
-            }
-        }
-        if holder {
-            if !text.is_empty() { p.sits(id, up, k); p.add(potion.doc.Block { kind: .Body, src: id.clone() }, text) } else { p.holds(id, up, false) }
-            walk(ix, mut p, inner, indent, quoted, deep + 1, id)
-            continue
-        }
-        if k == "callout" { let _ = p.look.boxes.put(id.clone(), Callout { icon: said(r.format, "page_icon"), tone: said(r.format, "block_color") }) }
-        if k == "quote" || k == "callout" {
-            if k == "quote" || !text.is_empty() || inner.is_empty() { p.sits(id, up, k); p.add(potion.doc.Block { kind: .Quote, src: id.clone() }, text) } else { p.holds(id, up, true) }
-            let _ = p.quoting.put(id.clone(), true)
-            walk(ix, mut p, inner, indent, true, deep + 1, id)
+            if ix.opens(id) is .Some(n) { p.sits(id, up, k); b.kind = .Page; b.target = n.clone(); p.blocks.push(move b) }
+            else if !r.hide { p.left += 1; p.sits(id, up, k); p.away(move b, ix.title(id), id) }
             continue
         }
         p.sits(id, up, k)
-        if k == "text" { p.add(potion.doc.Block { kind: if quoted { .Quote } else { .Body }, src: id.clone() }, text) }
-        else if k == "header" { p.add(potion.doc.Block { kind: .H1, src: id.clone() }, text) }
-        else if k == "sub_header" { p.add(potion.doc.Block { kind: .H2, src: id.clone() }, text) }
-        else if k == "sub_sub_header" || k == "header_4" { p.add(potion.doc.Block { kind: .H3, src: id.clone() }, text) }
-        else {
-            // Bookmarks, pictures, files, embeds, buttons, and whatever Notion adds next.
-            let url = words(ix, r.props, "link")
-            if url == "" { url = words(ix, r.props, "source") }
-            let source = said(r.format, "display_source")
-            if k == "image" && source != "" { url = move source }
-            let name = words(ix, r.props, "title").replace("\n", " ")
-            let note = words(ix, r.props, if k == "bookmark" { "description" } else { "caption" })
-            let tall = amount(r.format, "block_aspect_ratio")
-            if tall == 0.0 { let w = amount(r.format, "block_width"); if w > 0.0 { tall = amount(r.format, "block_height") / w } }
-            if name == "" { name = nice(k) }
-            let _ = p.look.media.put(id.clone(), Media { kind: k.clone(), url: url.clone(), name: name.clone(), note: move note, icon: said(r.format, "bookmark_icon"), cover: said(r.format, "bookmark_cover"), w: amount(r.format, "block_width"), ratio: tall, fill: yes(r.format, "block_page_width") || yes(r.format, "block_full_width") })
-            let open = url.starts_with("https://") || url.starts_with("http://")
-            if !open { p.left += 1 }
-            p.blocks.push(potion.doc.Block { kind: .Media, src: id.clone(), target: "${if open { url } else { "https://www.notion.so/${id.replace("-", "")}" }}\x01$name" })
+        if k == "alias" {
+            let to = pointed(r.format, "alias_pointer")
+            let there = ix.opens(to) ?? (if ix.blocks.contains(to) { note_id(to) } else { "" })
+            if there != "" { b.kind = .Page; b.target = move there; b.at = move to; p.blocks.push(move b) } else { p.left += 1; p.away(move b, ix.title(to), to) }
+            continue
         }
-        walk(ix, mut p, inner, indent, quoted, deep + 1, id)
+        if k == "transclusion_reference" {
+            let to = pointed(r.format, "transclusion_reference_pointer")
+            let .Some(s) = ix.blocks.lookup(to) else { p.partial = true; continue }
+            // The page of the original is where its blocks are, so they are the same blocks.
+            b.kind = .Ref
+            b.target = move to
+            p.blocks.push(move b)
+            walk(ix, mut p, list_of(ix.recs[s].kids), deep + 1, ix.recs[s].id)
+            continue
+        }
+        if k == "column_list" || k == "column" {
+            // Columns anywhere but in a row of columns only hold what is in them.
+            let row = k == "column_list" && inner.all({ c => match ix.blocks.lookup(c) { .Some(n) => ix.recs[n].dead || ix.recs[n].kind == "column", .None => true } })
+            let col = k == "column" && !p.blocks.is_empty() && row_of(p.blocks, deep)
+            b.kind = if row { .Columns } else if col { .Column } else { .Group }
+            b.share = amount(r.format, "column_ratio")
+            p.blocks.push(move b)
+            walk(ix, mut p, inner, deep + 1, id)
+            continue
+        }
+        if kind_of(k) is .Some(kind) {
+            b.kind = kind
+            match kind {
+                .Todo => b.done = words(ix, r.props, "checked") == "Yes"
+                .Code => b.target = language(words(ix, r.props, "language"))
+                .Math => { b.target = words(ix, r.props, "title"); text = [] }
+                .Callout => {
+                    b.icon = said(r.format, "page_icon")
+                    if text.is_empty() && !inner.is_empty() { b.kind = .Box }
+                }
+                .H1 | .H2 | .H3 => b.fold = yes(r.format, "toggleable")
+                .Group => if !text.is_empty() { b.kind = .Body }
+                _ => {}
+            }
+            if b.kind.is_atom() || b.kind.is_hold() { p.blocks.push(move b) } else { p.add(b, text) }
+            walk(ix, mut p, inner, deep + 1, id)
+            continue
+        }
+        // Bookmarks, pictures, files, embeds, buttons, and whatever Notion adds next.
+        let url = words(ix, r.props, "link")
+        if url == "" { url = words(ix, r.props, "source") }
+        let source = said(r.format, "display_source")
+        if k == "image" && source != "" { url = move source }
+        let name = words(ix, r.props, "title").replace("\n", " ")
+        let ratio = amount(r.format, "block_aspect_ratio")
+        if ratio == 0.0 { let w = amount(r.format, "block_width"); if w > 0.0 { ratio = amount(r.format, "block_height") / w } }
+        let open = url.starts_with("https://") || url.starts_with("http://")
+        if !open { p.left += 1 }
+        b.kind = .Media
+        b.target = "${if open { url } else { "https://www.notion.so/${id.replace("-", "")}" }}\x01${if name == "" { nice(k) } else { name.clone() }}"
+        b.art = .Some(potion.doc.Art { kind: k.clone(), url: move url, name: move name, note: words(ix, r.props, "caption"), about: words(ix, r.props, "description"), icon: said(r.format, "bookmark_icon"), cover: said(r.format, "bookmark_cover"), w: amount(r.format, "block_width"), ratio, fill: yes(r.format, "block_page_width") || yes(r.format, "block_full_width"), align: said(r.format, "block_alignment") })
+        p.blocks.push(move b)
+        walk(ix, mut p, inner, deep + 1, id)
     }
 }
 
+/// Whether what is around a block at this depth is a row of columns.
+priv fn row_of(blocks: [potion.doc.Block], deep: u64) -> bool {
+    let i = blocks.len()
+    while i > 0 { i -= 1; if blocks[i].indent < deep || i == 0 { return i > 0 && blocks[i].kind is .Columns } }
+    false
+}
+
+/// The block a setting points to: the page a link opens, or the synced block a copy shows.
+priv fn pointed(format: str, key: str) -> str {
+    let c = std.json.Cursor.new(format)
+    let at: Option<Option<std.json.Cursor>> = try c.opt_field(key)
+    if at is .Some(.Some(q)) { let to: Option<str> = try q.str_or("id", ""); return to ?? "" }
+    ""
+}
+
 /// A line in place of something that stays in Notion, linked to it there.
-priv fn Page.away(mut p: Page, name: str, id: str) {
-    p.add(potion.doc.Block { kind: .Body, src: id.clone() }, [Piece { text: "$name (in Notion)", marks: potion.doc.ITALIC, url: "https://www.notion.so/${id.replace("-", "")}" }])
+priv fn Page.away(mut p: Page, move b: potion.doc.Block, name: str, id: str) {
+    p.add(b, [Piece { text: "$name (in Notion)", marks: potion.doc.ITALIC, url: "https://www.notion.so/${id.replace("-", "")}" }])
 }
 
 /// `external_object_instance` as `External object instance`.

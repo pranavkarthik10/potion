@@ -4,7 +4,7 @@ priv fn note(text: str) -> potion.doc.Editor {
     let p = potion.md.read(text, .Note)
     let blocks = std.mem.take(mut p.blocks)
     let links = std.mem.take(mut p.links)
-    let e = potion.doc.Editor.new(move blocks, move links)
+    let e = potion.doc.Editor.plain(move blocks, move links)
     let end = e.end()
     e.go(end, false)
     e

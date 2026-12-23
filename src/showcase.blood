@@ -1,0 +1,78 @@
+/// A made-up page in a made-up workspace with every kind of block, for tests and snapshots.
+namespace potion.showcase
+
+/// Signs in to nowhere: nothing is ever sent, as there is no Mac to send it.
+pub fn sign_in(mut s: potion.app.State) {
+    s.signed_in = true
+    s.net.user = "11111111-1111-4111-8111-111111111111"
+    s.net.spaces = ["22222222-2222-4222-8222-222222222222"]
+    s.net.names = ["Sample"]
+    s.net.maker = potion.push.Maker { seed: 7 }
+    s.net.people = [("33333333-3333-4333-8333-333333333333", "Robin Sample")]
+}
+
+priv fn b(kind: potion.doc.Kind, indent: u64, text: str) -> potion.doc.Block {
+    let out = potion.doc.Block.plain(kind, text)
+    out.indent = indent
+    out
+}
+
+pub fn every() -> Vec<potion.doc.Block> {
+    let out: Vec<potion.doc.Block> = [b(.H1, 0, "Plans"), b(.Body, 0, "Words in the page, before anything else.")]
+    let box = potion.doc.Block { kind: .Box, icon: "🌿", tone: "teal_background" }
+    out.push(move box)
+    out.push(b(.Body, 1, "A callout with a second line"))
+    out.push(b(.Bullet, 1, "and a list in it"))
+    let t = b(.Toggle, 0, "An open toggle")
+    t.open = true
+    out.push(move t)
+    out.push(b(.Todo, 1, "with something to do"))
+    let e = b(.Toggle, 0, "An empty toggle")
+    e.open = true
+    out.push(move e)
+    let h = b(.H2, 0, "A heading that folds")
+    h.fold = true
+    out.push(move h)
+    out.push(b(.Body, 1, "Folded away"))
+    out.push(potion.doc.Block { kind: .Columns })
+    out.push(potion.doc.Block { kind: .Column, indent: 1 })
+    out.push(b(.H3, 2, "Left"))
+    out.push(b(.Body, 2, "Some words on the left side"))
+    out.push(potion.doc.Block { kind: .Column, indent: 1 })
+    let q = b(.Quote, 2, "Something someone said")
+    out.push(move q)
+    let c = b(.Body, 2, "Red words")
+    c.tone = "red"
+    out.push(move c)
+    out.push(potion.doc.Block { kind: .Math, target: "e^{i\\pi} + 1 = 0" })
+    let code = b(.Code, 0, "// Adds two\nfunction add(a, b) {\n  return a + b * 2\n}\nconst name = \"Potion\"")
+    code.target = "javascript"
+    out.push(move code)
+    out.push(potion.doc.Block { kind: .Toc })
+    out.push(potion.doc.Block { kind: .Crumb })
+    out.push(potion.doc.Block { kind: .Media, target: "https://example.com\x01Example", art: .Some(potion.doc.Art { kind: "bookmark", url: "https://example.com", name: "Example", about: "What the page says of itself" }) })
+    out.push(potion.doc.Block { kind: .Media, target: "\x01", art: .Some(potion.doc.Art { kind: "image" }) })
+    out.push(potion.doc.Block { kind: .Media, target: "https://example.com/a.png\x01a.png", art: .Some(potion.doc.Art { kind: "image", url: "https://example.com/a.png", name: "a.png", w: 320.0, ratio: 0.5, note: "A caption" }) })
+    out.push(potion.doc.Block { kind: .Media, target: "https://example.com/b.pdf\x01b.pdf", art: .Some(potion.doc.Art { kind: "pdf", url: "https://example.com/b.pdf", name: "b.pdf" }) })
+    out.push(b(.Body, 0, "The end"))
+    out
+}
+
+/// Opens a page in the made-up workspace with these blocks under its title, all saved.
+pub fn open(mut s: potion.app.State, title: str, blocks: [potion.doc.Block]) needs { potion.layout.Metrics, std.sys.Fs } {
+    let id = potion.sync.make(mut s)
+    s.show(id)
+    let all: Vec<potion.doc.Block> = [potion.doc.Block.plain(.Title, title)]
+    all[0].src = s.ed.blocks[0].src.clone()
+    for x in blocks { all.push(x.clone()) }
+    let look = s.ed.look.clone()
+    s.ed = potion.doc.Editor.new(move all, [])
+    s.ed.look = move look
+    s.lay = potion.layout.Layout {}
+    s.dirty = true
+    let _ = s.save()
+    s.seen_edits = s.ed.edits
+    s.net.out = []
+    s.typing = true
+    s.arrange()
+}
