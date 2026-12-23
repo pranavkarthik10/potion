@@ -189,7 +189,7 @@ pub fn State.body_w(s: State) -> f32 { std.num.max(s.w - s.side_w() - potion.aro
 pub fn State.body_h(s: State) -> f32 { std.num.max(s.h - s.top_h(), 50.0) }
 /// Height of everything above the page.
 pub fn State.top_h(s: State) -> f32 { potion.strip.HIGH + CRUMBS + s.banner_h() + (if s.open != "" && s.is_table() { s.db_head() } else { 0.0 }) }
-pub fn State.banner_h(s: State) -> f32 { if s.notice != "" || s.frozen() { 36.0 } else { 0.0 } }
+pub fn State.banner_h(s: State) -> f32 { if s.notice != "" || s.frozen() || potion.templates.hint(s) != "" { 36.0 } else { 0.0 } }
 pub fn State.index(s: State) -> Option<u64> { if s.open == "" { .None } else { s.lib.index(s.open) } }
 pub fn State.is_table(s: State) -> bool { if s.index() is .Some(i) { s.lib.notes[i].table } else { false } }
 pub fn State.is_notion(s: State) -> bool { if s.index() is .Some(i) { s.lib.notes[i].notion } else { false } }
@@ -293,6 +293,7 @@ pub fn State.list(mut s: State) {
             let m = s.lib.notes[i]
             if m.trashed || m.parent == "" { continue }
             if m.table && s.lib.live.get_view(m.id) is .Some(x) && x.simple { continue }
+            if s.lib.live.get_view(m.id) is .Some(x) && x.stencil { continue }
             kids.push_entry(m.parent.clone(), i)
         }
         let only = potion.sync.shown(s)
@@ -1728,6 +1729,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             if (s.dirty || s.hub.dirty) && s.now.ns - s.changed_at > SAVE_AFTER { let _ = s.save() }
             potion.strip.keep(mut s)
             potion.page.tick(mut s)
+            potion.templates.tick(mut s)
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }
         .Wake => {

@@ -565,6 +565,7 @@ pub fn trash(x: potion.notion.Item, away: bool) -> Vec<str> {
         "block" => ops.push(if away { remove(x.block.up, x.block.id, x.space) } else { op("block", x.block.up, x.space, "[\"content\"]", "insertChildrenAfter", "{\"ids\":[$id]}") })
         "space" => ops.push(op("space", x.block.up, x.space, "[\"pages\"]", if away { "listRemove" } else { "listAfter" }, "{\"id\":$id}"))
         "team" => ops.push(op("team", x.block.up, x.space, "[\"team_pages\"]", if away { "listRemove" } else { "listAfter" }, "{\"id\":$id}"))
+        "collection" => if x.stencil { ops.push(listed_stencil(x.block.up, x.block.id, x.space, away)) }
         _ => {}
     }
     ops

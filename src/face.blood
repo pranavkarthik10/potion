@@ -11,6 +11,8 @@ pub const LANE: f32 = 260.0
 pub const LANE_GAP: f32 = 12.0
 pub const LANE_TOP: f32 = 46.0
 pub const BAR: f32 = 38.0
+/// The arrow that belongs to New.
+pub const ARROW: f32 = 24.0
 pub const NOTE: f32 = 26.0
 pub const TITLE: f32 = 40.0
 pub const GROUP: f32 = 40.0
@@ -22,7 +24,7 @@ priv const PT: f32 = 14.0
 priv const FIELD: f32 = 23.0
 
 @derive(Copy, Eq)
-pub enum Press { Tab(u64), More, Add, Filter, Sort, Settings, New, Back, Today, Next }
+pub enum Press { Tab(u64), More, Add, Filter, Sort, Settings, New, Templates, Back, Today, Next }
 
 pub struct Button { pub what: Press, pub x: f32, pub w: f32, pub name: str = "", pub symbol: str = "", pub icon: str = "", pub on: bool = false }
 
@@ -85,6 +87,8 @@ pub struct Ask {
     pub month: i64 = 0
     pub frozen: bool = false
     pub plain: bool = false
+    /// It is Notion's, so its rows can start from templates.
+    pub stencils: bool = false
     pub today: i64 = 0
     pub now: potion.when.Now = potion.when.Now {}
     /// The person using it, for filters that ask for "me".
@@ -207,6 +211,7 @@ priv fn lanes_of(t: potion.table.Table, c: u64, rows: [u64]) -> Vec<potion.views
 priv fn bar(mut f: Face, t: potion.table.Table, ask: Ask) needs { potion.layout.Metrics } {
     if ask.plain { return }
     let right = ask.w
+    if ask.stencils && !ask.frozen { right -= ARROW; f.bar.push(Button { what: .Templates, x: right, w: ARROW, name: "Templates", symbol: "chevron.down" }) }
     if !ask.frozen { right -= 50.0; f.bar.push(Button { what: .New, x: right, w: 50.0, name: "New" }); right -= 6.0 }
     let live = f.view is .Some(_) || !ask.frozen
     if live && !ask.frozen {

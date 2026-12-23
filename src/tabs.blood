@@ -190,6 +190,7 @@ priv fn new_lines(mut m: Menu, t: potion.table.Table, k: u64) {
 /// A button of the bar, or a tab. `x`, `y` is where its menu goes, in the window.
 pub fn press(mut s: potion.app.State, p: potion.face.Press, right: bool, x: f32, y: f32, mut c: ui.Cmds<potion.app.Msg>)
     needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if p is .Templates { potion.templates.press(mut s, x, y, mut c); return }
     if p is .New { potion.grid.run(mut s, potion.cmd.ADD_ROW, mut c); return }
     if s.edit is .Some(_) { potion.grid.commit(mut s); s.arrange() }
     let viewed = potion.grid.view_at(s)

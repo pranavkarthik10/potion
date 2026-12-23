@@ -37,6 +37,7 @@ pub extern service Sys {
     fn look(how: i32) = "rn_look"
     fn keys(spec: [u8]) = "rn_keys"
     fn listen(on: i32) = "rn_listen"
+    fn zone() -> i32 = "rn_zone"
 }
 
 /// The rows of a query, one a line.
@@ -94,6 +95,8 @@ pub service Mac {
     fn keys(menus: str)
     /// Takes the next key pressed, whatever it would do. `notion_reply` gives it as `around key`.
     fn listen(on: bool)
+    /// The name of the time zone, such as `Europe/Paris`.
+    fn zone() -> str
 }
 
 priv fn result() -> str needs { Sys } {
@@ -149,6 +152,7 @@ pub layer Mac.Live: Mac needs { Sys } {
     fn pic_file(file: str, key: str, max: f32, crop: f32) { Sys.pic_file(file, key, max, crop) }
     fn look(how: i32) { Sys.look(how) }
     fn keys(menus: str) { Sys.keys(menus) }
+    fn zone() -> str { if Sys.zone() == 1 { result() } else { "UTC" } }
     fn listen(on: bool) { Sys.listen(if on { 1 } else { 0 }) }
     fn pic(url: str, key: str, max: f32, crop: f32, at: f32) { Sys.pic(url, key, max, crop, at) }
     fn pdf(html: str, path: str) -> bool { Sys.pdf(html, path) == 1 }
@@ -200,4 +204,5 @@ pub layer Mac.Absent: Mac {
     fn look(_how: i32) {}
     fn keys(_menus: str) {}
     fn listen(_on: bool) {}
+    fn zone() -> str { "UTC" }
 }

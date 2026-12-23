@@ -34,6 +34,7 @@ pub fn past_wide(s: potion.app.State) -> f32 { if s.around.page.past is .Some(_)
 pub fn why_frozen(s: potion.app.State, x: potion.notion.Item) -> str {
     if s.around.page.past is .Some(p) { if p.shown != "" { return "This is an old version of the page. It can be read and copied, not changed." } }
     if copying(s, x.id) { return "Notion is copying the page…" }
+    if potion.templates.filling(s, x.id) { return "Notion is filling in the template…" }
     if x.locked { return "This page is locked. Unlock it in the … menu to make changes." }
     ""
 }
@@ -73,6 +74,7 @@ pub fn duplicate(mut s: potion.app.State, i: u64) needs { potion.layout.Metrics,
     let name = copy_name(m.title)
     if m.notion {
         let .Some(x) = s.lib.live.lookup(m.id) else { potion.mac.Mac.beep(); return }
+        if x.stencil { s.notice = "A template can be duplicated in Notion."; return }
         if !potion.sync.on(s) || x.simple || x.away || x.fresh || m.trashed { potion.mac.Mac.beep(); return }
         let (y, ops) = potion.push.copy_start(mut s.net.maker, x, name, s.net.user, s.now.ns / 1_000_000)
         s.around.page.copying.push(Copying { id: y.id.clone(), raw: y.raw.clone(), space: y.space.clone(), of: m.id.clone(), kids: x.blocks.len(), table: !(x.table is .None) })
@@ -365,7 +367,7 @@ pub fn facts(s: potion.app.State) -> Vec<(str, str)> {
     let .Some(i) = s.index() else { return [] }
     let m = s.lib.notes[i]
     let out: Vec<(str, str)> = []
-    if m.table { out.push(("Rows", "${s.desk.t.rows.len()}")); out.push(("Properties", "${s.desk.t.columns.len()}")) }
+    if m.table { out.push(("Rows", "${s.desk.t.rows.filter({ r => !r.stencil }).len()}")); out.push(("Properties", "${s.desk.t.columns.len()}")) }
     else {
         let (w, l) = words_in(s.ed.blocks)
         out.push(("Words", potion.page.grouped(w)))

@@ -1,0 +1,42 @@
+/// A small made-up workspace as Notion's servers would send it: a page with a database of jobs that has
+/// templates. For pictures and tests.
+namespace potion.jobs
+
+pub const DB: str = "aaaaaaaa-0000-4000-8000-000000000001"
+pub const CC: str = "aaaaaaaa-0000-4000-8000-000000000002"
+pub const VW: str = "aaaaaaaa-0000-4000-8000-000000000003"
+pub const ROW: str = "aaaaaaaa-0000-4000-8000-000000000004"
+pub const TPL: str = "aaaaaaaa-0000-4000-8000-000000000005"
+pub const ODD: str = "aaaaaaaa-0000-4000-8000-000000000006"
+pub const PG: str = "aaaaaaaa-0000-4000-8000-000000000007"
+
+pub fn rec(id: str, ver: u64, rest: str) -> str { "\"$id\":{\"value\":{\"value\":{\"id\":\"$id\",\"version\":$ver,\"alive\":true,\"space_id\":\"sp\",$rest}}}" }
+
+pub fn stencil(ver: u64) -> str { rec(TPL, ver, "\"type\":\"page\",\"is_template\":true,\"parent_id\":\"$CC\",\"parent_table\":\"collection\",\"properties\":{\"title\":[[\"Weekly\"]],\"st\":[[\"Work\"]],\"nu\":[[\"7\"]],\"da\":[[\"‣\",[[\"tv\",{\"type\":\"today\"}]]]]},\"format\":{\"page_icon\":\"📋\",\"page_full_width\":true,\"site_id\":\"x\"},\"content\":[\"k1\",\"k2\"]") }
+
+pub fn world(first: str) -> str {
+    let odd = rec(ODD, 2, "\"type\":\"page\",\"is_template\":true,\"parent_id\":\"$CC\",\"parent_table\":\"collection\",\"properties\":{\"title\":[[\"Day \"],[\"‣\",[[\"tv\",{\"type\":\"today\"}]]]]}")
+    let row = rec(ROW, 2, "\"type\":\"page\",\"parent_id\":\"$CC\",\"parent_table\":\"collection\",\"properties\":{\"title\":[[\"One\"]],\"nu\":[[\"1\"]]},\"created_time\":100")
+    let page = rec(PG, 2, "\"type\":\"page\",\"parent_id\":\"sp\",\"parent_table\":\"space\",\"properties\":{\"title\":[[\"Home\"]]},\"content\":[\"$DB\"]")
+    let block = rec(DB, 2, "\"type\":\"collection_view\",\"parent_id\":\"$PG\",\"parent_table\":\"block\",\"collection_id\":\"$CC\",\"view_ids\":[\"$VW\"],\"format\":{\"collection_pointer\":{\"id\":\"$CC\"}}")
+    let coll = rec(CC, 2, "\"parent_id\":\"$DB\",\"parent_table\":\"block\",\"name\":[[\"Jobs\"]],\"template_pages\":[\"$ODD\",\"$TPL\",\"gone\"],\"format\":{$first},\"schema\":{\"title\":{\"name\":\"Name\",\"type\":\"title\"},\"st\":{\"name\":\"Tag\",\"type\":\"select\",\"options\":[{\"id\":\"o\",\"value\":\"Work\",\"color\":\"red\"}]},\"nu\":{\"name\":\"Cost\",\"type\":\"number\"},\"da\":{\"name\":\"When\",\"type\":\"date\"}}")
+    let seen = rec(VW, 2, "\"type\":\"table\",\"parent_id\":\"$DB\",\"parent_table\":\"block\",\"name\":\"All\",\"format\":{\"other_setting\":3}")
+    "{\"recordMap\":{\"block\":{$page,$block,$row,${stencil(2)},$odd},\"collection\":{$coll},\"collection_view\":{$seen}}}"
+}
+
+/// Shows it in place of what is here.
+pub fn show(mut s: potion.app.State, id: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    s.net.user = "me"
+    s.net.spaces = ["sp"]
+    s.net.space = "sp"
+    s.net.local = ""
+    s.net.over = potion.notion.Over {}
+    s.signed_in = true
+    let _ = s.net.over.absorb(world(""))
+    if id == TPL { s.net.keep.push(TPL.clone()) }
+    let _ = potion.sync.fresh_items(mut s)
+    let _ = s.net.loaded.put(potion.notion.note_id(id), s.now.ns)
+    s.list()
+    s.show(potion.notion.note_id(id))
+    s.arrange()
+}

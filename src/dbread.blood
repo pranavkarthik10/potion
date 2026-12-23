@@ -180,6 +180,8 @@ priv fn read_table(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
 
     // Rows in the order Notion shows them, then the rest by age.
     let rows = ix.rows.lookup(r.id) ?? []
+    // A template that was opened has its values here too, though no view shows it.
+    for id in ix.keep { if ix.blocks.lookup(id) is .Some(k) { if ix.recs[k].up == r.id && ix.recs[k].stencil() && !rows.contains(k) { rows.push(k) } } }
     let place = Map.new<str, u64>()
     for i in 0..sort.len() { let _ = place.put(sort[i].clone(), i) }
     rows.sort_by({ a, b =>
@@ -192,7 +194,7 @@ priv fn read_table(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
     let arts = potion.views.arts(t.views)
     for n in 0..rows.len() {
         let q = ix.recs[rows[n]].clone()
-        let row = potion.table.Row { cells: [], page: if ix.is_note(rows[n]) { note_id(q.id) } else { "" }, id: q.id.clone(), made: q.made, icon: said(q.format, "page_icon") }
+        let row = potion.table.Row { cells: [], page: if ix.is_note(rows[n]) { note_id(q.id) } else { "" }, id: q.id.clone(), made: q.made, icon: said(q.format, "page_icon"), stencil: q.stencil() }
         if !arts.is_empty() { row.art = art(ix, q, arts) }
         for _ in 0..t.columns.len() { row.cells.push("") }
         t.rows.push(move row)

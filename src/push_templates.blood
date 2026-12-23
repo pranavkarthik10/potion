@@ -1,0 +1,110 @@
+/// The operations behind database templates.
+namespace potion.push
+
+/// The moment a page is made, for the words in a template that stand for it.
+pub struct Moment { pub who: str = "", pub day: str = "", pub clock: str = "", pub zone: str = "" }
+
+pub struct Start {
+    pub ops: Vec<str> = []
+    /// What is in the template, and the empty blocks that wait for a copy of it.
+    pub from: Vec<str> = []
+    pub kids: Vec<str> = []
+    /// Something of the template couldn't be copied.
+    pub less: bool = false
+}
+
+/// A new, empty template.
+pub fn new_stencil(x: potion.notion.Item, who: str, now: i64) -> Vec<str> {
+    [create(x.raw, x.space, "page", x.block.up, "collection", "{}", ",\"is_template\":true", who, now), op("collection", x.block.up, x.space, "[\"template_pages\"]", "listAfter", "{\"id\":${q(x.raw)}}")]
+}
+
+/// Takes a template off its database's list, or puts it back.
+priv fn listed_stencil(coll: str, id: str, space: str, away: bool) -> str { op("collection", coll, space, "[\"template_pages\"]", if away { "listRemove" } else { "listAfter" }, "{\"id\":${q(id)}}") }
+
+fn choice(id: str) -> str { if id == "" || id == "empty" { "\"empty\"" } else { "{\"template_page_id\":${q(id)}}" } }
+
+/// The template pages of a database start from, in every view that doesn't say otherwise.
+pub fn first_stencil(coll: str, space: str, id: str) -> str { op("collection", coll, space, "[\"format\"]", "update", "{\"collection_default_template\":${choice(id)}}") }
+
+/// Gives a row what its template has and the row doesn't say itself, and makes room for what is in the template.
+pub fn start(mut mk: Maker, row: potion.tree.Tree, stencil: potion.tree.Tree, space: str, m: Moment, now: i64) -> Start {
+    let s = Start {}
+    let id = row.word("id")
+    let mine = row.at("properties")
+    let props = stencil.at("properties")
+    let each: Vec<str> = []
+    for k in props.keys() {
+        // Notion gives numbers and checks out itself.
+        if !blank_value(mine.at(k)) || k == "verification" || k == "verifier" { continue }
+        let v = props.at(k)
+        if v.write().contains("\"attachment:") { s.less = true; continue }
+        match settle_words(v, m) { .Some(t) => each.push("${q(k)}:${t.write()}"), .None => s.less = true }
+    }
+    if !each.is_empty() { let all = list(each); s.ops.push(set_props(id, space, "{${all[1..all.len() - 1]}}")) }
+    let look: Vec<str> = []
+    let format = stencil.at("format")
+    for k in format.keys() {
+        if !k.starts_with("page_") || !row.at("format").at(k).none() { continue }
+        let v = format.at(k).write()
+        if v.starts_with("\"attachment:") { s.less = true; continue }
+        look.push("${q(k)}:$v")
+    }
+    if !look.is_empty() { let all = list(look); s.ops.push(op("block", id, space, "[\"format\"]", "update", "{${all[1..all.len() - 1]}}")) }
+    // Something is in the page already, so nothing is put among it.
+    if !row.at("content").items().is_empty() { return s }
+    let after: str = ""
+    for k in stencil.at("content").items() {
+        let new_id = mk.uuid()
+        s.ops.push(create(new_id, space, "text", id, "block", "{}", "", m.who, now))
+        s.ops.push(insert(id, new_id, space, after))
+        after = new_id.clone()
+        s.from.push(k.text())
+        s.kids.push(move new_id)
+    }
+    s
+}
+
+priv fn blank_value(v: potion.tree.Tree) -> bool { v.none() || v.items().all({ p => let bits = p.items(); bits.is_empty() || (bits.len() == 1 && bits[0].text() == "") }) }
+
+/// A value with the words that stand for now, today and me written out, as Notion does. Nothing when one isn't known.
+pub fn settle_words(v: potion.tree.Tree, m: Moment) -> Option<potion.tree.Tree> {
+    let xs = v.items()
+    if xs.is_empty() { return .Some(v.clone()) }
+    if xs.len() == 2 && xs[0].text() == "tv" && xs[1] is .Map(_) {
+        let told = match xs[1].word("type") {
+            "me" => "[\"u\",${q(m.who)}]"
+            "today" => "[\"d\",{\"type\":\"date\",\"start_date\":${q(m.day)},\"date_format\":\"relative\"}]"
+            "now" => "[\"d\",{\"type\":\"datetime\",\"start_date\":${q(m.day)},\"start_time\":${q(m.clock)},\"time_zone\":${q(m.zone)},\"date_format\":\"relative\"}]"
+            _ => return .None
+        }
+        return .Some(potion.tree.parse(told))
+    }
+    let out: Vec<potion.tree.Tree> = []
+    for x in xs {
+        // A comment stays with the template.
+        let bits = x.items()
+        if bits.len() == 2 && bits[0].text() == "m" && bits[1] is .Text(_) { continue }
+        let .Some(y) = settle_words(x, m) else { return .None }
+        out.push(move y)
+    }
+    if out.is_empty() { return .Some(.List([])) }
+    // Words with no marks left are only words.
+    if out.len() == 2 && out[0] is .Text(_) && out[1] is .List(ys) { if ys.is_empty() { let _ = out.try_pop() } }
+    .Some(.List(move out))
+}
+
+/// Asks Notion to copy blocks into empty ones that wait for them, in the same order. Notion copies what this app can't show too.
+pub fn copy_blocks(space: str, from: [str], up: str, into: [str], m: Moment) -> str {
+    let a: Vec<str> = []
+    for id in from { a.push(q(id)) }
+    let b: Vec<str> = []
+    for id in into { b.push(q(id)) }
+    "{\"request\":{\"source\":{\"ids\":${list(a)},\"spaceId\":${q(space)}},\"destination\":{\"type\":\"block\",\"parent\":{\"table\":\"block\",\"id\":${q(up)},\"spaceId\":${q(space)}},\"existingBlockIds\":${list(b)}},\"options\":{\"appendNumericTitleSuffix\":false,\"allowRedundancy\":true,\"resolveTemplateVariables\":{\"currentUserId\":${q(m.who)},\"currentTimeZone\":${q(m.zone)}}},\"userAction\":\"duplicateSubtree.potion\"},\"forceMainCell\":false}"
+}
+
+/// Takes away the empty blocks nothing was copied into.
+pub fn clear_room(up: str, kids: [str], space: str) -> Vec<str> {
+    let ops: Vec<str> = []
+    for id in kids { ops.push(remove(up, id, space)); ops.push(update(id, space, "{\"alive\":false}")) }
+    ops
+}

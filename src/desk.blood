@@ -78,7 +78,7 @@ priv fn State.frame_ask(s: State, at: str, print: u64, w: f32, simple: bool) -> 
     let home = s.home_of(at)
     let tab = s.hub.tab.lookup(home) ?? ""
     let working = s.hub.inner == at
-    let a = potion.face.Ask { home: move home, tab: move tab, w, inset: at != "", more: s.hub.more.lookup(at) ?? 0, month: s.hub.month.lookup(at) ?? 0, frozen: s.frozen(), plain: simple, today: potion.views.today(s.now), now: s.now, me: s.net.user.clone(), stay: if working { s.hub.stay.clone() } else { [] } }
+    let a = potion.face.Ask { home: move home, tab: move tab, w, inset: at != "", more: s.hub.more.lookup(at) ?? 0, month: s.hub.month.lookup(at) ?? 0, frozen: s.frozen(), plain: simple, stencils: s.is_notion() && !simple, today: potion.views.today(s.now), now: s.now, me: s.net.user.clone(), stay: if working { s.hub.stay.clone() } else { [] } }
     for k in s.hub.shut.keys() { if (s.hub.shut.lookup(k) ?? false) && k.starts_with("$at ") { a.shut.push(k[at.len() + 1..].clone()) } }
     let stay: str = ""
     for x in a.stay { stay.push(x) }

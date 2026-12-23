@@ -20,8 +20,13 @@ priv fn face_bar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f:
     for b in f.bar {
         let hot = over is .Some(o) && o == b.what
         let bx = x + b.x
-        if b.what is .New {
-            fill(mut v, bx, y + 5.0, b.w, 28.0, if hot { p.ink.accent.with_alpha(0.88) } else { p.ink.accent }, 6.0)
+        if b.what is .New | .Templates {
+            // New and its arrow are one button in two halves, square where they meet.
+            let paint = if hot { p.ink.accent.mix_srgb(p.ink.paper, 0.14) } else { p.ink.accent }
+            let two = f.bar.any({ o => o.what is .Templates })
+            fill(mut v, bx, y + 5.0, b.w, 28.0, paint, 6.0)
+            if b.what is .Templates { fill(mut v, bx, y + 5.0, 8.0, 28.0, paint, 0.0); fill(mut v, bx, y + 5.0, 1.0, 28.0, p.ink.on_accent.with_alpha(0.28), 0.0); continue }
+            if two { fill(mut v, bx + b.w - 8.0, y + 5.0, 8.0, 28.0, paint, 0.0) }
             write_mid(mut v, b.name, bx, y + 5.0, b.w, 28.0, p.ink.on_accent, 14.0, ui.FACE_MEDIUM)
             continue
         }
@@ -37,7 +42,8 @@ priv fn face_bar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f:
         if b.what is .Tab(_) {
             let own = b.icon != "" && (!(b.icon.contains("/") || b.icon.contains(":")) || s.pics.contains(b.icon))
             if own { glyph(s, p, mut v, b.icon, true, bx + 10.0, y + 11.0, 16.0) } else { mark(mut v, b.symbol, .Symbol, bx + 9.0, y + 10.0, 18.0, color) }
-        } else if b.symbol != "" { mark(mut v, b.symbol, .Symbol, bx + 4.0, y + 9.0, 20.0, color) }
+        } else if b.what is .Templates { mark(mut v, b.symbol, .Symbol, bx + 6.0, y + 13.0, 12.0, p.ink.on_accent) }
+        else if b.symbol != "" { mark(mut v, b.symbol, .Symbol, bx + 4.0, y + 9.0, 20.0, color) }
     }
     if f.note != "" { mark(mut v, "info.circle", .Symbol, x + 2.0, y + potion.face.BAR + 2.0, 17.0, p.ink.soft) }
 }

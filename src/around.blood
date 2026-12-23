@@ -37,6 +37,7 @@ pub struct Around {
     pub folk: potion.people.Folk = potion.people.Folk {}
     pub lately: potion.bin.Lately = potion.bin.Lately {}
     pub page: potion.page.Pages = potion.page.Pages {}
+    pub shelf: potion.templates.Shelf = potion.templates.Shelf {}
     /// Asked to move the open page, from a menu.
     pub move_due: bool = false
     pub live: potion.live.Live = potion.live.Live {}
@@ -293,6 +294,7 @@ pub fn heard(mut s: potion.app.State, tag: str, code: str, body: str) needs { po
     else if tag.starts_with("copy ") || tag == "printed" || tag.starts_with("links ") || tag.starts_with("past ") || tag.starts_with("then ") { potion.page.heard(mut s, tag, good, body) }
     else if tag == "news" { potion.live.read(mut s, good, body) }
     else if tag.starts_with("check ") { potion.live.check(mut s, tag[6..].clone(), code, body) }
+    else if tag.starts_with("fill ") || tag.starts_with("filled ") || tag.starts_with("kids ") { potion.templates.heard(mut s, tag, good, body) }
     else if tag == "key" { potion.settings.heard(mut s, body) }
     else if tag.starts_with("folk ") { potion.people.heard(mut s, tag[5..].clone(), good, body) }
     else if tag.starts_with("faces ") { potion.people.faces(mut s, tag[6..].clone(), good, body) }

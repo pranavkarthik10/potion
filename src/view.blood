@@ -385,9 +385,9 @@ priv fn tools(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
 }
 
 priv fn banner(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
-    let st = v.style(ui.Style { bg: .Some(p.ink.warn) })
+    let st = v.style(ui.Style { bg: .Some(if s.notice == "" && !s.frozen() { p.ink.well } else { p.ink.warn }) })
     v.row("banner", ui.Box { h: .Fixed(36.0), align: .Center, style: st, pad: ui.Insets { left: 18.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
-        label(mut v, "t", if s.notice != "" { s.notice } else { s.why_frozen() }, .Fill, p.ink.text, 13.0, ui.FACE_REGULAR)
+        label(mut v, "t", if s.notice != "" { s.notice } else if s.frozen() { s.why_frozen() } else { potion.templates.hint(s) }, .Fill, p.ink.text, 13.0, ui.FACE_REGULAR)
         if s.notice != "" {
             let round = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover) })
             v.row("x", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: round }) { mut v =>

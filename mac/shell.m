@@ -276,6 +276,8 @@ static NSModalResponse run(NSAlert *a) {
     return r;
 }
 
+int32_t rn_zone(void) { set_result(NSTimeZone.localTimeZone.name); return 1; }
+
 // Asks for one line of text. Returns 1 when accepted; read it with rn_result.
 int32_t rn_ask(const uint8_t *t, uint64_t tn, const uint8_t *n, uint64_t nn, const uint8_t *v, uint64_t vn, const uint8_t *o, uint64_t on) {
     NSAlert *a = [NSAlert new];

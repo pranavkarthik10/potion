@@ -203,7 +203,12 @@ priv fn simple(s: potion.app.State) -> bool { if s.lib.live.get_view(s.desk_note
 pub enum Where { End(u64), Before(u64), After(u64) }
 
 /// Adds a row and returns its place in the table. In a view it is filled in to belong where it was made.
-pub fn new_row(mut s: potion.app.State, at: Where, name: str) -> u64 { s.desk.mark(); put_row(mut s, at, name) }
+pub fn new_row(mut s: potion.app.State, at: Where, name: str) -> u64 {
+    s.desk.mark()
+    let n = put_row(mut s, at, name)
+    potion.templates.made(mut s, n)
+    n
+}
 
 priv fn put_row(mut s: potion.app.State, at: Where, name: str) -> u64 {
     let k = view_at(s)
@@ -285,7 +290,7 @@ priv fn add_row(mut s: potion.app.State, at: Where) needs { potion.layout.Metric
     let n = new_row(mut s, at, "")
     s.arrange()
     show_cell(mut s)
-    begin(mut s, n, 0, "")
+    begin(mut s, n, 0, s.desk.t.rows[n].cells[0].clone())
 }
 
 /// Deletes rows on show. Rows a filter hides are never among them.
@@ -419,7 +424,8 @@ priv fn row_menu(mut s: potion.app.State, r: u64, x: f32, y: f32, mut c: ui.Cmds
 pub fn duplicate(mut s: potion.app.State, r: u64) {
     let .Some(from) = row_of(s, r) else { return }
     let was = s.desk.t.rows[from].clone()
-    let n = new_row(mut s, .After(r), "")
+    s.desk.mark()
+    let n = put_row(mut s, .After(r), "")
     for c in 0..was.cells.len() { if !s.desk.t.columns[c].locked { s.desk.t.rows[n].cells[c] = was.cells[c].clone() } }
     // Files, people, styles and the like go along.
     s.desk.t.rows[n].rich = was.rich.clone()
