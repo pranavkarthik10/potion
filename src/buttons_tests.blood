@@ -164,3 +164,10 @@ test "a page a button adds starts from the template once Notion has it, though n
         assert s.around.shelf.fills.any({ f => f.kids.contains("x1") }) && !s.around.shelf.fills.any({ f => f.kids.contains("x2") })
     }
 }
+
+test "each step sees the choices and checkboxes left by the last one" {
+    let a = edit("mu", "append", "[[\"[\\\"a\\\"]\"]]")
+    let c = edit("mu", "append", "[[\"[\\\"c\\\"]\"]]")
+    assert wrote(planned([a, c], "")) == "mu=[[\"a\"]];mu=[[\"a,c\"]];"
+    assert wrote(planned([edit("ok", "replace", "[[\"true\"]]"), edit("ok", "replace", "[[\"false\"]]")], "\"ok\":[[\"No\"]]")) == "ok=[[\"Yes\"]];ok=[[\"No\"]];"
+}
