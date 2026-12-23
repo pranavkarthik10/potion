@@ -1,0 +1,272 @@
+/// The comments beside a page: reading them, and adding, answering, changing and resolving them.
+namespace potion.talk
+
+/// Words picked for a comment that isn't written yet.
+pub struct Draft { pub src: str = "", pub lo: u64 = 0, pub hi: u64 = 0, pub words: str = "" }
+
+pub struct Side {
+    pub open: bool = false
+    /// Shows the resolved ones instead.
+    pub done: bool = false
+    /// The discussion being answered, or empty for a new one.
+    pub on: str = ""
+    pub draft: Option<Draft> = .None
+    /// A comment being changed.
+    pub change: str = ""
+    pub field: ui.TextField = ui.TextField {}
+    /// Comments asked for by name, once each.
+    asked: Map<str, bool> = Map.new()
+    page: str = ""
+}
+
+pub enum Msg {
+    Toggle
+    Done { on: bool }
+    /// Answer this one, or start a new one when empty.
+    Pick { id: str }
+    Field { change: ui.FieldChange }
+    Send
+    Drop
+    Resolve { id: str, done: bool }
+    Change { id: str }
+    Delete { talk: str, id: str }
+}
+
+pub const WIDE: f32 = 320.0
+
+pub fn wide(s: potion.app.State) -> f32 { if s.around.talk.open && s.is_notion() && s.around.page.past is .None { WIDE } else { 0.0 } }
+
+/// The discussions of the open page, resolved or not.
+pub fn shown(s: potion.app.State, done: bool) -> Vec<potion.notion.Talk> {
+    let .Some(x) = s.lib.live.get_view(s.open) else { return [] }
+    let out: Vec<potion.notion.Talk> = []
+    for t in x.talks { if t.done == done { out.push(t.clone()) } }
+    out
+}
+
+pub fn count(s: potion.app.State) -> u64 {
+    let .Some(x) = s.lib.live.get_view(s.open) else { return 0 }
+    x.talks.fold(0u64, { n, t => if t.done { n } else { n + 1 } })
+}
+
+/// Whether some kept styling is a comment that is still open.
+pub fn is_open(s: potion.app.State, kept: str) -> bool {
+    if !kept.contains("[\"m\",") { return false }
+    let .Some(x) = s.lib.live.get_view(s.open) else { return false }
+    for id in potion.doc.talks_in(kept) { if x.talks.any({ t => t.id == id && !t.done }) { return true } }
+    false
+}
+
+/// After every message: another page has other comments, and new ones may need fetching.
+pub fn follow(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if !s.around.talk.open || s.open == "" { return }
+    if s.around.talk.page != s.open {
+        s.around.talk.page = s.open.clone()
+        s.around.talk.on = ""
+        s.around.talk.draft = .None
+        if s.around.talk.change != "" { s.around.talk.change = ""; s.around.talk.field.set("") }
+    }
+    fetch(mut s)
+}
+
+/// Asks for comments Notion lists but didn't send.
+priv fn fetch(mut s: potion.app.State) needs { potion.mac.Mac } {
+    let .Some(x) = s.lib.live.get_view(s.open) else { return }
+    if !potion.sync.on(s) || x.talks.all({ t => t.missing.is_empty() }) { return }
+    let want: Vec<(str, str, str)> = []
+    for t in x.talks { for m in t.missing { if !s.around.talk.asked.contains(m) { let _ = s.around.talk.asked.put(m.clone(), true); want.push(("comment", m.clone(), t.space.clone())) } } }
+    potion.sync.look_up(want)
+}
+
+pub fn open(mut s: potion.app.State, id: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac } {
+    s.around.talk.page = s.open.clone()
+    s.around.talk.open = true
+    s.around.talk.on = id.clone()
+    s.around.talk.draft = .None
+    s.around.talk.change = ""
+    s.around.talk.field.set("")
+    if id != "" { if s.lib.live.get_view(s.open) is .Some(x) { if x.talks.find_index({ t => t.id == id }) is .Some(i) { s.around.talk.done = x.talks[i].done } } }
+    fetch(mut s)
+    focus(mut s, mut c)
+}
+
+priv fn focus(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) {
+    s.around.field = .Talk
+    s.typing = false
+    s.finding = false
+    c.focus(ui.key("root").child("talk").child("write").child("well").child("q"))
+}
+
+pub fn shut(mut s: potion.app.State) {
+    s.around.talk.open = false
+    s.around.talk.draft = .None
+    s.around.talk.change = ""
+    s.around.talk.on = ""
+    s.around.talk.field.set("")
+    s.around.field = .None
+}
+
+/// Starts a comment on the selected words, on the caret's block, or on the page.
+pub fn begin(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, std.sys.Fs } {
+    if !s.is_notion() || !potion.sync.on(s) || s.is_table() { potion.mac.Mac.beep(); if !s.is_notion() { s.notice = "Comments are kept in Notion, so they need a page that is there." }; return }
+    // A block has no id until it is saved.
+    if !s.save() { return }
+    let lo = s.ed.sel.lo()
+    let hi = s.ed.sel.hi()
+    // One block at a time, as in Notion's own format.
+    if hi.b != lo.b { hi = potion.doc.Pos { b: lo.b, o: s.ed.blocks[lo.b].text.len() } }
+    let b = s.ed.blocks[lo.b]
+    let some = lo.b > 0 && hi.o > lo.o && !b.kind.is_atom()
+    let d = if some { Draft { src: b.src.clone(), lo: lo.o, hi: hi.o, words: b.text[lo.o..hi.o].clone() } } else { Draft { src: b.src.clone(), words: "" } }
+    if d.src == "" { potion.mac.Mac.beep(); return }
+    open(mut s, "", mut c)
+    s.around.talk.done = false
+    s.around.talk.draft = .Some(move d)
+}
+
+/// Shows what was just changed without waiting for Notion.
+priv fn again(mut s: potion.app.State) {
+    let .Some(x) = s.lib.live.lookup(s.open) else { return }
+    x.talks = potion.notion.talks_of(s.net.local, s.net.over, x)
+    s.lib.put_live(move x)
+}
+
+priv fn send(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, std.sys.Fs } {
+    let words = s.around.talk.field.value.trim().clone()
+    if words == "" || !potion.sync.on(s) { return }
+    let .Some(x) = s.lib.live.lookup(s.open) else { return }
+    let now = s.now.ns / 1_000_000
+    let me = s.net.user.clone()
+    let text = potion.push.worded(words)
+    let page = s.open.clone()
+    let space = x.space.clone()
+    let local = s.net.local.clone()
+    let k = s.around.talk.change.clone()
+    if k != "" {
+        s.net.over.set_remark(local, k, text, now)
+        potion.sync.send(mut s, page, space, potion.push.reword(k, space, text, now))
+    } else {
+        let id = s.net.maker.uuid()
+        let on = s.around.talk.on.clone()
+        if on == "" {
+            on = s.net.maker.uuid()
+            let d = s.around.talk.draft.clone() ?? Draft { src: x.raw.clone() }
+            let about = if d.words == "" { "" } else { potion.push.worded(d.words) }
+            potion.sync.send(mut s, page, space, potion.push.talk(on, d.src, space, about, id, text, me, now))
+            s.net.over.add_talk(on, d.src, space, about)
+            // The words may have moved while the comment was written.
+            if d.words != "" { if s.ed.blocks.find_index({ b => b.src == d.src }) is .Some(b) { if place_of(s.ed.blocks[b].text, d) is .Some(at) { s.ed.talk_on(b, at, at + d.words.len(), on) } } }
+        } else { potion.sync.send(mut s, page, space, potion.push.reply(id, on, space, text, me, now)) }
+        s.net.over.add_remark(local, on, id, text, me, now)
+        s.around.talk.on = move on
+    }
+    s.around.talk.change = ""
+    s.around.talk.draft = .None
+    s.around.talk.field.set("")
+    again(mut s)
+    focus(mut s, mut c)
+}
+
+pub fn place_of(text: str, d: Draft) -> Option<u64> {
+    if d.hi <= text.len() && text.is_char_boundary(d.lo) && text.is_char_boundary(d.hi) && text[d.lo..d.hi] == d.words { return .Some(d.lo) }
+    (try text.find(d.words)).ok()
+}
+
+priv fn delete(mut s: potion.app.State, talk: str, id: str) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(x) = s.lib.live.lookup(s.open) else { return }
+    let .Some(i) = x.talks.find_index({ t => t.id == talk }) else { return }
+    let t = x.talks[i].clone()
+    let .Some(k) = t.notes.find_index({ n => n.id == id }) else { return }
+    if t.notes[k].who != s.net.user { potion.mac.Mac.beep(); return }
+    let last = t.notes.len() == 1 && t.missing.is_empty()
+    if !potion.mac.Mac.confirm("Delete this comment?", if last { "It is the only one here, so its highlight goes too." } else { "You can’t undo this." }, "Delete") { return }
+    let page = s.open.clone()
+    potion.sync.send(mut s, page, t.space, potion.push.unsay(id, talk, t.block, t.space, last, s.now.ns / 1_000_000))
+    let local = s.net.local.clone()
+    s.net.over.drop_remark(local, id)
+    if last { s.ed.talk_off(talk); if s.around.talk.on == talk { s.around.talk.on = "" } }
+    again(mut s)
+}
+
+pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, std.sys.Fs } {
+    match move m {
+        .Toggle => if s.around.talk.open { shut(mut s); s.focus_body(mut c) } else { open(mut s, "", mut c) }
+        .Done { on } => { s.around.talk.done = on; s.around.talk.on = "" }
+        .Pick { id } => if s.around.talk.on != id || s.around.talk.change != "" { open(mut s, id, mut c) }
+        .Field { change } => { s.around.field = .Talk; s.typing = false; let _ = s.around.talk.field.apply_change(change) }
+        .Send => send(mut s, mut c)
+        .Drop => {
+            if s.around.talk.change != "" || s.around.talk.on != "" || !(s.around.talk.draft is .None) { let had = s.around.talk.change != ""; let on = s.around.talk.on.clone(); open(mut s, if had { on } else { "" }, mut c) }
+            else { shut(mut s); s.focus_body(mut c) }
+        }
+        .Resolve { id, done } => {
+            let .Some(x) = s.lib.live.lookup(s.open) else { return }
+            if !potion.sync.on(s) { potion.mac.Mac.beep(); return }
+            let page = s.open.clone()
+            potion.sync.send(mut s, page, x.space, potion.push.resolve(id, x.space, done))
+            let local = s.net.local.clone()
+            s.net.over.set_done(local, id, done)
+            if s.around.talk.on == id { s.around.talk.on = "" }
+            again(mut s)
+        }
+        .Change { id } => {
+            let .Some(x) = s.lib.live.get_view(s.open) else { return }
+            let words: Option<str> = .None
+            let talk: str = ""
+            for t in x.talks { for n in t.notes { if n.id == id && n.who == s.net.user { talk = t.id.clone(); if n.plain { words = .Some(n.text.clone()) } } } }
+            let .Some(w) = words else { potion.mac.Mac.beep(); if talk != "" { s.notice = "This comment has mentions or styling, so it can only be changed in Notion." }; return }
+            open(mut s, talk, mut c)
+            s.around.talk.change = id.clone()
+            s.around.talk.field.set(w)
+        }
+        .Delete { talk, id } => delete(mut s, talk, id)
+    }
+}
+
+/// A click on words that are commented on. Returns whether it was one.
+pub fn tapped(mut s: potion.app.State, x: f32, y: f32, mut c: ui.Cmds<potion.app.Msg>) -> bool needs { potion.layout.Metrics, potion.mac.Mac } {
+    let .Some(it) = s.lib.live.get_view(s.open) else { return false }
+    if it.talks.is_empty() { return false }
+    let (cx, w) = s.column()
+    if x < cx || x > cx + w { return false }
+    let hit: str = ""
+    for id in s.ed.talks_at(s.pos_at(x, y)) { if it.talks.any({ t => t.id == id && !t.done }) { hit = id.clone() } }
+    if hit == "" { return false }
+    open(mut s, hit, mut c)
+    true
+}
+
+/// The mark beside a block with comments: where it is and what it counts.
+pub struct Badge { pub talk: str, pub n: u64, pub x: f32, pub y: f32 }
+
+pub fn badges(s: potion.app.State) -> Vec<Badge> {
+    let out: Vec<Badge> = []
+    let .Some(it) = s.lib.live.get_view(s.open) else { return out }
+    if it.talks.is_empty() || s.is_table() { return out }
+    for b in 0..s.lay.blocks.len() {
+        if s.lay.blocks[b].hidden || b >= s.ed.blocks.len() { continue }
+        let n: u64 = 0
+        let first: str = ""
+        for t in it.talks { if t.block == s.ed.blocks[b].src && !t.done { n += t.notes.len() + t.missing.len(); if first == "" { first = t.id.clone() } } }
+        if n == 0 { continue }
+        let (cx, _w) = s.column()
+        let l = potion.layout.look(s.lay.blocks[b].kind)
+        out.push(Badge { talk: move first, n, x: cx + s.lay.blocks[b].left + s.lay.slots[b].wide + 8.0, y: s.doc_top() - s.scroll + s.lay.tops[b] + l.above + (l.line - 24.0) / 2.0 })
+    }
+    out
+}
+
+pub fn on_badge(s: potion.app.State, x: f32, y: f32) -> str {
+    for b in badges(s) { if x >= b.x && x < b.x + 40.0 && y >= b.y && y < b.y + 24.0 { return b.talk.clone() } }
+    ""
+}
+
+/// How long ago, as short as Notion says it.
+pub fn ago(n: potion.when.Now, ns: i64) -> str {
+    let min = (n.ns - ns) / 60_000_000_000
+    if min < 1 { return "Just now" }
+    if min < 60 { return "${min}m" }
+    if min < 60 * 24 { return "${min / 60}h" }
+    if min < 60 * 24 * 7 { return "${min / 60 / 24}d" }
+    potion.when.pretty(std.time.format_date(std.time.at_offset(std.time.Timestamp { ns }, n.offset).date))
+}

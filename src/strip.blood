@@ -1,0 +1,200 @@
+/// Tabs along the top, and the pages each has been to.
+namespace potion.strip
+
+/// A page a tab is at or was at. It keeps enough to draw and fetch a page that isn't on this Mac.
+@derive(std.Json)
+pub struct Spot { pub id: str = "", pub name: str = "", pub icon: str = "", pub block: str = "", pub space: str = "", pub table: bool = false, pub scroll: f64 = 0.0 }
+
+@derive(std.Json)
+pub struct Tab { pub at: Spot = Spot {}, pub back: Vec<Spot> = [], pub ahead: Vec<Spot> = [] }
+
+/// When a page was last opened here.
+@derive(std.Json)
+pub struct Visit { pub id: str = "", pub at: i64 = 0 }
+
+@derive(std.Json)
+pub struct Tabs {
+    pub all: Vec<Tab> = []
+    pub on: u64 = 0
+    /// Closed tabs, the last one last, for opening again.
+    pub shut: Vec<Tab> = []
+    pub seen: Vec<Visit> = []
+}
+
+priv const FAR: u64 = 50
+priv const SEEN: u64 = 60
+
+priv fn file(s: potion.app.State) -> str { "${s.lib.root}/.tabs.json" }
+
+pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(file(s))
+    let .Some(t) = text else { return }
+    let .Ok(k) = (try std.json.decode<Tabs>(t)) else { return }
+    s.tabs = k.clone()
+    if s.tabs.on >= s.tabs.all.len() { s.tabs.on = 0 }
+}
+
+/// Remembers the tabs for the next launch, when they changed.
+pub fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
+    if !s.around.tabs_due || s.lib.root == "" { return }
+    s.around.tabs_due = false
+    leaving(mut s)
+    let _ = try std.sys.Fs.write_durable(file(s), std.json.encode(s.tabs), .Ordered)
+}
+
+/// Notes how far down the open page is.
+priv fn Tabs.here(mut t: Tabs, s: potion.app.State) {
+    if t.on < t.all.len() && s.open != "" && t.all[t.on].at.id == s.open { t.all[t.on].at.scroll = s.scroll.to_f64() }
+}
+
+pub fn spot(s: potion.app.State, id: str) -> Spot {
+    let x = Spot { id: id.clone() }
+    if s.lib.index(id) is .Some(i) { x.name = s.title_of(i); x.icon = s.icon_of(i); x.table = s.lib.notes[i].table }
+    if s.lib.live.get_view(id) is .Some(it) { x.block = it.block.id.clone(); x.space = it.space.clone() }
+    x
+}
+
+/// Just before another page is shown.
+pub fn leaving(mut s: potion.app.State) {
+    let t = s.tabs.clone()
+    t.here(s)
+    s.tabs = move t
+}
+
+/// Just after a page is shown. A page new to this tab goes on the end of where it has been.
+pub fn arrived(mut s: potion.app.State) {
+    if s.open == "" { return }
+    let new = spot(s, s.open)
+    if s.tabs.all.is_empty() { s.tabs.all.push(Tab {}); s.tabs.on = 0 }
+    let on = s.tabs.on
+    let was = s.tabs.all[on].at.clone()
+    if was.id == new.id { new.scroll = was.scroll }
+    else if was.id != "" {
+        s.tabs.all[on].back.push(was)
+        if s.tabs.all[on].back.len() > FAR { let _ = s.tabs.all[on].back.try_remove(0) }
+        s.tabs.all[on].ahead = []
+    }
+    s.tabs.all[on].at = move new
+    let id = s.open.clone()
+    if s.tabs.seen.is_empty() || s.tabs.seen[0].id != id {
+        if s.tabs.seen.find_index({ v => v.id == id }) is .Some(i) { let _ = s.tabs.seen.try_remove(i) }
+        let _ = try s.tabs.seen.insert(0, Visit { id: move id, at: s.now.ns })
+        s.tabs.seen.truncate(SEEN)
+    } else { s.tabs.seen[0].at = s.now.ns }
+    s.around.tabs_due = true
+}
+
+pub fn can_go(s: potion.app.State, back: bool) -> bool {
+    if s.tabs.on >= s.tabs.all.len() { return false }
+    let t = s.tabs.all[s.tabs.on]
+    if back { !t.back.is_empty() } else { !t.ahead.is_empty() }
+}
+
+/// Shows what a tab is at, at the place it was left.
+priv fn restore(mut s: potion.app.State, x: Spot) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if x.id == "" { s.leave(); if !s.dirty { s.open = "" }; return }
+    potion.around.reach(mut s, x)
+    s.show(x.id)
+    if s.open == x.id { s.scroll = x.scroll.to_f32(); s.arrange() }
+}
+
+pub fn go(mut s: potion.app.State, back: bool) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if !can_go(s, back) { potion.mac.Mac.beep(); return }
+    // A page that would not save has to stay.
+    if !s.save() { return }
+    leaving(mut s)
+    let on = s.tabs.on
+    let t = s.tabs.all[on].clone()
+    let next = (if back { (try t.back.pop()).ok() } else { (try t.ahead.pop()).ok() }) ?? Spot {}
+    if t.at.id != "" { if back { t.ahead.push(t.at.clone()) } else { t.back.push(t.at.clone()) } }
+    t.at = next.clone()
+    s.tabs.all[on] = move t
+    restore(mut s, next)
+}
+
+pub fn pick(mut s: potion.app.State, i: u64) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if i >= s.tabs.all.len() || i == s.tabs.on { return }
+    if !s.save() { return }
+    leaving(mut s)
+    s.tabs.on = i
+    s.around.tabs_due = true
+    let x = s.tabs.all[i].at.clone()
+    restore(mut s, x)
+}
+
+pub fn step(mut s: potion.app.State, ahead: bool) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let n = s.tabs.all.len()
+    if n < 2 { return }
+    let to = if ahead { (s.tabs.on + 1) % n } else { (s.tabs.on + n - 1) % n }
+    pick(mut s, to)
+}
+
+/// Opens a page in a tab of its own, after this one and any opened from it.
+pub fn open(mut s: potion.app.State, x: Spot, front: bool) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let at = std.num.min(s.tabs.on + 1, s.tabs.all.len())
+    if !front { at = s.tabs.all.len() }
+    let _ = try s.tabs.all.insert(at, Tab { at: x.clone() })
+    s.around.tabs_due = true
+    if front { pick(mut s, at) }
+}
+
+/// Opens a page behind the one being read, as ⌘-click does.
+pub fn aside(mut s: potion.app.State, id: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } { open(mut s, spot(s, id), false) }
+
+/// Closes a tab. Returns false when it is the only one, which closes the window.
+pub fn close(mut s: potion.app.State, i: u64) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if s.tabs.all.len() < 2 || i >= s.tabs.all.len() { return false }
+    if i == s.tabs.on { if !s.save() { return true }; leaving(mut s) }
+    let .Some(gone) = s.tabs.all.try_remove(i) else { return true }
+    if gone.at.id != "" { s.tabs.shut.push(move gone); if s.tabs.shut.len() > 20 { let _ = s.tabs.shut.try_remove(0) } }
+    s.around.tabs_due = true
+    if i < s.tabs.on { s.tabs.on -= 1; return true }
+    if i > s.tabs.on { return true }
+    s.tabs.on = std.num.min(i, s.tabs.all.len() - 1)
+    let x = s.tabs.all[s.tabs.on].at.clone()
+    restore(mut s, x)
+    true
+}
+
+pub fn reopen(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(t) = (try s.tabs.shut.pop()).ok() else { potion.mac.Mac.beep(); return }
+    let at = std.num.min(s.tabs.on + 1, s.tabs.all.len())
+    let _ = try s.tabs.all.insert(at, move t)
+    pick(mut s, at)
+}
+
+/// A tab dragged along the strip.
+pub fn shift(mut s: potion.app.State, from: u64, to: u64) {
+    if from >= s.tabs.all.len() || to >= s.tabs.all.len() || from == to { return }
+    let .Some(t) = s.tabs.all.try_remove(from) else { return }
+    let _ = try s.tabs.all.insert(to, move t)
+    let on = s.tabs.on
+    s.tabs.on = if on == from { to } else if from < on && to >= on { on - 1 } else if from > on && to <= on { on + 1 } else { on }
+    s.around.tabs_due = true
+}
+
+// ---- where they are drawn
+
+pub const HIGH: f32 = 52.0
+priv const MOST: f32 = 220.0
+priv const LEAST: f32 = 44.0
+/// The arrows before the tabs, and the plus after them.
+pub const ARROWS: f32 = 68.0
+priv const PLUS: f32 = 34.0
+
+pub fn left(s: potion.app.State) -> f32 { (if s.side { 8.0 } else { 158.0 }) + ARROWS }
+
+pub fn width(s: potion.app.State) -> f32 {
+    let n = std.num.max(s.tabs.all.len(), 1).to_f32()
+    std.num.max(std.num.min((s.body_w() - left(s) - PLUS - 60.0) / n, MOST), LEAST)
+}
+
+/// The tab at a place in the strip, and whether it is on the tab's close button.
+pub fn at(s: potion.app.State, x: f32) -> Option<(u64, bool)> {
+    let w = width(s)
+    let from = x - left(s)
+    if from < 0.0 { return .None }
+    let i = (from / w).to_u64()
+    if i >= s.tabs.all.len() { return .None }
+    .Some((i, from - i.to_f32() * w > w - 30.0 && (w > 80.0 || i == s.tabs.on)))
+}

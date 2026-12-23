@@ -218,6 +218,7 @@ priv fn lines(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: s
                     if cx + k.w < 0.0 { continue }
                     if cx > 3000.0 { break }
                     if many && d >= lo && d <= hi && c >= a && c <= z { fill(mut v, cx, ly, k.w, l.h, p.ink.picked.with_alpha(0.35), 0.0) }
+                    if s.is_table() { seek_cell(s, p, mut v, r, k.c, cx, ly, k.w) }
                     fill(mut v, cx + k.w - 1.0, ly, 1.0, l.h, p.ink.rule, 0.0)
                     if live && (d, c) == s.cell && editing(s, .Cell { r, c: k.c }) { continue }
                     let shift: f32 = 0.0

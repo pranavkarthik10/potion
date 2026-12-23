@@ -1,0 +1,152 @@
+/// Changes made elsewhere: hearing of them, and never writing over them.
+namespace potion.live_tests
+
+priv const SRC: str = "11111111-1111-4111-8111-111111111111"
+priv const LINE: str = "33333333-3333-4333-8333-333333333333"
+
+priv fn line(ver: u64, t: str, alive: bool) -> str { "{\"recordMap\":{\"block\":{${potion.page_tests.text_block(LINE, ver, t, SRC).replace("\"alive\":true", "\"alive\":$alive")}}}}" }
+priv fn run(t: str) -> str { "[[\"$t\"]]" }
+priv fn both(was: str, theirs: str, mine: str) -> str { potion.merge.words(potion.merge.text(run(was), run(theirs), run(mine))) }
+
+test "two changes to one text are both kept" {
+    assert both("one two three", "zero one two three", "one two three four") == "zero one two three four"
+    assert both("one two three", "one three", "one two three!") == "one three!"
+    assert both("abc", "abc", "xbc") == "xbc" && both("abc", "xbc", "abc") == "xbc"
+    assert both("", "theirs ", "mine") == "theirs mine"
+    assert both("same", "same more", "same more") == "same more"
+    // One deletes what the other wrote in: what was written stays.
+    assert both("one two", "", "one big two") == "big "
+    assert both("naïve café", "naïve café ☕️", "très naïve café") == "très naïve café ☕️"
+}
+
+test "looks and mentions come through a merge" {
+    let was = "[[\"one two\"]]"
+    assert potion.merge.text(was, "[[\"one \"],[\"two\",[[\"b\"]]]]", "[[\"one two three\"]]") == "[[\"one \"],[\"two\",[[\"b\"]]],[\" three\"]]"
+    let mention = "[[\"See \"],[\"‣\",[[\"p\",\"x\"]]],[\" now\"]]"
+    assert potion.merge.text(mention, mention, "[[\"See \"],[\"‣\",[[\"p\",\"x\"]]],[\" now!\"]]") == "[[\"See \"],[\"‣\",[[\"p\",\"x\"]]],[\" now!\"]]"
+    assert potion.merge.plain("[[\"a\"],[\"b\",[]],[\"c\",[[\"i\"]]]]") == "[[\"ab\"],[\"c\",[[\"i\"]]]]"
+}
+
+struct Dice { n: u64 = 0 }
+priv fn Dice.pick(mut d: Dice, of: u64) -> u64 { d.n += 1; std.hash.xxh64("${d.n}", 3) % of }
+
+test "no letter either person adds is ever lost" {
+    let r = Dice {}
+    for _ in 0..400u64 {
+        let was: str = ""
+        for _ in 0..r.pick(30) { was.push(["a", "b", " ", "c"][r.pick(4)]) }
+        let change = [was.clone(), was.clone()]
+        for who in 0..2u64 {
+            for _ in 0..r.pick(5) {
+                let t = change[who].clone()
+                let at = r.pick(t.len() + 1)
+                if r.pick(3) == 0 && at < t.len() { change[who] = "${t[..at]}${t[at + 1..]}" }
+                else { change[who] = "${t[..at]}${if who == 0 { "T" } else { "M" }}${t[at..]}" }
+            }
+        }
+        let got = both(was, change[0], change[1])
+        assert count(got, 'T') == count(change[0], 'T') && count(got, 'M') == count(change[1], 'M')
+        // Nothing comes back that both deleted, and nothing is doubled.
+        assert got.len() <= was.len() + count(got, 'T') + count(got, 'M')
+        assert both(was, was, change[1]) == change[1] && both(was, change[0], was) == change[0]
+    }
+}
+priv fn count(t: str, c: u8) -> u64 { let n: u64 = 0; for i in 0..t.len() { if t.byte(i) == c { n += 1 } }; n }
+
+priv fn typed(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    s.ed.go(potion.doc.Pos { b: 1, o: s.ed.blocks[1].text.len() }, false)
+    potion.around_tests.text(mut s, " mine")
+    let _ = s.save()
+}
+
+test "a save is put together with what changed in Notion meanwhile" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = potion.page_tests.online("/meet")
+        typed(mut s)
+        assert s.net.out.len() == 1 && s.net.out[0].bases.len() == 1 && s.net.out[0].bases[0].was == run("Now")
+        let id = s.net.out[0].id.clone()
+        assert !potion.live.ready(mut s)
+        potion.sync.heard(mut s, "around check $id 200\n${line(9, "Right Now", true)}")
+        assert potion.live.ready(mut s) && s.around.live.merged == 1
+        assert s.net.out[0].ops.any({ o => o.contains("Right Now mine") })
+        // A second edit on top of the first, before anything was read back.
+        potion.around_tests.text(mut s, "!")
+        let _ = s.save()
+        potion.sync.heard(mut s, "save 200\n{}")
+        let next = s.net.out[0].id.clone()
+        assert !potion.live.ready(mut s)
+        potion.sync.heard(mut s, "around check $next 200\n${line(10, "Right Now mine", true)}")
+        assert potion.live.ready(mut s) && s.net.out[0].ops.any({ o => o.contains("Right Now mine!") })
+        // And a third, answered with how it was before the first.
+        potion.around_tests.text(mut s, "?")
+        let _ = s.save()
+        potion.sync.heard(mut s, "save 200\n{}")
+        let last = s.net.out[0].id.clone()
+        potion.sync.heard(mut s, "around check $last 200\n${line(2, "Now", true)}")
+        assert s.net.out[0].ops.any({ o => o.contains("Right Now mine!?") })
+    }
+}
+
+test "an old answer is not taken for a change, and offline nothing is lost" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = potion.page_tests.online("/stale")
+        typed(mut s)
+        let id = s.net.out[0].id.clone()
+        potion.sync.heard(mut s, "around check $id 200\n${line(2, "Now", true)}")
+        assert s.around.live.merged == 0 && s.net.out[0].ops.any({ o => o.contains("Now mine") })
+        potion.sync.heard(mut s, "save 200\n{}")
+        potion.around_tests.text(mut s, "!")
+        let _ = s.save()
+        let next = s.net.out[0].id.clone()
+        // The servers still say what it was before the first save.
+        potion.sync.heard(mut s, "around check $next 200\n${line(2, "Now", true)}")
+        assert s.around.live.merged == 0 && s.net.out[0].ops.any({ o => o.contains("Now mine!") })
+        potion.sync.heard(mut s, "net 200\noff")
+        assert potion.live.trouble(s).contains("Offline") && s.net.out.len() == 1
+        // What waits is on disk, with what is needed to put it together later.
+        let again = potion.app.State {}
+        if (try potion.store.Library.open("/stale")) is .Ok(l) { again.lib = l.clone() }
+        potion.sync.wake(mut again)
+        assert again.net.out.len() == 1 && again.net.out[0].bases.len() == 1
+        potion.sync.heard(mut s, "net 200\non")
+        assert potion.live.trouble(s) == "" && s.net.out.len() == 1
+        // No answer means trying again, after comparing again.
+        assert !potion.live.ready(mut s)
+        potion.sync.heard(mut s, "around check $next 0\n")
+        assert s.net.out.len() == 1 && !potion.live.ready(mut s)
+    }
+}
+
+test "a line deleted elsewhere while it is written in comes back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = potion.page_tests.online("/back")
+        typed(mut s)
+        let id = s.net.out[0].id.clone()
+        potion.sync.heard(mut s, "around check $id 200\n${line(9, "Now", false)}")
+        assert s.net.out[0].ops[0].contains("\"alive\":true") && s.net.out[0].ops[1].contains("insertChildrenAfter") && s.net.out[0].ops.any({ o => o.contains("Now mine") })
+    }
+}
+
+test "news is read once, shown at once, and never while typing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = potion.page_tests.online("/news")
+        let keys = potion.live.wanted(s)
+        assert keys.contains("versions/$SRC:block 3\n") && keys.contains("versions/$LINE:block 2\n") && keys.contains("versions/sp:space 0\n")
+        potion.sync.heard(mut s, "live 200\nopen")
+        assert s.around.live.open
+        // The same version again is no news.
+        potion.sync.heard(mut s, "live 200\nversions/$LINE:block 2")
+        potion.sync.heard(mut s, "around news 200\n${line(3, "Later", true)}")
+        assert s.net.stale
+        potion.around_tests.send(mut s, .Tick)
+        assert s.ed.blocks[1].text == "Later" && s.net.out.is_empty()
+        s.ed.go(potion.doc.Pos { b: 1, o: 5 }, false)
+        potion.around_tests.text(mut s, "x")
+        potion.sync.heard(mut s, "around news 200\n${line(4, "Later yet", true)}")
+        assert s.dirty && !potion.sync.calm(s) && s.ed.blocks[1].text == "Laterx"
+        potion.sync.heard(mut s, "live 200\nclosed")
+        assert !s.around.live.open
+    }
+}

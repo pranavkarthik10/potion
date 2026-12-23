@@ -1,0 +1,105 @@
+/// A page as one web page of its own, for sharing outside Notion and for printing to PDF.
+namespace potion.html
+
+priv const STYLE: str = "body{font:16px/1.55 -apple-system,'Segoe UI',sans-serif;color:#2c2c2b;max-width:720px;margin:48px auto;padding:0 24px}h1.title{font-size:38px;line-height:1.2;margin:0 0 20px}h1{font-size:28px;margin:28px 0 4px}h2{font-size:22px;margin:22px 0 4px}h3{font-size:18px;margin:16px 0 4px}p{margin:6px 0;min-height:1em}ul,ol{margin:4px 0;padding-left:26px}ul.todo{list-style:none;padding-left:4px}ul.todo ul.todo{padding-left:26px}.done{color:#8e8b86;text-decoration:line-through}blockquote{margin:6px 0;padding:0 0 0 14px;border-left:3px solid #2c2c2b}code{font:85% ui-monospace,Menlo,monospace;background:#f0efed;color:#cf5148;border-radius:4px;padding:2px 5px}pre{background:#f7f6f4;border-radius:8px;padding:18px;overflow:auto;white-space:pre-wrap}pre code{background:none;color:inherit;padding:0}hr{border:0;border-top:1px solid #e4e3e0;margin:14px 0}a{color:inherit;text-underline-offset:3px}img{max-width:100%;border-radius:4px}table{border-collapse:collapse;width:100%;font-size:14px}td,th{border:1px solid #e4e3e0;padding:6px 9px;text-align:left;vertical-align:top}th{color:#7d7a75;font-weight:500}h1,h2,h3{break-after:avoid}pre,img,tr{break-inside:avoid}@media print{body{margin:0 auto}}"
+
+pub fn safe(t: str) -> str { t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;") }
+
+/// Text with its line breaks.
+priv fn broken(t: str) -> str { let u = safe(t); u.replace("\n", "<br>") }
+
+/// Only addresses that lead somewhere, so that nothing in a page can run as a script.
+priv fn goes(url: str) -> str {
+    let low = std.text.lower(url)
+    if url.starts_with(potion.md.PAGE_LINK) {
+        let id = potion.notion.uuid_of(url[potion.md.PAGE_LINK.len()..].clone())
+        return if id == "" { "" } else { "https://www.notion.so/${id.replace("-", "")}" }
+    }
+    if low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:") || low.starts_with("tel:") { return url.clone() }
+    if url.starts_with("/") { return "https://www.notion.so$url" }
+    ""
+}
+
+priv fn words(b: potion.doc.Block, links: [str]) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    for sp in b.spans {
+        let end = std.num.min(at + sp.len, b.text.len())
+        let t = broken(b.text[at..end].clone())
+        at = end
+        if sp.marks & potion.doc.CODE != 0 { t = "<code>$t</code>" }
+        if sp.marks & potion.doc.BOLD != 0 { t = "<strong>$t</strong>" }
+        if sp.marks & potion.doc.ITALIC != 0 { t = "<em>$t</em>" }
+        if sp.marks & potion.doc.UNDERLINE != 0 { t = "<u>$t</u>" }
+        if sp.marks & potion.doc.STRIKE != 0 { t = "<s>$t</s>" }
+        if sp.link > 0 && sp.link.to_u64() <= links.len() { let u = goes(links[sp.link.to_u64() - 1]); if u != "" { t = "<a href=\"${safe(u)}\">$t</a>" } }
+        out.push(t)
+    }
+    if at < b.text.len() { out.push(broken(b.text[at..].clone())) }
+    out
+}
+
+priv fn list_of(k: potion.doc.Kind) -> str { match k { .Bullet => "ul", .Todo => "ul class=\"todo\"", .Number => "ol", _ => "" } }
+priv fn shut(tag: str) -> str { if tag.starts_with("ul") { "</li></ul>" } else { "</li></ol>" } }
+
+pub fn page(title: str, blocks: [potion.doc.Block], links: [str], item: Option<view potion.notion.Item>) -> str {
+    let out: str = ""
+    // The lists that are open, each with the depth it is at.
+    let open: Vec<(str, u64)> = []
+    for i in 0..blocks.len() {
+        let b = blocks[i]
+        let tag = list_of(b.kind)
+        while !open.is_empty() {
+            let (was, deep) = open[open.len() - 1].clone()
+            if deep > b.indent || (deep == b.indent && was != tag) || (tag == "" && deep == b.indent) { out.push(shut(was)); let _ = open.try_remove(open.len() - 1) } else { break }
+        }
+        if tag != "" {
+            if !open.is_empty() && open[open.len() - 1].1 == b.indent { out.push("</li>") } else { out.push("<$tag>"); open.push((tag.clone(), b.indent)) }
+            out.push("<li>")
+        }
+        let t = words(b, links)
+        match b.kind {
+            .Title => out.push("<h1 class=\"title\">$t</h1>")
+            .H1 => out.push("<h1>$t</h1>")
+            .H2 => out.push("<h2>$t</h2>")
+            .H3 => out.push("<h3>$t</h3>")
+            .Body => out.push("<p>$t</p>")
+            .Bullet | .Number => out.push(t)
+            .Todo => out.push("<input type=\"checkbox\" disabled${if b.done { " checked" } else { "" }}> ${if b.done { "<span class=\"done\">$t</span>" } else { t.clone() }}")
+            .Quote => out.push("<blockquote>$t</blockquote>")
+            .Divider => out.push("<hr>")
+            .Code => out.push("<pre><code>${safe(b.text)}</code></pre>")
+            .Page => { let u = goes("${potion.md.PAGE_LINK}${b.target}"); out.push(if u == "" { "<p>$t</p>" } else { "<p><a href=\"${safe(u)}\">${if t == "" { "Untitled" } else { t.clone() }}</a></p>" }) }
+            .Media => out.push(media(b, item))
+        }
+        out.push("\n")
+    }
+    while (try open.pop()).ok() is .Some(o) { out.push(shut(o.0)) }
+    whole(title, out)
+}
+
+priv fn media(b: potion.doc.Block, item: Option<view potion.notion.Item>) -> str {
+    let cut = (try b.target.find("\x01")).ok() ?? b.target.len()
+    let url = b.target[..cut].clone()
+    let name = b.target[std.num.min(cut + 1, b.target.len())..].clone()
+    if item is .Some(x) {
+        if x.look.media.lookup(b.src) is .Some(m) {
+            if m.kind == "image" { let u = goes(potion.app.picture_url(m.url, b.src, x.space)); if u != "" { return "<p><img src=\"${safe(u)}\" alt=\"${safe(m.name)}\"></p>${if m.note != "" { "<p><small>${safe(m.note)}</small></p>" } else { "" }}" } }
+            if m.url != "" { url = m.url.clone() }
+        }
+    }
+    let u = goes(url)
+    let shown = safe(if name != "" { name } else { url })
+    if u == "" { "<p>$shown</p>" } else { "<p><a href=\"${safe(u)}\">$shown</a></p>" }
+}
+
+pub fn table(t: potion.table.Table) -> str {
+    let out = "<h1 class=\"title\">${safe(t.title)}</h1><table><thead><tr>"
+    for c in t.columns { out.push("<th>${safe(c.name)}</th>") }
+    out.push("</tr></thead><tbody>")
+    for r in t.rows { out.push("\n<tr>"); for c in r.cells { out.push("<td>${broken(c)}</td>") }; out.push("</tr>") }
+    out.push("</tbody></table>")
+    whole(t.title, out)
+}
+
+priv fn whole(title: str, body: str) -> str { "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>${safe(title)}</title><style>$STYLE</style></head><body>\n$body\n</body></html>\n" }

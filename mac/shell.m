@@ -441,6 +441,11 @@ static BOOL notion_host(NSString *h) {
     r.allHTTPHeaderFields = [NSHTTPCookie requestHeaderFieldsWithCookies:send];
     [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     if (self.user) [r setValue:self.user forHTTPHeaderField:@"x-notion-active-user-header"];
+    // Copying is done where the workspace is kept, which has to be named outside the body.
+    if ([name isEqualToString:@"duplicateSubtree"]) {
+        id source = [[NSJSONSerialization JSONObjectWithData:body options:0 error:nil] valueForKeyPath:@"request.source.spaceId"];
+        if ([source isKindOfClass:NSString.class]) [r setValue:source forHTTPHeaderField:@"x-notion-space-id"];
+    }
     [[self.session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
         NSString *text = err ? err.localizedDescription : ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"");
@@ -451,6 +456,18 @@ static BOOL notion_host(NSString *h) {
     }] resume];
 }
 @end
+
+// For live.m: the session as headers for a host, and a way to hand the app an answer.
+NSString *rn_notion_host(void) { return g_notion.host; }
+NSString *rn_notion_cookie(NSString *host) {
+    NSMutableArray *send = [NSMutableArray array];
+    for (NSHTTPCookie *k in g_notion.cookies) {
+        NSString *d = [k.domain hasPrefix:@"."] ? [k.domain substringFromIndex:1] : k.domain;
+        if ([host isEqualToString:d] || [host hasSuffix:[@"." stringByAppendingString:d]]) [send addObject:k];
+    }
+    return [NSHTTPCookie requestHeaderFieldsWithCookies:send][@"Cookie"];
+}
+void rn_notion_tell(NSString *text) { [g_notion.replies addObject:text]; wake(); }
 
 // Whether there is a session: 1 or 0. The first call starts looking for one.
 int32_t rn_notion_ready(void) {

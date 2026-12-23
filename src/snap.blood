@@ -34,7 +34,7 @@ pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> 
             { mut s, move m, mut c => potion.act(mut s, move m, mut c) })
         {
             turns += 1
-            if turns == 1 { s.host = r.window_handle(ui.app.MAIN); if own != "" { s.net.spaces = net.spaces.clone(); s.net.names = net.names.clone(); s.net.order = net.order.clone(); s.net.shared = net.shared.clone(); s.net.icons = net.icons.clone(); s.net.space = net.space.clone(); s.net.stars = net.stars.clone(); s.net.user = net.user.clone(); s.signed_in = true; s.net.local = own.clone(); let _ = potion.sync.fresh_items(mut s) }; potion.staged(mut s, scene, mut c); r.invalidate_all() }
+            if turns == 1 { s.host = r.window_handle(ui.app.MAIN); if own != "" { s.net.spaces = net.spaces.clone(); s.net.names = net.names.clone(); s.net.order = net.order.clone(); s.net.shared = net.shared.clone(); s.net.icons = net.icons.clone(); s.net.space = net.space.clone(); s.net.stars = net.stars.clone(); s.net.user = net.user.clone(); s.net.over = net.over.clone(); s.signed_in = true; s.net.local = own.clone(); let _ = potion.sync.fresh_items(mut s) }; potion.staged(mut s, scene, mut c); r.invalidate_all() }
             let n = if turns >= 3 { turns - 3 } else { 0u64 }
             if turns >= 3 && !taps.is_empty() && n <= taps.len() {
                 let (x, y) = taps[std.num.min(n, taps.len() - 1)]
@@ -54,7 +54,15 @@ pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> 
     0
 }
 
-pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs, std.sys.Stdio } {
+pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs, std.sys.Stdio } {
+    // `quick=words+page:Title` opens something from `around.blood` over a scene.
+    let plus = if told.starts_with("quick") || told.starts_with("tabs") || told.starts_with("seek") || told.starts_with("talk") || told.starts_with("bin") || told.starts_with("info") || told.starts_with("move") { (try told.find("+")).ok() ?? told.len() } else { 0 }
+    let scene = if plus == 0 { told.clone() } else { told[std.num.min(plus + 1, told.len())..].clone() }
+    stage_page(mut s, scene, mut c)
+    if plus > 0 { potion.around.stage(mut s, told[..plus], mut c) }
+}
+
+priv fn stage_page(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs, std.sys.Stdio } {
     if scene == "quiet" {
         // Draws nothing of interest: it says what saving your real pages untouched would send.
         let (pages, noisy) = potion.bench.loud(s)

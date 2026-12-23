@@ -21,10 +21,12 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
     s.net.maker.seed = std.hash.xxh64(std.json.encode(seed ?? []), s.now.ns.to_u64())
     // `--snap page:Title out.png` draws one of your own Notion pages.
     let own: str = ""
-    if snap && (args[1].starts_with("page:") || args[1] == "quiet") {
+    if snap && (args[1].contains("page:") || args[1] == "quiet") {
         provide { potion.mac.Sys, potion.mac.Mac.Live } { if potion.mac.Mac.query(s.notion_db, potion.notion.QUERY) is .Got(t) { own = t.clone() } }
         s.lib.root = home.clone()
         potion.sync.wake(mut s)
+        // Something Notion's servers said, to draw what the Notion app hasn't fetched.
+        if std.sys.Env.var_non_empty("POTION_ANSWER") is .Some(f) { let said: Option<str> = try std.sys.Fs.read_text(f); let _ = s.net.over.absorb(said ?? "") }
     }
     if snap { return provide { ui.WindowHost, potion.mac.Mac.Absent } { potion.snap.take(args[1], args[2], args.len() > 3, own, s.net) } }
     let first = !((try std.sys.Fs.exists(home)) is .Ok(true))
@@ -40,6 +42,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
         if first && !((try std.sys.Fs.exists(s.notion_db)) is .Ok(true)) { potion.welcome.write(mut s) }
         s.say_unreadable()
         potion.sync.wake(mut s)
+        potion.strip.wake(mut s)
         s.dark = potion.mac.Mac.dark()
         potion.mac.Mac.trace("notes folder open")
         run(mut s, std.sys.Env.var_non_empty("POTION_BENCH") is .Some(_))
@@ -98,7 +101,7 @@ priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.
         }
         let at = provide { potion.layout.Metrics.Live(s.host) } { caret_rect(s) }
         let cursor = s.cursor
-        let theirs = s.finding
+        let theirs = s.finding || !(s.around.field is .None)
         r.with_window(ui.app.MAIN) { mut w =>
             let _ = w.set_cursor(cursor)
             // The search field looks after its own input method.

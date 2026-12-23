@@ -1,0 +1,156 @@
+/// The … menu: copying, moving, locking, exporting, old versions and links to a page.
+namespace potion.page_tests
+
+pub const SRC: str = "11111111-1111-4111-8111-111111111111"
+
+pub fn page(id: str, ver: u64, title: str, up: str, kids: str) -> str {
+    "\"$id\":{\"value\":{\"value\":{\"id\":\"$id\",\"version\":$ver,\"type\":\"page\",\"alive\":true,\"properties\":{\"title\":[[\"$title\"]]},\"content\":[$kids],\"parent_id\":\"$up\",\"parent_table\":\"${if up == "sp" { "space" } else { "block" }}\",\"space_id\":\"sp\"}}}"
+}
+pub fn text_block(id: str, ver: u64, t: str, up: str) -> str { "\"$id\":{\"value\":{\"value\":{\"id\":\"$id\",\"version\":$ver,\"type\":\"text\",\"alive\":true,\"properties\":{\"title\":[[\"$t\"]]},\"parent_id\":\"$up\",\"parent_table\":\"block\",\"space_id\":\"sp\"}}}" }
+
+pub const TWO: str = "22222222-2222-4222-8222-222222222222"
+pub const LINE: str = "33333333-3333-4333-8333-333333333333"
+
+/// Two pages at the top of a workspace, the first with one line in it.
+pub fn online(root: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.around_tests.begin(root)
+    s.net.user = "me"
+    s.net.spaces = ["sp"]
+    s.signed_in = true
+    let _ = s.net.over.absorb("{\"recordMap\":{\"block\":{${page(SRC, 3, "Plan", "sp", "\"$LINE\"")},${text_block(LINE, 2, "Now", SRC)},${page(TWO, 3, "Work", "sp", "")}}}}")
+    let _ = potion.sync.fresh_items(mut s)
+    for id in [SRC.clone(), TWO.clone()] { let _ = s.net.loaded.put(potion.notion.note_id(id), s.now.ns) }
+    s.list()
+    s.show(potion.notion.note_id(SRC))
+    s
+}
+
+test "names of copies count up" {
+    assert potion.page.copy_name("Plan") == "Plan (1)"
+    assert potion.page.copy_name("Plan (1)") == "Plan (2)"
+    assert potion.page.copy_name("Plan (9)") == "Plan (10)"
+    assert potion.page.copy_name("Plan (old)") == "Plan (old) (1)"
+    assert potion.page.copy_name("Plan ()") == "Plan () (1)"
+}
+
+test "a copy is made in Notion, waits for its words, and then can be changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = online("/copy")
+        let was = s.open.clone()
+        potion.around_tests.cmd(mut s, potion.cmd.DUPLICATE)
+        assert s.open != was && s.ed.title() == "Plan (1)" && s.why_frozen().contains("copying")
+        assert s.net.out.len() == 1 && s.net.out[0].ops.any({ o => o.contains("Plan (1)") })
+        let raw = potion.notion.uuid_of(s.open)
+        potion.sync.heard(mut s, "save 200\n{}")
+        potion.around_tests.send(mut s, .Tick)
+        assert s.why_frozen().contains("copying")
+        let line = "44444444-4444-4444-8444-444444444444"
+        let _ = s.net.over.absorb("{\"recordMap\":{\"block\":{${page(raw, 7, "Plan (1)", "sp", "\"$line\"")},${text_block(line, 2, "Now", raw)}}}}")
+        potion.around_tests.send(mut s, .Tick)
+        assert s.around.page.copying.is_empty()
+        s.net.stale = true
+        let _ = potion.sync.fresh_items(mut s)
+        assert s.lib.live.lookup(s.open) is .Some(x) && x.blocks.len() == 2 && x.blocks[1].text == "Now"
+    }
+}
+
+test "a copy Notion refuses is taken away again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/copy2")
+        let was = s.open.clone()
+        potion.around_tests.cmd(mut s, potion.cmd.DUPLICATE)
+        let id = s.open.clone()
+        potion.sync.heard(mut s, "around copy $id 500\n")
+        assert s.open == was && s.lib.index(id) is .Some(i) && s.lib.notes[i].trashed && s.notice.contains("copy")
+    }
+}
+
+test "moving puts a page in another, and never in itself" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/move")
+        let id = s.open.clone()
+        let to = potion.notion.note_id(TWO)
+        potion.around_tests.cmd(mut s, potion.cmd.MOVE_TO)
+        let .Some(p) = s.around.quick.clone() else { assert false; return }
+        assert p.what == .Move
+        p.field.set("wor")
+        s.around.quick = .Some(move p)
+        potion.quick.look(mut s)
+        assert s.around.quick is .Some(q) && q.hits.len() == 1 && q.hits[0].at.id == to
+        potion.around_tests.send(mut s, .Around { m: .QuickGo { tab: false } })
+        assert s.open == id && s.around.quick is .None && s.lib.index(id) is .Some(i) && s.lib.notes[i].parent == to
+        assert s.net.out.len() == 1 && s.net.out[0].ops[0].contains("insertChildrenAfter") && s.net.out[0].ops[0].contains(TWO) && s.net.out[0].ops[0].contains(SRC)
+        assert s.net.out[0].ops.any({ o => o.contains("listRemove") && o.contains("\"pages\"") })
+        // The page itself is not offered.
+        potion.around_tests.cmd(mut s, potion.cmd.MOVE_TO)
+        if s.around.quick.clone() is .Some(r) { r.field.set("plan"); s.around.quick = .Some(move r) }
+        potion.quick.look(mut s)
+        assert s.around.quick is .Some(z) && z.hits.is_empty()
+    }
+}
+
+test "a locked page can't be typed in" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/lock")
+        potion.around_tests.cmd(mut s, potion.cmd.LOCK)
+        assert s.why_frozen().contains("locked") && s.net.out[0].ops[0].contains("\"block_locked\":true")
+        potion.around_tests.text(mut s, "x")
+        assert s.ed.title() == "Plan" && !s.dirty
+        potion.around_tests.cmd(mut s, potion.cmd.LOCK)
+        assert !s.frozen() && s.net.out[1].ops[0].contains("\"block_locked\":false")
+    }
+}
+
+test "an old version is only shown, never saved" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/past")
+        let id = s.open.clone()
+        potion.around_tests.cmd(mut s, potion.cmd.HISTORY)
+        potion.sync.heard(mut s, "around past $id 200\n{\"snapshots\":[{\"timestamp\":\"1798018723306\",\"authors\":[]},{\"timestamp\":\"1798010000000\",\"authors\":null}]}")
+        assert s.around.page.past is .Some(p) && p.all.len() == 2 && p.all[0].at == 1_798_018_723_306_000_000
+        potion.around_tests.send(mut s, .Around { m: .Page { m: .Version { stamp: "1798010000000" } } })
+        // An answer about another version than the one picked last is dropped.
+        potion.sync.heard(mut s, "around then 1798018723306 200\n{\"contentMap\":{}}")
+        assert !potion.page.in_past(s)
+        potion.sync.heard(mut s, "around then 1798010000000 200\n{\"contentMap\":{\"block\":{${page(SRC, 1, "Plan", "sp", "\"$LINE\"")},${text_block(LINE, 1, "Before", SRC)}}}}")
+        assert potion.page.in_past(s) && s.frozen() && s.ed.blocks[1].text == "Before"
+        potion.around_tests.text(mut s, "x")
+        s.dirty = true
+        let _ = s.save()
+        assert s.net.out.is_empty() && s.ed.blocks[1].text == "Before"
+        // News from Notion waits until it is closed.
+        s.net.stale = true
+        assert !potion.sync.calm(s)
+        potion.around_tests.send(mut s, .Around { m: .Page { m: .PastShut } })
+        assert s.open == id && s.ed.blocks[1].text == "Now" && s.around.page.past is .None && s.net.out.is_empty()
+    }
+}
+
+test "links to a page are found through whatever they sit in" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/links")
+        let id = s.open.clone()
+        potion.around_tests.send(mut s, .Tick)
+        let before = s.lay.tops[1]
+        let one = "\"mentioned_from\":{\"type\":\"property_mention\",\"block_id\":\"55555555-5555-4555-8555-555555555555\"}"
+        potion.sync.heard(mut s, "around links $id 200\n{\"backlinks\":[{$one},{$one}],\"recordMap\":{\"block\":{${text_block("55555555-5555-4555-8555-555555555555", 1, "See", TWO)},${page(TWO, 3, "Work", "sp", "")}}}}")
+        assert s.around.page.links.len() == 1 && s.around.page.links[0].name == "Work" && s.around.page.links[0].up == TWO
+        assert s.lay.tops[1] == before + potion.page.LINKS
+    }
+}
+
+test "a page as HTML nests its lists and lets nothing run" {
+    let p = potion.md.read("# A <b> & c\n- one\n    - two\n- three\n1. first\n- [x] done\n> said\n```\na < b\n```\n[x](javascript:alert(1)) and [y](https://a.b/?q=1&r=2)\n---", .Note)
+    let h = potion.html.page("A", p.blocks, p.links, .None)
+    assert h.contains("<h1 class=\"title\">A &lt;b&gt; &amp; c</h1>")
+    assert h.contains("<ul><li>one\n<ul><li>two\n</li></ul></li><li>three\n</li></ul><ol><li>first\n</li></ol><ul class=\"todo\"><li><input type=\"checkbox\" disabled checked>")
+    assert h.contains("<pre><code>a &lt; b</code></pre>") && h.contains("<blockquote>said</blockquote>") && h.contains("<hr>")
+    assert !h.contains("javascript:") && h.contains("<a href=\"https://a.b/?q=1&amp;r=2\">y</a>")
+}
+
+test "words are counted without the title" {
+    let p = potion.md.read("# Title here\nTwo words\n- and  three more", .Note)
+    assert potion.page.words_in(p.blocks) == (5, 24)
+    assert potion.page.grouped(1234567) == "1,234,567" && potion.page.grouped(12) == "12"
+}

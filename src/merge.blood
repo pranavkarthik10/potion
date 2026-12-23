@@ -1,0 +1,118 @@
+/// Puts together two people's changes to one piece of text, so that neither's words are lost.
+/// Texts are the way Notion writes them: a list of runs, each some words and how they look.
+namespace potion.merge
+
+/// One letter and how it looks.
+struct Bit { t: str, how: str = "" }
+
+/// Past this many pairs to compare, a change counts as one piece.
+priv const MOST: u64 = 1_500_000
+
+priv fn bits(text: str) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    if text == "" || text == "null" { return out }
+    let _: Option<()> = try bits_in(text, mut out)
+    out
+}
+
+priv fn bits_in(text: str, mut out: Vec<Bit>) fails { std.json.Bad } {
+    let runs = std.json.Cursor.new(text)
+    while runs.next_elem()? is .Some(run) {
+        let parts = run
+        let .Some(first) = parts.next_elem()? else { continue }
+        let words = first.decode<str>()?
+        let how: str = ""
+        if parts.next_elem()? is .Some(h) { how = std.text.from_utf8_lossy(h.raw()?); if how == "[]" { how = "" } }
+        let at: u64 = 0
+        while at < words.len() { let to = words.next_grapheme(at); out.push(Bit { t: words[at..to].clone(), how: how.clone() }); at = to }
+    }
+}
+
+/// Mentions and equations stand as one sign each, and are told apart by what they hold.
+priv fn sign(t: str) -> bool { t == "‣" || t == "⁍" }
+priv fn same(a: Bit, b: Bit) -> bool { a.t == b.t && (!sign(a.t) || a.how == b.how) }
+
+priv fn write(all: [Bit]) -> str {
+    let out: str = ""
+    let run: str = ""
+    for i in 0..all.len() {
+        run.push(all[i].t)
+        let last = i + 1 == all.len()
+        if !last { if all[i + 1].how == all[i].how && !sign(all[i].t) && !sign(all[i + 1].t) { continue } }
+        if out != "" { out.push(",") }
+        out.push(if all[i].how == "" { "[${std.json.encode(run.clone())}]" } else { "[${std.json.encode(run.clone())},${all[i].how}]" })
+        run = ""
+    }
+    "[$out]"
+}
+
+/// The same text, always written one way, so that two can be compared.
+pub fn plain(text: str) -> str { write(bits(text)) }
+
+/// Where each letter of `a` went in `b`, or nothing if it was deleted.
+priv fn went(a: [Bit], b: [Bit]) -> Vec<Option<u64>> {
+    let out = Vec.filled<Option<u64>>(a.len(), .None)
+    let lo: u64 = 0
+    while lo < a.len() && lo < b.len() && same(a[lo], b[lo]) { out[lo] = .Some(lo); lo += 1 }
+    let ea = a.len()
+    let eb = b.len()
+    while ea > lo && eb > lo && same(a[ea - 1], b[eb - 1]) { ea -= 1; eb -= 1; out[ea] = .Some(eb) }
+    let n = ea - lo
+    let m = eb - lo
+    if n == 0 || m == 0 || n * m > MOST { return out }
+    // The longest run of letters in both, worked out from the end.
+    let w = m + 1
+    let best = Vec.filled<u32>((n + 1) * w, 0)
+    let i = n
+    while i > 0 {
+        i -= 1
+        let j = m
+        while j > 0 {
+            j -= 1
+            best[i * w + j] = if same(a[lo + i], b[lo + j]) { best[(i + 1) * w + j + 1] + 1 } else { std.num.max(best[(i + 1) * w + j], best[i * w + j + 1]) }
+        }
+    }
+    let x: u64 = 0
+    let y: u64 = 0
+    while x < n && y < m {
+        if same(a[lo + x], b[lo + y]) { out[lo + x] = .Some(lo + y); x += 1; y += 1 }
+        else if best[(x + 1) * w + y] >= best[x * w + y + 1] { x += 1 } else { y += 1 }
+    }
+    out
+}
+
+/// `was` is what both started from. What either added is kept, what either deleted goes.
+pub fn text(was: str, theirs: str, mine: str) -> str {
+    let a = bits(was)
+    let t = bits(theirs)
+    let m = bits(mine)
+    let to_t = went(a, t)
+    let to_m = went(a, m)
+    let out: Vec<Bit> = []
+    let jt: u64 = 0
+    let jm: u64 = 0
+    for i in 0..a.len() + 1 {
+        let kt = if i < a.len() { to_t[i] } else { Option<u64>.Some(t.len()) }
+        let km = if i < a.len() { to_m[i] } else { Option<u64>.Some(m.len()) }
+        let new_t: Vec<Bit> = []
+        let new_m: Vec<Bit> = []
+        if kt is .Some(k) { while jt < k { new_t.push(t[jt].clone()); jt += 1 } }
+        if km is .Some(k) { while jm < k { new_m.push(m[jm].clone()); jm += 1 } }
+        // Both adding the same thing in the same place is one addition.
+        let alike = new_t.len() == new_m.len()
+        if alike { for z in 0..new_t.len() { if !same(new_t[z], new_m[z]) { alike = false } } }
+        if !alike { for b in new_t { out.push(b.clone()) } }
+        for b in new_m { out.push(b.clone()) }
+        if i == a.len() { break }
+        if kt is .Some(_) { jt += 1 }
+        if km is .Some(_) { jm += 1 }
+        if kt is .Some(x) && km is .Some(y) {
+            let how = if m[y].how == a[i].how { t[x].how.clone() } else { m[y].how.clone() }
+            out.push(Bit { t: a[i].t.clone(), how: move how })
+        }
+    }
+    write(out)
+}
+
+/// The words alone, for tests and messages.
+pub fn words(text: str) -> str { let out: str = ""; for b in bits(text) { out.push(b.t) }; out }
