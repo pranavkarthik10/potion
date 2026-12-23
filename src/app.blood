@@ -1539,6 +1539,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
     s.catch_up()
     if s.net.quit_at != 0 && s.net.out.is_empty() { c.quit() }
     if s.pics_due { s.want_pics() }
+    potion.around.after(mut s)
 }
 
 /// Edit menu commands go to the search field while it has the keyboard.

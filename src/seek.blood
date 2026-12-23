@@ -1,0 +1,127 @@
+/// Find in page: every place the open page has some words.
+namespace potion.seek
+
+/// In a page, block `a` from byte `lo` to `hi`; a link to a page or file is found whole, as 0 to 0.
+/// In a database, row `a` and column `lo`.
+@derive(Copy, Eq)
+pub struct Place { pub a: u64 = 0, pub lo: u64 = 0, pub hi: u64 = 0 }
+
+pub struct Seek {
+    pub field: ui.TextField = ui.TextField {}
+    pub hits: Vec<Place> = []
+    pub at: u64 = 0
+    /// The page and edit these are for.
+    page: str = ""
+    edits: u64 = 0
+}
+
+pub const WIDE: f32 = 372.0
+
+pub fn open(mut s: potion.app.State) {
+    let k = s.around.seek.clone() ?? Seek {}
+    // Selected words are what to look for, as elsewhere on the Mac.
+    if s.open != "" && !s.is_table() && !s.ed.sel.empty() && s.ed.sel.lo().b == s.ed.sel.hi().b {
+        let b = s.ed.sel.lo().b
+        k.field.set(s.ed.blocks[b].text[s.ed.sel.lo().o..s.ed.sel.hi().o])
+    }
+    k.field.select_all()
+    s.around.seek = .Some(move k)
+    s.around.field = .Seek
+    s.typing = false
+    s.finding = false
+}
+
+priv fn edits_of(s: potion.app.State) -> u64 { if s.is_table() { s.desk.edits } else { s.ed.edits } }
+
+/// Finds everything again. The first one picked is the nearest after what is on screen.
+pub fn look(mut s: potion.app.State, fresh: bool) {
+    let .Some(k) = s.around.seek.clone() else { return }
+    let q = std.text.lower(k.field.value)
+    let hits: Vec<Place> = []
+    if q != "" && s.open != "" {
+        if s.is_table() {
+            for r in 0..s.desk.t.rows.len() { for c in 0..s.desk.t.rows[r].cells.len() { if std.text.lower(s.desk.t.rows[r].cells[c]).contains(q) { hits.push(Place { a: r, lo: c }) } } }
+        } else {
+            for b in 0..s.ed.blocks.len() {
+                let x = s.ed.blocks[b]
+                if x.kind.is_atom() { if std.text.lower(atom_text(s, b)).contains(q) { hits.push(Place { a: b }) }; continue }
+                if x.text.len() < q.len() { continue }
+                for (lo, hi) in potion.quick.marks(x.text, [q.clone()]) { hits.push(Place { a: b, lo, hi }) }
+            }
+        }
+    }
+    if fresh {
+        k.at = 0
+        for i in 0..hits.len() { if shows_after(s, hits[i]) { k.at = i; break } }
+    }
+    k.at = if hits.is_empty() { 0 } else { std.num.min(k.at, hits.len() - 1) }
+    k.hits = move hits
+    k.page = s.open.clone()
+    k.edits = edits_of(s)
+    s.around.seek = .Some(move k)
+}
+
+/// The words on a line that is only a link.
+priv fn atom_text(s: potion.app.State, b: u64) -> str {
+    let x = s.ed.blocks[b]
+    if x.kind is .Page { return if s.lib.index(x.target) is .Some(i) { s.title_of(i) } else { "" } }
+    let cut = (try x.target.find("\x01")).ok() ?? x.target.len()
+    x.target[std.num.min(cut + 1, x.target.len())..].clone()
+}
+
+priv fn shows_after(s: potion.app.State, p: Place) -> bool {
+    if s.is_table() { return p.a.to_f32() * potion.grid.LINE >= s.scroll }
+    p.a < s.lay.tops.len() && s.lay.tops[p.a] + s.lay.blocks[p.a].h + s.doc_top() >= s.scroll
+}
+
+/// Called after every message, so that what is found keeps up with edits and other pages.
+pub fn follow(mut s: potion.app.State) {
+    if s.around.seek is .Some(k) { if k.page == s.open && k.edits == edits_of(s) { return } } else { return }
+    look(mut s, false)
+}
+
+pub fn step(mut s: potion.app.State, ahead: bool) needs { potion.layout.Metrics } {
+    let .Some(k) = s.around.seek.clone() else { return }
+    let n = k.hits.len()
+    if n == 0 { return }
+    k.at = if ahead { (k.at + 1) % n } else { (k.at + n - 1) % n }
+    s.around.seek = .Some(move k)
+    show(mut s)
+}
+
+/// Scrolls to the one picked, opening any closed toggle around it.
+pub fn show(mut s: potion.app.State) needs { potion.layout.Metrics } {
+    let .Some(k) = s.around.seek.clone() else { return }
+    if k.at >= k.hits.len() { return }
+    let p = k.hits[k.at]
+    if s.is_table() {
+        s.cell = (p.a, p.lo)
+        s.mark = (p.a, p.lo)
+        potion.grid.show_cell(mut s)
+        return
+    }
+    if p.a >= s.lay.blocks.len() { return }
+    if s.lay.blocks[p.a].hidden {
+        let folds: Vec<str> = if s.lib.live.get_view(s.open) is .Some(x) { potion.shape.folds_around(x, s.ed.blocks[p.a].src) } else { [] }
+        for f in folds { let _ = s.opened.put(f.clone(), true) }
+        s.arrange()
+    }
+    let y = s.doc_top() + s.lay.tops[p.a]
+    let h = s.lay.blocks[p.a].h
+    if !s.ed.blocks[p.a].kind.is_atom() { let r = potion.layout.caret(s.lay, s.ed, potion.doc.Pos { b: p.a, o: p.lo }); y = s.doc_top() + r.y; h = r.h }
+    let view = s.body_h()
+    // The panel covers the top corner, so nothing is left right at the edge.
+    if y < s.scroll + 60.0 || y + h > s.scroll + view - 40.0 { s.scroll = potion.app.clamp(y - view * 0.35, s.content_h() - view) }
+}
+
+/// Closes the panel, with the one picked now selected.
+pub fn shut(mut s: potion.app.State) {
+    if s.around.seek is .Some(k) {
+        if k.at < k.hits.len() && !s.is_table() && s.open == k.page && !s.ed.blocks[k.hits[k.at].a].kind.is_atom() {
+            let p = k.hits[k.at]
+            s.ed.select(potion.doc.Sel { anchor: potion.doc.Pos { b: p.a, o: p.lo }, caret: potion.doc.Pos { b: p.a, o: p.hi } })
+        }
+    }
+    s.around.seek = .None
+    s.around.field = .None
+}

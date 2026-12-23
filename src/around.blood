@@ -9,18 +9,22 @@ pub enum Msg {
     QuickList { ev: ui.InputEvent }
     QuickStep { down: bool }
     QuickGo { tab: bool }
+    Seek { change: ui.FieldChange }
+    SeekStep { ahead: bool }
+    SeekShut
     /// A click outside a panel, or Escape.
     Shut
 }
 
 /// Which text field has the keyboard.
 @derive(Copy, Eq)
-pub enum Field { None, Quick }
+pub enum Field { None, Quick, Seek }
 impl std.Default for Field { fn default() -> Field { .None } }
 
 pub struct Around {
     pub quick: Option<potion.quick.Panel> = .None
     pub field: Field = .None
+    pub seek: Option<potion.seek.Seek> = .None
     pub tabs_due: bool = false
     /// Where people have been in Notion on other devices, and when that was asked.
     pub visits: Vec<potion.tabs.Visit> = []
@@ -181,6 +185,18 @@ pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) 
             potion.quick.keep_in_view(mut s)
         }
         .QuickGo { tab } => { let at = if s.around.quick is .Some(p) { p.pick } else { 0 }; choose(mut s, at, tab, mut c) }
+        .Seek { change } => {
+            s.around.field = .Seek
+            s.typing = false
+            let .Some(k) = s.around.seek.clone() else { return }
+            let was = k.field.value.clone()
+            let _ = k.field.apply_change(change)
+            let same = k.field.value == was
+            s.around.seek = .Some(move k)
+            if !same { potion.seek.look(mut s, true); potion.seek.show(mut s) }
+        }
+        .SeekStep { ahead } => potion.seek.step(mut s, ahead)
+        .SeekShut => { potion.seek.shut(mut s); s.focus_body(mut c) }
         .Shut => shut(mut s, mut c)
     }
 }
@@ -211,8 +227,20 @@ pub fn run(mut s: potion.app.State, id: i32, mut c: ui.Cmds<potion.app.Msg>) nee
         potion.cmd.TAB_CLOSE => { let on = s.tabs.on; if !potion.tabs.close(mut s, on) { c.send(.Quit) } else { s.focus_body(mut c) } }
         potion.cmd.TAB_REOPEN => { potion.tabs.reopen(mut s); s.focus_body(mut c) }
         potion.cmd.TAB_NEXT | potion.cmd.TAB_PREV => { potion.tabs.step(mut s, id == potion.cmd.TAB_NEXT); s.focus_body(mut c) }
+        potion.cmd.SEEK => {
+            if s.open == "" { potion.mac.Mac.beep(); return }
+            potion.seek.open(mut s)
+            potion.seek.look(mut s, true)
+            c.focus(ui.key("root").child("main").child("desk").child("seek").child("panel").child("q"))
+        }
+        potion.cmd.SEEK_NEXT | potion.cmd.SEEK_PREV => if s.around.seek is .None { run(mut s, potion.cmd.SEEK, mut c) } else { potion.seek.step(mut s, id == potion.cmd.SEEK_NEXT) }
         _ => potion.mac.Mac.beep()
     }
+}
+
+/// After every message.
+pub fn after(mut s: potion.app.State) {
+    potion.seek.follow(mut s)
 }
 
 /// Answers to what was asked here. `tag` is what follows "around ".
@@ -248,6 +276,13 @@ pub fn edit(mut s: potion.app.State, id: i32) -> bool needs { potion.mac.Mac, st
         if id == potion.cmd.CUT || id == potion.cmd.PASTE { typed(mut s) }
         return true
     }
+    if s.around.field == .Seek {
+        let .Some(k) = s.around.seek.clone() else { return false }
+        if !edit_field(mut k.field, id) { return false }
+        s.around.seek = .Some(move k)
+        if id == potion.cmd.CUT || id == potion.cmd.PASTE { potion.seek.look(mut s, true) }
+        return true
+    }
     false
 }
 
@@ -273,6 +308,12 @@ pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>)
         potion.tabs.pick(mut s, 0)
         if more == "hide" { s.side = false }
         let _ = was
+    }
+    if what == "seek" {
+        potion.seek.open(mut s)
+        if s.around.seek.clone() is .Some(k) { k.field.set(more); s.around.seek = .Some(move k) }
+        potion.seek.look(mut s, true)
+        potion.seek.show(mut s)
     }
     if what == "quick" || what == "move" {
         open_quick(mut s, if what == "move" { .Move } else { .Open }, mut c)

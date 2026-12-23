@@ -135,3 +135,23 @@ test "moving and closing tabs keeps the same page in front" {
         assert s.tabs.on == 1 && s.open == a && s.tabs.all.len() == 2
     }
 }
+
+test "find in page counts, steps round, and follows edits" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin("/s")
+        let _a = note(mut s, "Plan", "plan the PLAN")
+        cmd(mut s, potion.cmd.SEEK)
+        if s.around.seek.clone() is .Some(k) { k.field.set("plan"); s.around.seek = .Some(move k) }
+        potion.seek.look(mut s, true)
+        assert s.around.seek is .Some(k) && k.hits.len() == 3 && k.at == 0
+        send(mut s, .Around { m: .SeekStep { ahead: false } })
+        assert s.around.seek is .Some(k) && k.at == 2 && k.hits[2] == potion.seek.Place { a: 1, lo: 9, hi: 13 }
+        s.ed.go(s.ed.end(), false)
+        text(mut s, " plan")
+        assert s.around.seek is .Some(k) && k.hits.len() == 4 && k.at == 2
+        send(mut s, .Around { m: .SeekShut })
+        assert s.around.seek is .None && s.ed.sel.lo().o == 9 && s.ed.sel.hi().o == 13
+        // Saving a page that was only searched changes nothing.
+        assert s.save()
+    }
+}

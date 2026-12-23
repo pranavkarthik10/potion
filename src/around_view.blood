@@ -180,3 +180,65 @@ priv fn hits(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: pot
         y += all
     }
 }
+
+// ---- find in page
+
+/// The colour behind something found, stronger for the one picked.
+priv fn found(p: Pen, on: bool) -> ui.Color {
+    ui.Color.from_rgb(if on { if p.dark { 0xb8741a } else { 0xffb545 } } else if p.dark { 0x5c4a1c } else { 0xfff0b3 }, 1.0)
+}
+
+priv fn seek_marks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u64, ln: potion.layout.Line, x: f32, y: f32, h: f32) {
+    let .Some(k) = s.around.seek else { return }
+    for i in 0..k.hits.len() {
+        let t = k.hits[i]
+        if t.a < b { continue }
+        if t.a > b { break }
+        let lo = std.num.max(t.lo, ln.lo)
+        let hi = std.num.min(t.hi, ln.hi)
+        if lo >= hi || hi > s.ed.blocks[b].text.len() { continue }
+        let a = line_x(s, mut v, b, ln, lo)
+        let z = line_x(s, mut v, b, ln, hi)
+        fill(mut v, x + a - 1.0, y + 2.0, z - a + 2.0, h - 4.0, found(p, i == k.at), 3.0)
+    }
+}
+
+/// A line that is only a link is marked whole.
+priv fn seek_atom(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u64, x: f32, y: f32, w: f32, h: f32) {
+    let .Some(k) = s.around.seek else { return }
+    if k.hits.find_index({ t => t.a == b }) is .Some(i) { fill(mut v, x, y, w, h, found(p, i == k.at), 4.0) }
+}
+
+priv fn seek_cell(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, r: u64, c: u64, x: f32, y: f32, w: f32) {
+    let .Some(k) = s.around.seek else { return }
+    if k.hits.find_index({ t => t.a == r && t.lo == c }) is .Some(i) { fill(mut v, x, y, w, potion.grid.LINE, found(p, i == k.at), 0.0) }
+}
+
+priv fn seek(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let .Some(k) = s.around.seek else { return }
+    v.col("seek", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 8.0, right: 20.0, bottom: 0.0 } }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 9.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: 0.16 })
+        v.row("panel", ui.Box { w: .Fixed(potion.seek.WIDE), h: .Fixed(42.0), align: .Center, style: st, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()), color: .Some(if k.field.value == "" { p.ink.faint } else { p.ink.text }), caret_ink: .Some(p.ink.text), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
+            v.text_field("q", "Find in page…", k.field, ui.FieldSpec { h: .Fixed(30.0), style: field }, { move change => .Around { m: .Seek { change: move change } } })
+            if k.field.value != "" { label(mut v, "n", if k.hits.is_empty() { "0 of 0" } else { "${k.at + 1} of ${k.hits.len()}" }, .Hug, p.ink.soft, 12.5, ui.FACE_REGULAR) }
+            gap(mut v, "g", 8.0)
+            small(mut v, p, "up", "chevron.up", "Previous", .SeekStep { ahead: false })
+            small(mut v, p, "down", "chevron.down", "Next", .SeekStep { ahead: true })
+            small(mut v, p, "x", "xmark", "Close", .SeekShut)
+        }
+        if s.around.field == .Seek {
+            v.key(.Enter, ui.Mods {}, .Around { m: .SeekStep { ahead: true } })
+            v.key(.Enter, ui.Mods { shift: true }, .Around { m: .SeekStep { ahead: false } })
+            v.key(.Escape, ui.Mods {}, .Around { m: .SeekShut })
+        }
+    }
+}
+
+/// A small round button of a panel.
+priv fn small(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, symbol: str, name: str, move m: potion.around.Msg) {
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover), pressed_bg: .Some(p.ink.well) })
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v => v.system_symbol("i", symbol, 18.0, 12.0, 1, ui.IconTint.Color { color: p.ink.soft }) }
+    v.on_click(.Around { m: move m })
+    v.describe(0, name)
+}

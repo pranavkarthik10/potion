@@ -121,6 +121,7 @@ pub fn draw(s: potion.app.State, mut v: ui.View<potion.app.Msg>) {
                 // Beside the text and not inside it, or the text would take its clicks.
                 if s.slash is .Some(open) { slash(s, p, mut v, open) }
                 if s.shows_tools() { tools(s, p, mut v) }
+                seek(s, p, mut v)
             }
         }
     }
@@ -551,6 +552,7 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
             let gone = true
             let icon: str = ""
             if s.lib.index(bl.target) is .Some(t) { name = s.title_of(t); icon = s.icon_of(t); table = s.lib.notes[t].table; gone = s.lib.notes[t].trashed; if gone { name.push(" (deleted)") } }
+            seek_atom(s, p, mut v, b, edge - 4.0, top + 1.0, right - edge + 8.0, pl.h - 2.0)
             glyph(s, p, mut v, icon, table, edge + 1.0, top + l.above + 4.0, 20.0)
             write(mut v, name, x, top + l.above, cw, l.line, if gone { p.ink.faint } else { p.ink.text }, l.pt, ui.FACE_MEDIUM)
             if !gone { fill(mut v, x, top + l.above + 23.0, std.num.min(v.measure_text(name, ui.Font.sized(l.pt, ui.FACE_MEDIUM)), cw), 1.0, p.ink.rule, 0.0) }
@@ -571,6 +573,7 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
             if k + 1 == pl.lines.len() && b < s.ed.sel.hi().b { z += 7.0 }
             if z > a { fill(mut v, x + a, y, z - a, l.line, p.ink.select, 2.0) }
         }
+        seek_marks(s, p, mut v, b, ln, x, y, l.line)
         for n in ln.from..ln.to {
             let f = pl.frags[n]
             let (face, pt) = potion.layout.face_of(l, f.marks)
@@ -831,6 +834,7 @@ priv fn cells(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, first
                 if many && r >= lo && r <= hi && c >= a && c <= z { fill(mut v, x, y, w, line, p.ink.picked.with_alpha(0.35), 0.0) }
                 if editing(s, .Cell { r, c }) { continue }
                 let open = c == 0 && under is .Some(u) && u == r
+                seek_cell(s, p, mut v, r, c, x, y, w)
                 cell(p, mut v, t, r, c, x, y, w - (if open || (c == 0 && t.rows[r].page != "") { 26.0 } else { 0.0 }), line)
                 if c == 0 && (open || t.rows[r].page != "") {
                     if over is .Open(o) && o == r { fill(mut v, x + w - 29.0, y + 4.0, 25.0, line - 8.0, p.ink.hover, 5.0) }
