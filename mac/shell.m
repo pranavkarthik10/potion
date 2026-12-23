@@ -610,7 +610,7 @@ NSString *rn_notion_cookie(NSString *host) {
     }
     return [NSHTTPCookie requestHeaderFieldsWithCookies:send][@"Cookie"];
 }
-void rn_notion_tell(NSString *text) { @autoreleasepool { [g_notion.replies addObject:text]; wake(); } }
+void rn_notion_tell(NSString *text) { @autoreleasepool { (void)rn_notion_ready(); [g_notion.replies addObject:text]; wake(); } }
 
 // Whether there is a session: 1 or 0. The first call starts looking for one.
 int32_t rn_notion_ready(void) {
