@@ -50,22 +50,22 @@ test "a Notion database keeps its columns, choices and row order" {
     let .Some(i) = h.items.find_index({ x => x.id == "ncc" }) else { assert false; return }
     assert h.items[i].parent == "naa1"
     let .Some(t) = h.items[i].table else { assert false; return }
-    assert t.title == "Tasks" && t.columns.len() == 3
+    assert t.title == "Tasks" && t.columns.len() == 4
     assert t.columns[0].name == "Task" && t.columns[0].width == 300
     assert t.columns[1].kind is .Select && t.columns[1].options[0].color == 2
     assert t.columns[2].kind is .Date
-    assert t.rows[0].cells == ["Two", "Done", ""] && t.rows[0].page == "nr2"
-    assert t.rows[1].cells == ["One", "", "2026-01-02"] && t.rows[1].page == ""
+    assert t.rows[0].cells == ["Two", "Done", "", ""] && t.rows[0].page == "nr2"
+    assert t.rows[1].cells == ["One", "", "2026-01-02", ""] && t.rows[1].page == ""
     let .Some(k) = h.items.find_index({ x => x.id == "ntt" }) else { assert false; return }
     let .Some(s) = h.items[k].table else { assert false; return }
     assert s.columns[1].name == "Cost" && s.rows.len() == 1 && s.rows[0].cells == ["Tent", "90"]
 }
 
-test "a date with a time turns the column to text instead of losing it" {
+test "a date keeps its time" {
     let h = potion.notion.gather(sample().replace("\\\"start_date\\\":\\\"2026-01-02\\\"", "\\\"start_date\\\":\\\"2026-01-02\\\",\\\"start_time\\\":\\\"09:30\\\""), potion.notion.Over {}, [])
     let .Some(i) = h.items.find_index({ x => x.id == "ncc" }) else { assert false; return }
     let .Some(t) = h.items[i].table else { assert false; return }
-    assert t.columns[2].kind is .Text && t.rows[1].cells[2] == "Jan 2, 2026 09:30"
+    assert t.columns[2].kind is .Date && t.rows[1].cells[2] == "2026-01-02T09:30" && !t.columns[2].locked
 }
 
 test "Notion's pages are in the list, and only what changed there is new" {

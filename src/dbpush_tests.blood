@@ -1,0 +1,245 @@
+/// Changes to a database, checked against a small stand-in for Notion that applies the same operations.
+namespace potion.dbpush_tests
+
+struct Dice { seed: u64, n: u64 = 0 }
+priv fn Dice.pick(mut d: Dice, of: u64) -> u64 { d.n += 1; std.hash.xxh64("${d.seed} ${d.n}", 3) % of }
+
+struct Page { props: str = "{}", dead: bool = false, made: u64 = 0 }
+struct World { ver: u64 = 1, name: str = "[[\"Things\"]]", schema: str = "{}", format: str = "{}", shown: Vec<(str, str)> = [], sums: str = "[]", sort: str = "[]", pages: Map<str, Page> = Map.new(), other: str = "{}", bad: str = "", n: u64 = 9 }
+
+priv fn has(raw: str, key: str) -> str {
+    let got: Option<str> = try field(raw, key)
+    got ?? ""
+}
+priv fn field(raw: str, key: str) -> str fails { std.json.Bad } {
+    let .Some(v) = std.json.Cursor.new(raw).opt_field(key)? else { return "" }
+    std.text.from_utf8_lossy(v.raw()?)
+}
+priv fn q(s: str) -> str { std.json.encode(s.clone()) }
+
+priv fn World.play(mut w: World, ops: [str]) fails { std.json.Bad } {
+    for text in ops {
+        w.ver += 1
+        let o = std.json.Cursor.new(text)
+        let at = o.field("pointer")?
+        let table = at.str_or("table", "")?
+        let id = at.str_or("id", "")?
+        let cmd = o.str_or("command", "")?
+        let path = std.text.from_utf8_lossy(o.field("path")?.raw()?)
+        let a = o.field("args")?
+        let raw = std.text.from_utf8_lossy(a.raw()?)
+        if table == "collection" && id != "db" {
+            let way = o.field("path")?.decode<Vec<str>>()?
+            w.other = potion.push.patched(w.other, [(way[1].clone(), has(has(raw, "primitiveOp"), "args"))])
+        } else if table == "collection" {
+            if path == "[\"name\"]" { w.name = raw; continue }
+            if path.contains("deleted_schema") { continue }
+            if path.contains("property_visibility") {
+                let list = has(w.format, "property_visibility")
+                let v = has(raw, "value")
+                let new = if list == "" || list == "[]" { "[$v]" } else { "${list[..list.len() - 1]},$v]" }
+                w.format = potion.push.patched(w.format, [("property_visibility", new)])
+                continue
+            }
+            let way = o.field("path")?.decode<Vec<str>>()?
+            let does = has(raw, "primitiveOp")
+            let v = has(does, "args")
+            if way.len() == 1 {
+                if has(does, "command") != "\"update\"" { w.bad = "schema $does"; return }
+                let c = std.json.Cursor.new(v)
+                while c.next_field()? is .Some(f) { w.schema = potion.push.patched(w.schema, [(f.key_str()?, "")]) }
+            } else if way.len() == 2 { w.schema = potion.push.patched(w.schema, [(way[1].clone(), v)]) }
+            else {
+                let def = has(w.schema, way[1])
+                if def == "" { w.bad = "no column ${way[1]}"; return }
+                w.schema = potion.push.patched(w.schema, [(way[1].clone(), potion.push.patched(def, [(way[2].clone(), if v == "null" { "" } else { v })]))])
+            }
+        } else if table == "collection_view" {
+            if path == "[\"page_sort\"]" { w.sort = raw; continue }
+            if path == "[\"query2\",\"aggregations\"]" { w.sums = raw; continue }
+            if cmd == "set" {
+                w.shown = []
+                let each = a
+                while each.next_elem()? is .Some(x) { w.shown.push((x.str_or("property", "")?, std.text.from_utf8_lossy(x.raw()?))) }
+                continue
+            }
+            let v = has(raw, "value")
+            let key = a.field("value")?.str_or("property", "")?
+            let old = w.shown.find_index({ x => x.0 == key })
+            if cmd == "keyedObjectListUpdate" {
+                let .Some(i) = old else { w.bad = "view has no $key"; return }
+                let c = std.json.Cursor.new(v)
+                while c.next_field()? is .Some(f) { w.shown[i].1 = potion.push.patched(w.shown[i].1, [(f.key_str()?, std.text.from_utf8_lossy(f.value.raw()?))]) }
+            } else {
+                w.shown.retain({ x => x.0 != key })
+                let to = w.shown.len()
+                if a.opt_field("after")? is .Some(b) {
+                    let prev = b.str_or("property", "")?
+                    let .Some(i) = w.shown.find_index({ x => x.0 == prev }) else { w.bad = "after nothing: $prev"; return }
+                    to = i + 1
+                }
+                let _: Option<()> = try w.shown.insert(to, (key.clone(), v.clone()))
+            }
+        } else if cmd == "set" {
+            if w.pages.contains(id) { w.bad = "made twice"; return }
+            w.n += 1
+            let _ = w.pages.put(id, Page { props: has(raw, "properties"), made: w.n })
+        } else {
+            let .Some(p) = w.pages.remove(id) else { w.bad = "no row $id"; return }
+            if cmd == "update" { p.dead = has(raw, "alive") == "false" }
+            else if cmd == "replaceTextInBlock" { p.props = potion.push.patched(p.props, [("title", has(raw, "textValue"))]) }
+            else {
+                let c = std.json.Cursor.new(has(has(raw, "primitiveOp"), "args"))
+                while c.next_field()? is .Some(f) { let v = std.text.from_utf8_lossy(f.value.raw()?); p.props = potion.push.patched(p.props, [(f.key_str()?, if v == "null" { "" } else { v })]) }
+            }
+            let _ = w.pages.put(id, move p)
+        }
+    }
+}
+
+priv fn World.read(w: World) -> potion.notion.Item {
+    let shown: str = ""
+    for x in w.shown { if shown != "" { shown.push(",") }; shown.push(x.1) }
+    let pages: str = ""
+    for id in w.pages.keys() {
+        let .Some(p) = w.pages.lookup(id) else { continue }
+        if pages != "" { pages.push(",") }
+        pages.push("\"$id\":{\"value\":{\"id\":\"$id\",\"version\":${w.ver},\"type\":\"page\",\"alive\":${!p.dead},\"space_id\":\"s\",\"parent_id\":\"db\",\"parent_table\":\"collection\",\"properties\":${p.props},\"created_time\":${p.made},\"created_by_id\":\"u1\",\"last_edited_time\":6}}")
+    }
+    let all = "{\"recordMap\":{\"block\":{\"bb\":{\"value\":{\"id\":\"bb\",\"version\":1,\"type\":\"collection_view_page\",\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"s\",\"parent_table\":\"space\",\"collection_id\":\"db\"}}${if pages != "" { "," } else { "" }}$pages},\"collection\":{\"db\":{\"value\":{\"id\":\"db\",\"version\":${w.ver},\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"bb\",\"parent_table\":\"block\",\"name\":${w.name},\"schema\":${w.schema},\"format\":${w.format}}}},\"collection_view\":{\"vv\":{\"value\":{\"id\":\"vv\",\"version\":${w.ver},\"alive\":true,\"space_id\":\"s\",\"type\":\"table\",\"parent_id\":\"bb\",\"page_sort\":${w.sort},\"format\":{\"table_properties\":[$shown]},\"query2\":{\"aggregations\":${w.sums}}}}},\"notion_user\":{\"u1\":{\"value\":{\"id\":\"u1\",\"name\":\"Ann Lee\",\"version\":1}},\"u2\":{\"value\":{\"id\":\"u2\",\"name\":\"Bo\",\"version\":1}}}}}"
+    let o = potion.notion.Over {}
+    let _ = o.absorb(all)
+    for x in potion.notion.gather("", o, []).items { if x.raw == "db" { return x.clone() } }
+    potion.notion.Item { id: "none" }
+}
+
+/// Every type, with a value of its own and some things this app doesn't know about.
+priv fn sample() -> World {
+    let w = World {}
+    w.schema = "{\"title\":{\"name\":\"Name\",\"type\":\"title\"},\"tx\":{\"name\":\"Words\",\"type\":\"text\",\"description\":\"keep me\"},\"nu\":{\"name\":\"Cost\",\"type\":\"number\",\"number_format\":\"dollar\",\"show_as\":{\"type\":\"bar\",\"color\":\"blue\",\"maxValue\":10,\"showValue\":true}},\"se\":{\"name\":\"Pick\",\"type\":\"select\",\"options\":[{\"id\":\"o1\",\"color\":\"red\",\"value\":\"A\",\"description\":\"first\"},{\"id\":\"o2\",\"value\":\"B\"}]},\"mu\":{\"name\":\"Tags\",\"type\":\"multi_select\",\"options\":[{\"id\":\"m1\",\"color\":\"red\",\"value\":\"x\"},{\"id\":\"m2\",\"color\":\"blue\",\"value\":\"y\"}]},\"st\":{\"name\":\"State\",\"type\":\"status\",\"defaultOption\":\"Todo\",\"options\":[{\"id\":\"s1\",\"value\":\"Todo\"},{\"id\":\"s2\",\"color\":\"green\",\"value\":\"Done\"}],\"groups\":[{\"id\":\"g1\",\"name\":\"To-do\",\"color\":\"gray\",\"optionIds\":[\"s1\"]},{\"id\":\"g2\",\"name\":\"Complete\",\"color\":\"green\",\"optionIds\":[\"s2\"]}]},\"da\":{\"name\":\"When\",\"type\":\"date\",\"date_format\":\"MM/DD/YYYY\"},\"pe\":{\"name\":\"Who\",\"type\":\"person\"},\"fi\":{\"name\":\"Files\",\"type\":\"file\"},\"ch\":{\"name\":\"Ok\",\"type\":\"checkbox\"},\"ur\":{\"name\":\"Link\",\"type\":\"url\"},\"em\":{\"name\":\"Mail\",\"type\":\"email\"},\"ph\":{\"name\":\"Phone\",\"type\":\"phone_number\"},\"re\":{\"name\":\"Rel\",\"type\":\"relation\",\"collection_id\":\"db2\",\"property\":\"zz\"},\"cb\":{\"name\":\"By\",\"type\":\"created_by\"},\"ct\":{\"name\":\"Made\",\"type\":\"created_time\"},\"id\":{\"name\":\"ID\",\"type\":\"auto_increment_id\",\"prefix\":\"T\"},\"bu\":{\"name\":\"Go\",\"type\":\"button\",\"automation\":{\"x\":1}},\"wh\":{\"name\":\"Odd\",\"type\":\"never_heard_of\"}}"
+    for (k, v) in [("title", true), ("nu", true), ("se", true), ("tx", true), ("mu", true), ("st", true), ("da", true), ("pe", true), ("wh", false), ("fi", true), ("ch", true)] { w.shown.push((k.clone(), "{\"property\":\"$k\",\"visible\":$v,\"width\":120,\"other\":7}")) }
+    w.sums = "[{\"property\":\"nu\",\"aggregator\":\"sum\"},{\"property\":\"st\",\"aggregator\":{\"operator\":\"count_per_group\",\"groupName\":\"Done\"}}]"
+    let _ = w.pages.put("00000000-0000-4000-8000-000000000001", Page { made: 1, props: "{\"title\":[[\"One \"],[\"bold\",[[\"b\"]]]],\"tx\":[[\"see \"],[\"‣\",[[\"u\",\"u1\"]]]],\"nu\":[[\"4.50\"]],\"se\":[[\"A\"]],\"mu\":[[\"x,y\"]],\"st\":[[\"Done\"]],\"da\":[[\"‣\",[[\"d\",{\"type\":\"datetimerange\",\"end_date\":\"2026-12-24\",\"end_time\":\"18:00\",\"time_zone\":\"Asia/Kolkata\",\"start_date\":\"2026-12-22\",\"start_time\":\"09:30\"}]]]],\"pe\":[[\"‣\",[[\"u\",\"u1\"]]],[\",\"],[\"‣\",[[\"u\",\"u2\"]]]],\"fi\":[[\"a.png\",[[\"a\",\"https://x.y/a.png\"]]]],\"ch\":[[\"Yes\"]],\"ur\":[[\"https://a.b\",[[\"a\",\"https://a.b\"]]]],\"em\":[[\"a@b.c\"]],\"ph\":[[\"123\"]],\"re\":[[\"‣\",[[\"p\",\"r9\",\"s\"]]]],\"id\":[[\"7\"]],\"wh\":[[\"odd\",[[\"zz\",1]]]]}" })
+    let _ = w.pages.put("00000000-0000-4000-8000-000000000002", Page { made: 2, props: "{\"title\":[[\"Two\"]],\"nu\":[[\"soon\"]],\"ch\":[[\"No\"]],\"se\":[[\"B\"]]}" })
+    let _ = w.pages.put("00000000-0000-4000-8000-000000000003", Page { made: 3, props: "{}" })
+    w
+}
+
+priv fn table_of(x: potion.notion.Item) -> potion.table.Table { if x.table is .Some(t) { t.clone() } else { potion.table.Table {} } }
+
+/// A table as someone sees it, one line a row, without what only Notion works out.
+priv fn seen(t: potion.table.Table) -> str {
+    let out = "${t.title}\n"
+    for c in t.columns {
+        out.push("${c.name}:${c.wire}:${c.width}:${c.hidden}:${c.calc}:${c.face.format}${c.face.places}${c.face.meter}${c.face.date}${c.face.start}")
+        for o in c.options { out.push("/${o.name}=${if o.tint == "" { "default" } else { o.tint }}") }
+        for g in c.face.groups { out.push("|${g.name}${g.has.len()}") }
+        out.push(" ")
+    }
+    for r in t.rows {
+        out.push("\n")
+        for k in 0..r.cells.len() { let w = t.columns[k].wire.clone(); out.push(if w == "created_time" || w == "created_by" || w == "auto_increment_id" { "-" } else { r.cells[k].clone() }); out.push("; ") }
+    }
+    out
+}
+
+test "an untouched database has nothing to send, whatever is in it" {
+    let x = sample().read()
+    let t = table_of(x)
+    assert t.columns.len() == 19 && t.rows.len() == 3
+    assert t.rows[0].cells[1] == "4.50" && t.rows[0].cells[6] == "2026-12-22T09:30/2026-12-24T18:00" && t.rows[0].cells[7] == "Ann Lee, Bo"
+    assert t.rows[1].cells[5] == "Todo" && t.rows[1].cells[1] == ""
+    assert t.columns[8].hidden && t.columns[11].hidden
+    let mk = potion.push.Maker { seed: 3 }
+    assert potion.push.table(mut mk, x, t, "me", 9).ops.is_empty()
+}
+
+test "one changed cell sends that cell only" {
+    let x = sample().read()
+    let t = table_of(x)
+    t.rows[0].cells[3] = "see Ann Lee now"
+    t.rows[1].cells[0] = "Too"
+    let mk = potion.push.Maker { seed: 3 }
+    let ops = potion.push.table(mut mk, x, t, "me", 9).ops
+    assert ops.len() == 2
+}
+
+priv const WIRES: [str; 12] = ["text", "number", "select", "multi_select", "status", "date", "person", "file", "checkbox", "url", "email", "phone_number"]
+
+priv fn poke(mut t: potion.table.Table, mut r: Dice) {
+    let k = r.pick(t.columns.len())
+    let c = t.columns[k].clone()
+    let n = if t.rows.is_empty() { 0 } else { r.pick(t.rows.len()) }
+    match r.pick(20) {
+        0 | 1 | 2 | 3 | 4 => {
+            if c.locked || t.rows.is_empty() { return }
+            t.rows[n].cells[k] = match potion.props.wire(c) {
+                "number" => "${r.pick(90)}"
+                "checkbox" => if r.pick(2) == 0 { "1" } else { "" }
+                "date" => ["2026-12-01", "2026-12-01T10:00", "2026-12-01/2026-12-05", ""][r.pick(4)].clone()
+                "select" | "status" | "multi_select" => { if !c.options.is_empty() { potion.props.pick(mut t, n, k, c.options[r.pick(c.options.len())].name) }; t.rows[n].cells[k].clone() }
+                "person" | "relation" | "file" => ""
+                _ => ["", "hello", "One bolder", "a, b", "caf\u{e9}"][r.pick(5)].clone()
+            }
+            potion.props.start(mut t, n, k)
+        }
+        5 => t.add_row(r.pick(t.rows.len() + 1))
+        6 => t.remove_row(n)
+        7 => if !t.rows.is_empty() { t.move_row(n, r.pick(t.rows.len() + 1)) }
+        8 => { let w = WIRES[r.pick(12)].clone(); potion.props.add(mut t, r.pick(t.columns.len()) + 1, w, "n${r.pick(100000)}") }
+        9 => if c.wire != "auto_increment_id" && c.wire != "button" && c.wire != "never_heard_of" { potion.props.copy(mut t, k, "n${r.pick(100000)}") }
+        10 => potion.props.drop(mut t, k)
+        11 => if k > 0 { potion.props.shift(mut t, k, r.pick(t.columns.len() + 1)) }
+        12 => if !c.locked && c.wire != "relation" { potion.props.retype(mut t, k, WIRES[r.pick(12)]) }
+        13 => if k > 0 { t.columns[k].hidden = !c.hidden }
+        14 => t.columns[k].width = 80 + r.pick(300)
+        15 => if c.wire != "status" { t.columns[k].calc = ["", "count", "unique"][r.pick(3)].clone() }
+        16 => t.columns[k].name = "C${r.pick(1000)}"
+        17 => if potion.props.picks(c.wire) { potion.props.add_choice(mut t, k, "new${r.pick(6)}") }
+        18 => if potion.props.picks(c.wire) && !c.options.is_empty() { potion.props.rename_choice(mut t, k, r.pick(c.options.len()), "ren${r.pick(9)}") }
+        _ => if potion.props.picks(c.wire) && !c.options.is_empty() { potion.props.drop_choice(mut t, k, r.pick(c.options.len())) }
+    }
+}
+
+test "random changes to a database reach Notion exactly" {
+    for seed in 0..500u64 {
+        let w = sample()
+        let random = Dice { seed }
+        let mk = potion.push.Maker { seed: seed + 1 }
+        let item = w.read()
+        let first = table_of(item)
+        for turn in 0..3u64 {
+            let t = table_of(item)
+            for _ in 0..1 + random.pick(4) { poke(mut t, mut random) }
+            // Undo all of it, now and then.
+            if turn == 2 && random.pick(3) == 0 { t = first.clone() }
+            let sent = potion.push.table(mut mk, item, t, "me", 9)
+            w.play(sent.ops)?
+            assert "$seed ${w.bad}" == "$seed "
+            let back = w.read()
+            assert "$seed $turn ${seen(table_of(back))}" == "$seed $turn ${seen(table_of(sent.item))}"
+            // Both what was sent and what came back are settled.
+            assert potion.push.table(mut mk, back, table_of(back), "me", 9).ops.is_empty()
+            item = sent.item.clone()
+        }
+    }
+}
+
+test "what this app doesn't know about a column is still there after changing it" {
+    let w = sample()
+    let x = w.read()
+    let t = table_of(x)
+    t.columns[3].name = "Prose"
+    potion.props.rename_choice(mut t, 2, 0, "Alpha")
+    potion.props.add_choice(mut t, 5, "Later")
+    t.columns[1].face.format = "euro"
+    let mk = potion.push.Maker { seed: 3 }
+    w.play(potion.push.table(mut mk, x, t, "me", 9).ops)?
+    assert w.bad == ""
+    assert has(has(w.schema, "tx"), "description") == "\"keep me\""
+    assert has(has(w.schema, "se"), "options").contains("\"description\":\"first\"")
+    assert has(has(w.schema, "nu"), "show_as").contains("maxValue\":10")
+    assert w.sums.contains("count_per_group") && w.shown[0].1.contains("\"other\":7")
+    let back = table_of(w.read())
+    assert back.columns[5].face.groups[0].has.len() == 2 && back.rows[0].cells[2] == "Alpha"
+}

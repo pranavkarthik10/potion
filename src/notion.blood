@@ -10,14 +10,14 @@ select json_object('t','b','id',id,'ver',cast(coalesce(version,0) as integer),'s
  'kids',case when alive=1 then coalesce(content,'') else '' end,
  'props',case when alive=1 then coalesce(properties,'') else '' end,
  'format',case when alive=1 and json_valid(format) then json_remove(format,'$.copied_from_pointer','$.metadata','$.installation_imprint')||'' else '' end,
- 'coll',coalesce(collection_id,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from block
+ 'coll',coalesce(collection_id,''),'by',coalesce(created_by_id,''),'editor',coalesce(last_edited_by_id,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from block
 union all
 select json_object('t','c','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'up',parent_id,'dead',json(case when alive=1 then 'false' else 'true' end),
- 'name',coalesce(name,''),'icon',coalesce(icon,''),'schema',coalesce(schema,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from collection
+ 'name',coalesce(name,''),'icon',coalesce(icon,''),'schema',coalesce(schema,''),'format',coalesce(format,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from collection
 union all
-select json_object('t','v','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'kind',type,'up',parent_id,'format',coalesce(format,''),'kids',coalesce(page_sort,'')) from collection_view where alive=1
+select json_object('t','v','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'kind',type,'up',parent_id,'format',coalesce(format,''),'query',coalesce(query2,''),'kids',coalesce(page_sort,'')) from collection_view where alive=1
 union all
-select json_object('t','u','id',id,'name',coalesce(name,'')) from notion_user
+select json_object('t','u','id',id,'name',coalesce(name,''),'icon',coalesce(profile_photo,'')) from notion_user
 "
 
 @derive(std.Json)
@@ -41,10 +41,19 @@ pub struct Rec {
     edited: i64 = 0
     ver: i64 = 0
     space: str = ""
+    /// Who made and last changed a block, and what a view asks for beyond its looks.
+    by: str = ""
+    editor: str = ""
+    query: str = ""
 }
 
 /// Records as Notion's servers last gave them.
-pub struct Over { recs: Vec<Rec> = [], at: Map<str, u64> = Map.new() }
+pub struct Over {
+    recs: Vec<Rec> = []
+    at: Map<str, u64> = Map.new()
+    /// The time and zone to show times in.
+    pub now: potion.when.Now = potion.when.Now {}
+}
 
 /// Where a block of a page sits in Notion, and its type there.
 pub struct Node {
@@ -100,6 +109,10 @@ pub struct Item {
     pub view_id: str = ""
     pub listed: Vec<str> = []
     pub defs: Map<str, str> = Map.new()
+    /// The columns in the order a row's own page lists them, as far as it says.
+    pub page_order: Vec<str> = []
+    /// What the first view works out under each column, as Notion says it.
+    pub sums: Vec<(str, str)> = []
     /// Some of it is not here yet.
     pub partial: bool = false
     /// One block shows twice, so it can't be told which one an edit is for.
@@ -137,6 +150,7 @@ struct Index {
     views: Map<str, Vec<u64>> = Map.new()
     /// Rows to treat as pages although nothing is in them yet.
     keep: Vec<str> = []
+    now: potion.when.Now = potion.when.Now {}
 }
 
 struct Page {
@@ -178,12 +192,14 @@ priv fn rec_in(t: str, v: std.json.Cursor) -> Rec fails { std.json.Bad } {
         r.kids = raw_of(v, "content")?
         r.props = raw_of(v, "properties")?
         r.coll = v.str_or("collection_id", "")?
+        r.by = v.str_or("created_by_id", "")?
+        r.editor = v.str_or("last_edited_by_id", "")?
     } else if t == "c" {
         r.name = raw_of(v, "name")?
         r.icon = v.str_or("icon", "")?
         r.schema = raw_of(v, "schema")?
-    } else if t == "v" { r.kids = raw_of(v, "page_sort")? }
-    else { r.name = v.str_or("name", "")? }
+    } else if t == "v" { r.kids = raw_of(v, "page_sort")?; r.query = raw_of(v, "query2")? }
+    else { r.name = v.str_or("name", "")?; r.icon = v.str_or("profile_photo", "")? }
     r
 }
 
@@ -238,7 +254,7 @@ priv fn yes(format: str, key: str) -> bool {
 }
 
 /// The emoji or picture beside a page's name.
-priv fn Index.icon(ix: Index, id: str) -> str {
+fn Index.icon(ix: Index, id: str) -> str {
     if ix.colls.lookup(id) is .Some(k) { return ix.recs[k].icon.clone() }
     let .Some(b) = ix.blocks.lookup(id) else { return "" }
     let coll = ix.shown(ix.recs[b])
@@ -304,7 +320,7 @@ priv fn Index.lost(ix: Index, i: u64) -> bool {
     true
 }
 
-priv fn Index.is_note(ix: Index, i: u64) -> bool {
+fn Index.is_note(ix: Index, i: u64) -> bool {
     let r = ix.recs[i]
     if r.t == "c" {
         if ix.lost(i) { return false }
@@ -338,7 +354,7 @@ priv fn Index.shown(ix: Index, r: Rec) -> str {
 }
 
 /// The note a Notion id opens, if it is being copied.
-priv fn Index.opens(ix: Index, id: str) -> Option<str> {
+fn Index.opens(ix: Index, id: str) -> Option<str> {
     if ix.colls.lookup(id) is .Some(c) { if ix.is_note(c) { return .Some(note_id(id)) } }
     let .Some(b) = ix.blocks.lookup(id) else { return .None }
     let kind = ix.recs[b].kind.clone()
@@ -360,6 +376,7 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
     let h = Haul {}
     let ix = index(text, over, mut h.bad)
     ix.keep = keep.to_vec()
+    ix.now = over.now
     for i in 0..ix.recs.len() {
         let r = ix.recs[i].clone()
         let own = if r.t == "b" { ix.blocks.lookup(r.id) } else if r.t == "c" { ix.colls.lookup(r.id) } else { Option<u64>.None }
@@ -369,7 +386,7 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
         item.look.cover = said(r.format, "page_cover")
         item.look.cover_at = amount(r.format, "page_cover_position")
         item.look.wide = yes(r.format, "page_full_width")
-        if r.t == "c" { item.table = .Some(database(ix, r, mut item)) }
+        if r.t == "c" { item.table = .Some(read_table(ix, r, mut item)) }
         else if r.kind == "table" { item.simple = true; item.table = .Some(simple_table(ix, r, mut item)) }
         else {
             let p = Page {}
@@ -516,7 +533,7 @@ priv fn words(ix: Index, props: str, key: str) -> str {
     out
 }
 
-priv fn Index.title(ix: Index, id: str) -> str {
+fn Index.title(ix: Index, id: str) -> str {
     let t: str = ""
     if ix.blocks.lookup(id) is .Some(b) {
         let coll = ix.shown(ix.recs[b])
@@ -705,9 +722,6 @@ priv fn language(name: str) -> str {
 
 // ---- databases
 
-@derive(Copy)
-enum Take { Words, Number, Select, Check, Date, Made, Edited, None }
-
 struct Prop { id: str, name: str, kind: str, raw: str = "", options: Vec<potion.table.Choice> = [], width: u64 = 0 }
 
 priv fn color(name: str) -> u64 {
@@ -729,131 +743,6 @@ priv fn props_in(schema: str) -> Vec<Prop> fails { std.json.Bad } {
         out.push(move p)
     }
     out
-}
-
-/// The order and widths of a table view's columns.
-priv fn shown_order(format: str) -> Vec<(str, u64)> fails { std.json.Bad } {
-    let out: Vec<(str, u64)> = []
-    let c = std.json.Cursor.new(format)
-    if c.opt_field("table_properties")? is .Some(ps) {
-        let each = ps
-        while each.next_elem()? is .Some(p) { out.push((p.str_or("property", "")?, p.f64_or("width", 0.0)?.to_u64())) }
-    }
-    out
-}
-
-priv fn take_of(kind: str) -> Take {
-    if kind == "number" || kind == "auto_increment_id" { .Number }
-    else if kind == "select" || kind == "status" { .Select }
-    else if kind == "checkbox" { .Check }
-    else if kind == "date" { .Date }
-    else if kind == "created_time" { .Made }
-    else if kind == "last_edited_time" { .Edited }
-    // Worked out by Notion when it draws them, and not kept anywhere.
-    else if kind == "formula" || kind == "rollup" || kind == "button" || kind == "created_by" || kind == "last_edited_by" || kind == "verification" || kind == "location" { .None }
-    else { .Words }
-}
-
-/// A date cell as `2026-12-22`, or `None` when it is a range or has a time.
-priv fn plain_date(props: str, key: str) -> Option<str> {
-    let got: Option<Option<str>> = try plain_date_in(props, key)
-    got ?? .None
-}
-
-priv fn plain_date_in(props: str, key: str) -> Option<str> fails { std.json.Bad } {
-    if props == "" { return .Some("") }
-    let .Some(v) = std.json.Cursor.new(props).opt_field(key)? else { return .Some("") }
-    let segs = v
-    let .Some(seg) = segs.next_elem()? else { return .Some("") }
-    let marks = seg.index(1)?
-    let d = marks.index(0)?.index(1)?
-    if d.str_or("start_time", "")? != "" || d.str_or("end_date", "")? != "" { return .None }
-    .Some(d.str_or("start_date", "")?)
-}
-
-priv fn day_of(ms: i64) -> str {
-    if ms == 0 { return "" }
-    std.time.format_date(std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, 0).date)
-}
-
-/// Column types whose cells can be written as text.
-priv fn writable(kind: str) -> bool {
-    kind == "title" || kind == "text" || kind == "url" || kind == "email" || kind == "phone_number" || kind == "number" || kind == "select" || kind == "status" || kind == "multi_select" || kind == "checkbox" || kind == "date"
-}
-
-priv fn database(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
-    let t = potion.table.Table { title: bare(std.json.Cursor.new(r.name)) }
-    if t.title == "" { if ix.blocks.lookup(r.up) is .Some(b) { t.title = bare_title(ix.recs[b].props) } }
-    let all: Vec<Prop> = (try props_in(r.schema)).ok() ?? []
-    let order: Vec<(str, u64)> = []
-    let sort: Vec<str> = []
-    let views = ix.views.lookup(r.up) ?? []
-    for n in 0..views.len() {
-        let v = ix.recs[views[n]].clone()
-        if n == 0 { if v.kind == "board" { t.look = .Board }; item.view_id = v.id.clone() }
-        if order.is_empty() { order = (try shown_order(v.format)).ok() ?? [] }
-        if sort.is_empty() { sort = list_of(v.kids) }
-    }
-
-    for (id, _w) in order { item.listed.push(id.clone()) }
-    for p in all { let _ = item.defs.put(p.id.clone(), p.raw.clone()) }
-
-    // The name first, then the columns as the view has them, then any it hides.
-    let props: Vec<Prop> = []
-    for p in all { if p.kind == "title" { props.push(p.clone()) } }
-    if props.is_empty() { props.push(Prop { id: "title", name: "Name", kind: "title" }) }
-    for (id, width) in order {
-        if id == props[0].id { props[0].width = width; continue }
-        if props.any({ p => p.id == id }) { continue }
-        if all.find_index({ p => p.id == id }) is .Some(i) { props.push(Prop { width, ..all[i].clone() }) }
-    }
-    for p in all { if !props.any({ q => q.id == p.id }) { props.push(p.clone()) } }
-
-    // Rows in the order Notion shows them, then the rest by age.
-    let rows = ix.rows.lookup(r.id) ?? []
-    let place = Map.new<str, u64>()
-    for i in 0..sort.len() { let _ = place.put(sort[i].clone(), i) }
-    rows.sort_by({ a, b =>
-        let x = place.lookup(ix.recs[a].id) ?? 1_000_000
-        let y = place.lookup(ix.recs[b].id) ?? 1_000_000
-        if x != y { if x < y { .Less } else { .Greater } }
-        else if ix.recs[a].made != ix.recs[b].made { if ix.recs[a].made < ix.recs[b].made { .Less } else { .Greater } }
-        else { std.text.cmp(ix.recs[a].id, ix.recs[b].id) }
-    })
-    for i in rows { t.rows.push(potion.table.Row { cells: [], page: if ix.is_note(i) { note_id(ix.recs[i].id) } else { "" }, id: ix.recs[i].id.clone() }) }
-
-    for p in props {
-        let take = take_of(p.kind)
-        if take is .None { continue }
-        // One range or time makes the whole column text, so that no part of a date is dropped.
-        let days = take is .Date && rows.all({ i => !(plain_date(ix.recs[i].props, p.id) is .None) })
-        let kind: potion.table.ColKind = match take {
-            .Number => .Number
-            .Select => .Select
-            .Check => .Check
-            .Date => if days { .Date } else { .Text }
-            .Made | .Edited => .Date
-            _ => .Text
-        }
-        let at = t.columns.len()
-        let least: u64 = if at == 0 { 240 } else { 150 }
-        t.columns.push(potion.table.Column { name: if p.name != "" { p.name.clone() } else { "Column" }, kind, width: if p.width == 0 { least } else { p.width }, options: if kind is .Select || p.kind == "multi_select" { p.options.clone() } else { [] }, id: p.id.clone(), wire: p.kind.clone(), locked: !writable(p.kind) || (take is .Date && !days) })
-        for n in 0..rows.len() {
-            let q = ix.recs[rows[n]].clone()
-            let cell = match take {
-                .Made => day_of(q.made)
-                .Edited => day_of(q.edited)
-                .Check => if words(ix, q.props, p.id) == "Yes" { "1" } else { "" }
-                .Date => if days { plain_date(q.props, p.id) ?? "" } else { words(ix, q.props, p.id) }
-                _ => words(ix, q.props, p.id).replace("\n", " ")
-            }
-            if p.kind == "multi_select" { cell = cell.replace(",", ", ") }
-            if kind is .Select { t.ensure_option(at, cell) }
-            t.rows[n].cells.push(move cell)
-        }
-    }
-    t.settle()
-    t
 }
 
 priv fn bare_title(props: str) -> str {

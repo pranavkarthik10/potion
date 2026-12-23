@@ -1,0 +1,244 @@
+/// Changes to a database's columns and choices. Nothing here empties a cell: what a value can't be
+/// shown as in its new column stays with the row, as it does in Notion.
+namespace potion.props
+
+/// A name no other column has: `Text`, then `Text 1`.
+pub fn free_name(t: potion.table.Table, base: str) -> str {
+    let n: u64 = 0
+    let name = base.clone()
+    while t.columns.any({ c => c.name == name }) { n += 1; name = "$base $n" }
+    name
+}
+
+/// A date as it reads in the middle of text.
+priv fn prose(m: Moment) -> str {
+    let out = potion.when.pretty(m.day)
+    if m.time != "" { out.push(" ${m.time}") }
+    if m.end != "" { out.push(" – ${potion.when.pretty(m.end)}") } else if m.end_time != "" { out.push(" –") }
+    if m.end_time != "" { out.push(" ${m.end_time}") }
+    out
+}
+
+/// How a part looks in a column of type `wire`, when it was read for another: a person is `@Ann` in text and `Ann` in a list of people.
+priv fn dressed(p: potion.table.Part, wire: str) -> potion.table.Part {
+    let out = p.clone()
+    let day = mark_in(p.json, "d")
+    let sigil = "@"
+    if day != "" && p.json.starts_with("[\"‣\"") { out.shown = prose(Moment.of_json(day)) }
+    else if mark_in(p.json, "u") != "" {
+        let bare: str = if p.shown.starts_with(sigil) { p.shown[1..].clone() } else { p.shown.clone() }
+        out.shown = if wire == "person" { move bare } else { "$sigil$bare" }
+    }
+    else if mark_in(p.json, "p") != "" {
+        let cut = (try p.shown.find("\u{a0}")).ok()
+        let name: str = p.shown.clone()
+        if cut is .Some(i) { if i < 12 { let rest: str = p.shown[i + 2..].clone(); name = rest.replace("\u{a0}", " ") } }
+        let icon = if p.icon == "" || p.icon.contains("/") || p.icon.contains(":") { "📄" } else { p.icon.clone() }
+        out.shown = if wire == "relation" { move name } else { "$icon\u{a0}${name.replace(" ", "\u{a0}")}" }
+    }
+    out
+}
+
+/// What a value would look like as plain words, for one that was kept only as text here.
+priv fn split_in(raw: str) -> Vec<potion.table.Part> fails { std.json.Bad } {
+    let out: Vec<potion.table.Part> = []
+    let c = std.json.Cursor.new(raw)
+    while c.next_elem()? is .Some(seg) {
+        let json = std.text.from_utf8_lossy(seg.raw()?)
+        let first = seg
+        let words = if first.next_elem()? is .Some(t) { t.as_str()? } else { "" }
+        out.push(dressed(potion.table.Part { shown: move words, json: move json }, ""))
+    }
+    out
+}
+
+/// A cell's value in Notion's own parts, whether or not they were kept.
+pub fn held(t: potion.table.Table, r: u64, c: u64) -> Vec<potion.table.Part> {
+    let raw = value(t.columns[c], t.rows[r], c)
+    if rich(t.rows[r], t.columns[c].id) is .Some(k) && k.text == t.rows[r].cells[c] { return k.parts.clone() }
+    if raw == "null" || raw == "[[\"No\"]]" { return [] }
+    let none: Vec<potion.table.Part> = []
+    (try split_in(raw)).ok() ?? none
+}
+
+pub fn picks(wire: str) -> bool { wire == "select" || wire == "multi_select" || wire == "status" }
+
+/// What a new status column can be.
+priv fn stages(mut c: potion.table.Column) {
+    let mine = std.mem.take(mut c.options)
+    let given: Vec<str> = []
+    for o in mine { if o.id != "" { given.push(o.id.clone()) } }
+    if mine.is_empty() {
+        c.options = [potion.table.Choice { name: "Not started", id: "not-started" }, potion.table.Choice { name: "In progress", color: 3, id: "in-progress", tint: "blue" }, potion.table.Choice { name: "Done", color: 2, id: "done", tint: "green" }]
+    } else { c.options = move mine }
+    let base = given.is_empty() && c.options[0].id == "not-started"
+    c.face.groups = [
+        potion.table.Group { id: "todo-status-group", name: "To-do", tint: "gray", has: if base { ["not-started"] } else { given.clone() } }
+        potion.table.Group { id: "in-progress-status-group", name: "In progress", tint: "blue", has: if base { ["in-progress"] } else { [] } }
+        potion.table.Group { id: "complete-status-group", name: "Complete", tint: "green", has: if base { ["done"] } else { [] } }
+    ]
+    c.face.start = c.options[0].name.clone()
+}
+
+/// Sets up a column's type from nothing.
+priv fn become(mut c: potion.table.Column, wire: str) {
+    let keep = picks(c.wire) && picks(wire)
+    c.wire = wire.clone()
+    c.kind = kind_of(wire)
+    c.locked = !writable(wire)
+    c.face = potion.table.Face {}
+    c.calc = ""
+    if !keep { c.options = [] }
+    if wire == "status" { stages(mut c) }
+}
+
+/// Adds a column. `id` is the one Notion will know it by.
+pub fn add(mut t: potion.table.Table, at: u64, wire: str, id: str) {
+    let k = std.num.max(1u64, std.num.min(at, t.columns.len()))
+    t.add_column(k, free_name(t, kind_name(wire)), kind_of(wire))
+    t.columns[k].id = id.clone()
+    become(mut t.columns[k], wire)
+    for r in 0..t.rows.len() { start(mut t, r, k) }
+}
+
+/// Makes a column another type and reads every value again, from what Notion holds.
+pub fn retype(mut t: potion.table.Table, k: u64, wire_: str) {
+    if k == 0 || k >= t.columns.len() || wire(t.columns[k]) == wire_ { return }
+    let all: Vec<Vec<potion.table.Part>> = []
+    for r in 0..t.rows.len() {
+        let ps: Vec<potion.table.Part> = []
+        for p in held(t, r, k) { ps.push(dressed(p, wire_)) }
+        all.push(move ps)
+    }
+    let choose = picks(wire_) && !picks(wire(t.columns[k]))
+    if choose {
+        // The words become choices, before a status column decides whether it needs its own.
+        t.columns[k].options = []
+        let kind = t.columns[k].kind
+        t.columns[k].kind = .Select
+        for ps in all {
+            let text: str = ""
+            for p in ps { text.push(p.shown) }
+            for one in text.replace("\n", " ").split(",") { let name = one.trim(); t.ensure_option(k, name) }
+        }
+        t.columns[k].kind = kind
+        t.columns[k].wire = "select"
+    }
+    become(mut t.columns[k], wire_)
+    for r in 0..t.rows.len() { put(mut t, r, k, all[r]); start(mut t, r, k) }
+}
+
+/// Copies a column and its values to its right.
+pub fn copy(mut t: potion.table.Table, k: u64, id: str) {
+    if k >= t.columns.len() { return }
+    let from = t.columns[k].clone()
+    let all: Vec<Vec<potion.table.Part>> = []
+    for r in 0..t.rows.len() { all.push(held(t, r, k)) }
+    t.add_column(k + 1, "", from.kind)
+    let c = potion.table.Column { name: free_name(t, from.name), id: id.clone(), like: from.id.clone(), calc: "", shows: "", ..from.clone() }
+    if from.wire == "title" { c.wire = "text"; c.like = ""; c.width = 200 }
+    if from.wire == "relation" { c.face.back = "" }
+    t.columns[k + 1] = move c
+    for r in 0..t.rows.len() { put(mut t, r, k + 1, all[r]); start(mut t, r, k + 1) }
+}
+
+pub fn drop(mut t: potion.table.Table, k: u64) {
+    if k == 0 || k >= t.columns.len() { return }
+    let id = t.columns[k].id.clone()
+    t.remove_column(k)
+    for r in 0..t.rows.len() { forget(mut t.rows[r], id) }
+}
+
+priv fn forget(mut r: potion.table.Row, col: str) {
+    let all = std.mem.take(mut r.rich)
+    all.retain({ x => x.col != col })
+    r.rich = move all
+}
+
+/// Moves column `from` so it sits just before the one that was at `to`. The name stays first.
+pub fn shift(mut t: potion.table.Table, from: u64, to: u64) {
+    let n = t.columns.len()
+    if from == 0 || from >= n || to == from || to == from + 1 { return }
+    let goal = std.num.max(1u64, std.num.min(to, n))
+    let at = if goal > from { goal - 1 } else { goal }
+    let .Some(c) = t.columns.try_remove(from) else { return }
+    let _ = try t.columns.insert(at, move c)
+    for r in mut t.rows { if r.cells.try_remove(from) is .Some(x) { let _ = try r.cells.insert(at, x.clone()) } }
+}
+
+// ---- choices
+
+pub fn joined(xs: [str]) -> str {
+    let out: str = ""
+    for i in 0..xs.len() { if i > 0 { out.push(", ") }; out.push(xs[i]) }
+    out
+}
+
+/// The names in a cell that can hold several.
+pub fn chosen(t: potion.table.Table, r: u64, c: u64) -> Vec<str> {
+    let cell = t.rows[r].cells[c].clone()
+    if wire(t.columns[c]) == "multi_select" { return list(cell) }
+    if cell == "" { [] } else { [move cell] }
+}
+
+/// Picks a choice, or takes it back.
+pub fn pick(mut t: potion.table.Table, r: u64, c: u64, name: str) {
+    if wire(t.columns[c]) != "multi_select" {
+        t.rows[r].cells[c] = if t.rows[r].cells[c] == name && wire(t.columns[c]) != "status" { "" } else { name.clone() }
+        return
+    }
+    let all = chosen(t, r, c)
+    if all.contains(name) { all.retain({ x => x != name }) } else { all.push(name.clone()) }
+    t.rows[r].cells[c] = joined(all)
+}
+
+/// Changes every cell that says one thing to say another, or nothing.
+priv fn resay(mut t: potion.table.Table, c: u64, from: str, to: str) {
+    for r in 0..t.rows.len() {
+        let all = chosen(t, r, c)
+        if !all.contains(from) { continue }
+        // A status shown only because it is where the column starts.
+        let given = rich(t.rows[r], t.columns[c].id) is .Some(k) && k.parts.is_empty()
+        let new: Vec<str> = []
+        for x in all { if x != from { new.push(x.clone()) } else if to != "" && !all.contains(to) { new.push(to.clone()) } }
+        t.rows[r].cells[c] = joined(new)
+        if given { let id = t.columns[c].id.clone(); forget(mut t.rows[r], id); t.rows[r].cells[c] = "" }
+        start(mut t, r, c)
+    }
+}
+
+pub fn rename_choice(mut t: potion.table.Table, c: u64, i: u64, to_: str) {
+    // Notion parts choices with commas, so a name can't have one.
+    let to = to_.replace(",", "").trim()
+    let from = t.columns[c].options[i].name.clone()
+    if to == "" || to == from || !(t.option_index(c, to) is .None) { return }
+    t.columns[c].options[i].name = to.clone()
+    if t.columns[c].face.start == from { t.columns[c].face.start = to.clone() }
+    resay(mut t, c, from, to)
+}
+
+pub fn drop_choice(mut t: potion.table.Table, c: u64, i: u64) {
+    let o = t.columns[c].options[i].clone()
+    // A status always has somewhere to start.
+    if wire(t.columns[c]) == "status" && t.columns[c].options.len() < 2 { return }
+    let _ = t.columns[c].options.try_remove(i)
+    let groups = std.mem.take(mut t.columns[c].face.groups)
+    let left: Vec<potion.table.Group> = []
+    for g in groups {
+        let has: Vec<str> = []
+        for x in g.has { if x != o.id { has.push(x.clone()) } }
+        left.push(potion.table.Group { has: move has, ..g.clone() })
+    }
+    t.columns[c].face.groups = move left
+    if t.columns[c].face.start == o.name { t.columns[c].face.start = t.columns[c].options[0].name.clone() }
+    resay(mut t, c, o.name, "")
+}
+
+pub const TINTS: [str; 10] = ["default", "gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"]
+
+pub fn add_choice(mut t: potion.table.Table, c: u64, name_: str) {
+    let name = name_.replace(",", "").trim()
+    if name == "" || !(t.option_index(c, name) is .None) { return }
+    let tint = TINTS[(t.columns[c].options.len() * 7 + 1) % 10].clone()
+    t.columns[c].options.push(potion.table.Choice { name: move name, tint: move tint })
+}

@@ -40,6 +40,8 @@ pub struct Face {
     pub back: str = ""
     /// Room for only one page, file or person.
     pub one: bool = false
+    /// The choice a status has until somebody picks another.
+    pub start: str = ""
 }
 
 @derive(Eq, std.Json)
@@ -60,6 +62,9 @@ pub struct Column {
     pub shows: str = ""
     /// What the line under the table works out, by Notion's name for it.
     pub calc: str = ""
+    /// Only until it is sent: the id of the column this one is a copy of, and what else to say when making it.
+    pub like: str = ""
+    pub making: str = ""
 }
 
 /// One piece of a value: what is shown for it, and what Notion holds. `icon` is a person's or page's picture.

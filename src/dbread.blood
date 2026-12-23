@@ -1,0 +1,235 @@
+/// Reads a database out of Notion's records: its columns as the open view has them, and every value.
+/// Columns Notion works out are worked out afterwards, in `reckon.blood`.
+namespace potion.notion
+
+// ---- columns
+
+priv fn string_in(c: std.json.Cursor, a: str, b: str) -> str fails { std.json.Bad } {
+    let .Some(v) = c.opt_field(a)? else { return "" }
+    if !(v.kind()? is .Object) { return "" }
+    v.str_or(b, "")?
+}
+
+priv fn strings_in(c: std.json.Cursor, key: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if c.opt_field(key)? is .Some(xs) { let each = xs; while each.next_elem()? is .Some(x) { if x.kind()? is .Str { out.push(x.as_str()?) } } }
+    out
+}
+
+priv fn face_in(raw: str) -> potion.table.Face fails { std.json.Bad } {
+    let f = potion.table.Face {}
+    let c = std.json.Cursor.new(raw)
+    f.format = c.str_or("number_format", "")?
+    f.places = c.str_or("number_precision", "")?
+    if c.opt_field("show_as")? is .Some(v) {
+        if v.kind()? is .Object {
+            f.meter = v.str_or("type", "")?
+            f.tint = v.str_or("color", "")?
+            f.most = v.f64_or("maxValue", 100.0)?
+        }
+    }
+    f.date = c.str_or("date_format", "")?
+    f.time = c.str_or("time_format", "")?
+    f.prefix = c.str_or("prefix", "")?
+    f.to = c.str_or("collection_id", "")?
+    if f.to == "" { f.to = string_in(c, "collection_pointer", "id")? }
+    if c.str_or("type", "")? == "relation" { f.back = c.str_or("property", "")? }
+    f.start = c.str_or("defaultOption", "")?
+    f.one = c.f64_or("limit", 0.0)? == 1.0
+    if c.opt_field("groups")? is .Some(gs) {
+        let each = gs
+        while each.next_elem()? is .Some(g) {
+            f.groups.push(potion.table.Group { id: g.str_or("id", "")?, name: g.str_or("name", "")?, tint: g.str_or("color", "")?, has: strings_in(g, "optionIds")? })
+        }
+    }
+    f
+}
+
+/// How a column shows its cells, from its definition in Notion.
+pub fn face_of(raw: str) -> potion.table.Face {
+    let got: Option<potion.table.Face> = try face_in(raw)
+    got ?? potion.table.Face {}
+}
+
+/// A column as a view lists it.
+struct Seat { id: str, width: u64 = 0, seen: bool = true }
+
+priv fn seats_in(format: str) -> Vec<Seat> fails { std.json.Bad } {
+    let out: Vec<Seat> = []
+    if format == "" { return out }
+    if std.json.Cursor.new(format).opt_field("table_properties")? is .Some(ps) {
+        let each = ps
+        while each.next_elem()? is .Some(p) { out.push(Seat { id: p.str_or("property", "")?, width: p.f64_or("width", 0.0)?.to_u64(), seen: p.bool_or("visible", true)? }) }
+    }
+    out
+}
+
+/// What each column's line under the table works out. Status columns can ask for more than this app shows, which is left alone.
+priv fn sums_in(query: str) -> Vec<(str, str, str)> fails { std.json.Bad } {
+    let out: Vec<(str, str, str)> = []
+    if query == "" { return out }
+    if std.json.Cursor.new(query).opt_field("aggregations")? is .Some(xs) {
+        let each = xs
+        while each.next_elem()? is .Some(x) {
+            let how = if x.opt_field("aggregator")? is .Some(a) { if a.kind()? is .Str { a.as_str()? } else { "" } } else { "" }
+            out.push((x.str_or("property", "")?, move how, std.text.from_utf8_lossy(x.raw()?)))
+        }
+    }
+    out
+}
+
+priv fn shows_in(format: str) -> Vec<(str, str)> fails { std.json.Bad } {
+    let out: Vec<(str, str)> = []
+    if format == "" { return out }
+    if std.json.Cursor.new(format).opt_field("property_visibility")? is .Some(xs) {
+        let each = xs
+        while each.next_elem()? is .Some(x) { out.push((x.str_or("property", "")?, x.str_or("visibility", "")?)) }
+    }
+    out
+}
+
+priv fn page_order_in(format: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if format == "" { return out }
+    if std.json.Cursor.new(format).opt_field("collection_page_properties")? is .Some(xs) {
+        let each = xs
+        while each.next_elem()? is .Some(x) { out.push(x.str_or("property", "")?) }
+    }
+    out
+}
+
+// ---- values
+
+priv fn person_name(ix: Index, id: str) -> str {
+    if ix.users.lookup(id) is .Some(u) { if ix.recs[u].name != "" { return ix.recs[u].name.clone() } }
+    "Someone"
+}
+
+/// A person as a value holds one.
+priv fn person(ix: Index, id: str) -> potion.table.Part {
+    potion.table.Part { shown: person_name(ix, id), json: "[\"‣\",[[\"u\",${potion.props.q(id)}]]]", icon: if ix.users.lookup(id) is .Some(u) { ix.recs[u].icon.clone() } else { "" } }
+}
+
+/// A value's parts, with what each looks like in a cell of type `wire`.
+priv fn parts_in(ix: Index, c: std.json.Cursor, wire: str) -> Vec<potion.table.Part> fails { std.json.Bad } {
+    let out: Vec<potion.table.Part> = []
+    let segs = c
+    let read = pieces_in(ix, c)?
+    let n: u64 = 0
+    while segs.next_elem()? is .Some(seg) {
+        let json = std.text.from_utf8_lossy(seg.raw()?)
+        let who = potion.props.mark_in(json, "u")
+        let page = potion.props.mark_in(json, "p")
+        // `pieces_in` leaves out what is empty, so it is only in step while nothing was.
+        let words = if n < read.len() { read[n].text.clone() } else { "" }
+        let first = seg
+        let own = if first.next_elem()? is .Some(t) { t.as_str()? } else { "" }
+        if own != "" { n += 1 }
+        let p = potion.table.Part { shown: if own == "" { "" } else { move words }, json: move json }
+        if wire == "person" && who != "" { p = potion.table.Part { json: p.json.clone(), ..person(ix, who) } }
+        else if wire == "relation" && page != "" { p.shown = ix.title(page); p.icon = ix.icon(page) }
+        else if wire == "file" && own != "‣" { p.shown = own; p.icon = potion.props.mark_in(p.json, "a") }
+        out.push(move p)
+    }
+    out
+}
+
+priv fn parts_of(ix: Index, props: str, key: str, wire: str) -> Vec<potion.table.Part> {
+    if props == "" { return [] }
+    let f: Option<Option<std.json.Cursor>> = try std.json.Cursor.new(props).opt_field(key)
+    if f is .Some(.Some(v)) { let got: Option<Vec<potion.table.Part>> = try parts_in(ix, v, wire); return got ?? [] }
+    []
+}
+
+/// A moment as a cell has it, on this Mac's clock.
+priv fn stamp(ix: Index, ms: i64) -> str {
+    if ms == 0 { return "" }
+    let d = std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, ix.now.offset)
+    "${std.time.format_date(d.date)}T${std.time.format_time(d.time)[0..5]}"
+}
+
+/// Fills in one cell.
+priv fn fill(ix: Index, mut t: potion.table.Table, n: u64, k: u64, q: Rec) {
+    let wire = t.columns[k].wire.clone()
+    match wire {
+        "created_time" => t.rows[n].cells[k] = stamp(ix, q.made)
+        "last_edited_time" => t.rows[n].cells[k] = stamp(ix, q.edited)
+        "created_by" | "last_edited_by" => {
+            let id = if wire == "created_by" { q.by.clone() } else { q.editor.clone() }
+            if id != "" { potion.props.put(mut t, n, k, [person(ix, id)]) }
+        }
+        _ => {
+            let ps = parts_of(ix, q.props, t.columns[k].id, wire)
+            if !ps.is_empty() { potion.props.put(mut t, n, k, ps) }
+            potion.props.start(mut t, n, k)
+            if t.columns[k].kind is .Select { let cell = t.rows[n].cells[k].clone(); t.ensure_option(k, cell) }
+        }
+    }
+}
+
+priv fn read_table(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
+    let t = potion.table.Table { title: bare(std.json.Cursor.new(r.name)) }
+    if t.title == "" { if ix.blocks.lookup(r.up) is .Some(b) { t.title = bare_title(ix.recs[b].props) } }
+    let all: Vec<Prop> = (try props_in(r.schema)).ok() ?? []
+    let order: Vec<Seat> = []
+    let sort: Vec<str> = []
+    let sums: Vec<(str, str, str)> = []
+    let views = ix.views.lookup(r.up) ?? []
+    for n in 0..views.len() {
+        let v = ix.recs[views[n]].clone()
+        if n == 0 { if v.kind == "board" { t.look = .Board }; item.view_id = v.id.clone(); sums = (try sums_in(v.query)).ok() ?? [] }
+        if order.is_empty() { order = (try seats_in(v.format)).ok() ?? [] }
+        if sort.is_empty() { sort = list_of(v.kids) }
+    }
+    let shows = (try shows_in(r.format)).ok() ?? []
+    item.page_order = (try page_order_in(r.format)).ok() ?? []
+
+    for x in sums { item.sums.push((x.0.clone(), x.2.clone())) }
+    for s in order { item.listed.push(s.id.clone()) }
+    for p in all { let _ = item.defs.put(p.id.clone(), p.raw.clone()) }
+
+    // The name first, then the columns as the view has them, then any it says nothing about.
+    let props: Vec<(Prop, bool)> = []
+    for p in all { if p.kind == "title" { props.push((p.clone(), true)) } }
+    if props.is_empty() { props.push((Prop { id: "title", name: "Name", kind: "title" }, true)) }
+    let hides = false
+    for s in order {
+        if !s.seen { hides = true }
+        if s.id == props[0].0.id { props[0].0.width = s.width; continue }
+        if props.any({ p => p.0.id == s.id }) { continue }
+        if all.find_index({ p => p.id == s.id }) is .Some(i) { props.push((Prop { width: s.width, ..all[i].clone() }, s.seen)) }
+    }
+    // Once a view hides something, Notion takes a column it doesn't list as hidden too.
+    for p in all { if !props.any({ q => q.0.id == p.id }) { props.push((p.clone(), !hides && !yes(p.raw, "hideByDefaultInUnconfiguredViews"))) } }
+
+    for (p, seen) in props {
+        let at = t.columns.len()
+        let c = potion.table.Column { name: if p.name != "" { p.name.clone() } else { potion.props.kind_name(p.kind) }, kind: potion.props.kind_of(p.kind), width: if p.width != 0 { p.width } else if at == 0 { 240 } else { 150 }, id: p.id.clone(), wire: p.kind.clone(), locked: !potion.props.writable(p.kind), hidden: !seen && at > 0 }
+        if c.kind is .Select || p.kind == "multi_select" { c.options = p.options.clone() }
+        c.face = face_of(p.raw)
+        if shows.find_index({ x => x.0 == p.id }) is .Some(i) { c.shows = shows[i].1.clone() }
+        if sums.find_index({ x => x.0 == p.id }) is .Some(i) { c.calc = sums[i].1.clone() }
+        t.columns.push(move c)
+    }
+
+    // Rows in the order Notion shows them, then the rest by age.
+    let rows = ix.rows.lookup(r.id) ?? []
+    let place = Map.new<str, u64>()
+    for i in 0..sort.len() { let _ = place.put(sort[i].clone(), i) }
+    rows.sort_by({ a, b =>
+        let x = place.lookup(ix.recs[a].id) ?? 1_000_000
+        let y = place.lookup(ix.recs[b].id) ?? 1_000_000
+        if x != y { if x < y { .Less } else { .Greater } }
+        else if ix.recs[a].made != ix.recs[b].made { if ix.recs[a].made < ix.recs[b].made { .Less } else { .Greater } }
+        else { std.text.cmp(ix.recs[a].id, ix.recs[b].id) }
+    })
+    for n in 0..rows.len() {
+        let q = ix.recs[rows[n]].clone()
+        let row = potion.table.Row { cells: [], page: if ix.is_note(rows[n]) { note_id(q.id) } else { "" }, id: q.id.clone(), icon: said(q.format, "page_icon") }
+        for _ in 0..t.columns.len() { row.cells.push("") }
+        t.rows.push(move row)
+        for k in 0..t.columns.len() { fill(ix, mut t, n, k, q) }
+    }
+    t.settle()
+    t
+}

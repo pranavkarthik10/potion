@@ -65,7 +65,7 @@ pub fn symbol(wire: str) -> str {
 
 /// Whether two values are the same thing said twice, so nothing beyond the text need be kept.
 priv fn plain(wire: str, text: str, raw: str) -> bool {
-    if text == "" { return raw == "" || raw == "[]" || raw == "[[\"\"]]" || (wire == "checkbox" && raw == "[[\"No\"]]") }
+    if text == "" { return raw == "" || raw == "[]" || raw == "[[\"\"]]" }
     raw == from_text(wire, text) || (wire == "url" && raw == "[[${q(text)}]]")
 }
 
@@ -87,6 +87,8 @@ pub fn take(c: potion.table.Column, parts: [potion.table.Part]) -> (str, Option<
         "multi_select" => join(text)
         "person" | "relation" | "file" => join(text)
         "date" => { let d = ""; for p in parts { if d == "" { d = date_in(p.json) } }; d }
+        // A choice's name has no comma, so this was several.
+        "select" | "status" => { let t = text.trim(); let end = (try t.find(",")).ok() ?? t.len(); t[..end].trim() }
         "number" | "auto_increment_id" => if potion.table.number(text) is .Some(_) { text.trim() } else { "" }
         _ => text.replace("\n", " ")
     }
@@ -178,6 +180,14 @@ pub fn put(mut t: potion.table.Table, r: u64, c: u64, ps: [potion.table.Part]) {
     t.rows[r].rich = move all
     if kept is .Some(k) { t.rows[r].rich.push(k.clone()) }
     t.rows[r].cells[c] = move cell
+}
+
+/// Shows a status nobody has set as Notion does, with the one its column starts with. What is written stays nothing.
+pub fn start(mut t: potion.table.Table, r: u64, c: u64) {
+    if t.rows[r].cells[c] != "" || t.columns[c].wire != "status" || t.columns[c].face.start == "" { return }
+    let first = t.columns[c].face.start.clone()
+    t.rows[r].cells[c] = first.clone()
+    t.rows[r].rich.push(potion.table.Rich { col: t.columns[c].id.clone(), text: move first })
 }
 
 /// A cell the way Notion writes it: as it came if nobody changed it, and otherwise as much of that as still holds.

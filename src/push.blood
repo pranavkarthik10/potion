@@ -459,41 +459,7 @@ pub fn favor(view_id: str, space: str, id: str, on: bool) -> str { op("space_vie
 
 // ---- databases
 
-priv fn wire_of(k: potion.table.ColKind) -> str { match k { .Text => "text", .Number => "number", .Select => "select", .Check => "checkbox", .Date => "date" } }
-
 priv fn tint(c: u64) -> str { match c { 1 => "yellow", 2 => "green", 3 => "blue", 4 => "red", 5 => "purple", 6 => "pink", 7 => "brown", _ => "gray" } }
-
-priv fn choices(c: potion.table.Column) -> str {
-    let out: Vec<str> = []
-    for o in c.options { if o.id != "" { out.push("{\"id\":${q(o.id)},\"value\":${q(o.name)},\"color\":${q(if o.tint == "" { "default" } else { o.tint })}}") } }
-    list(out)
-}
-
-priv fn define(c: potion.table.Column) -> str {
-    let more = if c.kind is .Select { ",\"options\":${choices(c)}" } else { "" }
-    "{\"name\":${q(c.name)},\"type\":${q(c.wire)}$more}"
-}
-
-/// A cell the way Notion writes it.
-priv fn value(c: potion.table.Column, cell: str) -> str {
-    if c.wire == "checkbox" { return if cell == "1" { "[[\"Yes\"]]" } else { "[[\"No\"]]" } }
-    if cell == "" { return "null" }
-    if c.wire == "date" { return "[[\"‣\",[[\"d\",{\"type\":\"date\",\"start_date\":${q(cell)}}]]]]" }
-    if c.wire == "multi_select" { return "[[${q(cell.replace(", ", ","))}]]" }
-    "[[${q(cell)}]]"
-}
-
-priv fn schema(db: str, space: str, path: str, command: str, args: str) -> str {
-    op("collection", db, space, path, "updateCollectionPropertySchema", "{\"primitiveOp\":{\"command\":${q(command)},\"args\":$args}}")
-}
-
-/// Gives new columns and choices the ids Notion will know them by.
-priv fn name_columns(mut mk: Maker, mut t: potion.table.Table) {
-    for c in mut t.columns {
-        if c.id == "" { c.id = mk.uuid()[0..4].clone(); c.wire = wire_of(c.kind) }
-        for o in mut c.options { if o.id == "" { o.id = mk.uuid(); o.tint = tint(o.color) } }
-    }
-}
 
 /// A new database: its block, its first view, and its columns. Rows are sent by `table`.
 pub fn begin_table(mut mk: Maker, space: str, up: str, within: str, parent: str, t: potion.table.Table, who: str, now: i64) -> Push {
@@ -510,10 +476,10 @@ pub fn begin_table(mut mk: Maker, space: str, up: str, within: str, parent: str,
     let schema: Vec<str> = []
     let shown: Vec<str> = []
     for c in made.columns {
-        schema.push("${q(c.id)}:${define(c)}")
+        schema.push("${q(c.id)}:${define(c, "")}")
         shown.push("{\"property\":${q(c.id)},\"visible\":true,\"width\":${c.width}}")
         x.listed.push(c.id.clone())
-        let _ = x.defs.put(c.id.clone(), define(c))
+        let _ = x.defs.put(c.id.clone(), define(c, ""))
     }
     let fields = list(schema)
     let point = "{\"table\":\"collection\",\"id\":${q(db)},\"spaceId\":${q(space)}}"
@@ -527,116 +493,6 @@ pub fn begin_table(mut mk: Maker, space: str, up: str, within: str, parent: str,
     x.table = .Some(move made)
     x.print = x.printed()
     Push { ops: move ops, item: move x }
-}
-
-pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table, who: str, now: i64) -> Push {
-    let .Some(was) = old.table.clone() else { return Push { item: old.clone() } }
-    if old.simple { return plain(mut mk, old, was, now_is, who, now) }
-    let sp = old.space.clone()
-    let db = old.raw.clone()
-    let t = now_is.clone()
-    let item = old.clone()
-    let ops: Vec<str> = []
-    if t.title != was.title { ops.push(op("collection", db, sp, "[\"name\"]", "set", "[[${q(t.title)}]]")) }
-
-    // Columns.
-    let fresh: Vec<bool> = []
-    for c in t.columns { fresh.push(c.id == "") }
-    name_columns(mut mk, mut t)
-    for k in 0..t.columns.len() {
-        let at = was.columns.find_index({ o => o.id == t.columns[k].id })
-        let .Some(w) = at else {
-            // Undo gives back a column with its old id.
-            if !fresh[k] { ops.push(op("collection", db, sp, "[\"deleted_schema\"]", "updateCollectionDeletedPropertySchema", "{\"primitiveOp\":{\"command\":\"update\",\"args\":{${q(t.columns[k].id)}:null}}}")) }
-            let def = if fresh[k] { define(t.columns[k]) } else { old.defs.lookup(t.columns[k].id) ?? define(t.columns[k]) }
-            ops.push(schema(db, sp, "[\"schema\",${q(t.columns[k].id)}]", "set", def))
-            let _ = item.defs.put(t.columns[k].id.clone(), move def)
-            let before = if k > 0 { t.columns[k - 1].id.clone() } else { "" }
-            if old.view_id != "" && !item.listed.is_empty() && !item.listed.contains(t.columns[k].id) {
-                let place = if item.listed.contains(before) { ",\"after\":{\"property\":${q(before)}}" } else { "" }
-                ops.push(op("collection_view", old.view_id, sp, "[\"format\",\"table_properties\"]", "keyedObjectListAfter", "{\"key\":\"property\",\"value\":{\"property\":${q(t.columns[k].id)},\"visible\":true,\"width\":${t.columns[k].width}}$place}"))
-                item.listed.push(t.columns[k].id.clone())
-            }
-            continue
-        }
-        let c = t.columns[k].clone()
-        let o = was.columns[w].clone()
-        let path = "[\"schema\",${q(c.id)}"
-        if c.name != o.name { ops.push(schema(db, sp, "$path,\"name\"]", "set", q(c.name))) }
-        if c.kind != o.kind {
-            t.columns[k].wire = wire_of(c.kind)
-            ops.push(schema(db, sp, "$path,\"type\"]", "set", q(t.columns[k].wire)))
-        }
-        if c.kind is .Select && choices(c) != choices(o) { ops.push(schema(db, sp, "$path,\"options\"]", "set", choices(c))) }
-        if c.width != o.width && old.view_id != "" && item.listed.contains(c.id) {
-            ops.push(op("collection_view", old.view_id, sp, "[\"format\",\"table_properties\"]", "keyedObjectListUpdate", "{\"key\":\"property\",\"value\":{\"property\":${q(c.id)},\"width\":${c.width}}}"))
-        }
-        if c.name != o.name || c.kind != o.kind || c.options != o.options { let _ = item.defs.put(c.id.clone(), define(t.columns[k])) }
-    }
-    for o in was.columns {
-        if t.columns.any({ c => c.id == o.id }) { continue }
-        let def = old.defs.lookup(o.id) ?? define(o)
-        ops.push(op("collection", db, sp, "[\"deleted_schema\"]", "updateCollectionDeletedPropertySchema", "{\"primitiveOp\":{\"command\":\"update\",\"args\":{${q(o.id)}:$def}}}"))
-        ops.push(schema(db, sp, "[\"schema\"]", "update", "{${q(o.id)}:null}"))
-    }
-
-    // Rows.
-    let places = Map.new<str, u64>()
-    for i in 0..was.rows.len() { let _ = places.put(was.rows[i].id.clone(), i) }
-    let left = Map.new<str, bool>()
-    for r in 0..t.rows.len() {
-        let id = t.rows[r].id.clone()
-        if id == "" || left.contains(id) {
-            t.rows[r].id = mk.uuid()
-            t.rows[r].page = ""
-            let props: Vec<str> = []
-            for k in 0..t.columns.len() {
-                if t.columns[k].locked { t.rows[r].cells[k] = ""; continue }
-                let v = value(t.columns[k], t.rows[r].cells[k])
-                if t.rows[r].cells[k] != "" { props.push("${q(t.columns[k].id)}:$v") }
-            }
-            let all = list(props)
-            ops.push(create(t.rows[r].id, sp, "page", db, "collection", "{${all[1..all.len() - 1]}}", "", who, now))
-            let _ = left.put(t.rows[r].id.clone(), true)
-            continue
-        }
-        let _ = left.put(id.clone(), true)
-        let from = places.lookup(id)
-        if from is .None { ops.push(update(id, sp, "{\"alive\":true}")) }
-        let props: Vec<str> = []
-        for k in 0..t.columns.len() {
-            let c = t.columns[k].clone()
-            if c.locked { continue }
-            let had: str = ""
-            let known = false
-            if from is .Some(f) {
-                if was.columns.find_index({ o => o.id == c.id }) is .Some(w) { known = true; had = value(was.columns[w], was.rows[f].cells[w]) }
-            }
-            let has = value(c, t.rows[r].cells[k])
-            if known && had == has { continue }
-            // Nothing to say about an empty cell of a new column.
-            if !known && t.rows[r].cells[k] == "" { continue }
-            if c.wire == "title" { ops.push(set_text(id, sp, if has == "null" { "[]" } else { has })) } else { props.push("${q(c.id)}:$has") }
-        }
-        if !props.is_empty() { let all = list(props); ops.push(set_props(id, sp, "{${all[1..all.len() - 1]}}")) }
-    }
-    for r in was.rows { if r.id != "" && !left.contains(r.id) { ops.push(update(r.id, sp, "{\"alive\":false}")) } }
-
-    // Their order: what was there as it was, then what is new at the end, needs no saying.
-    let usual: Vec<str> = []
-    for r in was.rows { if left.contains(r.id) { usual.push(r.id.clone()) } }
-    for r in t.rows { if !places.contains(r.id) { usual.push(r.id.clone()) } }
-    let ids: Vec<str> = []
-    for r in t.rows { ids.push(r.id.clone()) }
-    if ids != usual && old.view_id != "" {
-        let each: Vec<str> = []
-        for id in ids { each.push(q(id)) }
-        ops.push(op("collection_view", old.view_id, sp, "[\"page_sort\"]", "set", list(each)))
-    }
-    if !ops.is_empty() { item.edited = now * 1_000_000 }
-    item.table = .Some(move t)
-    item.print = item.printed()
-    Push { ops: move ops, item: move item }
 }
 
 /// A plain table inside a page, whose rows are blocks and whose first row may name the columns.
@@ -677,7 +533,7 @@ priv fn plain(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, n
             let c = t.columns[k].clone()
             let had: str = ""
             if known is .Some(f) { if was.columns.find_index({ o => o.id == c.id }) is .Some(w) { had = was.rows[f].cells[w].clone() } }
-            if had != t.rows[r].cells[k] { props.push("${q(c.id)}:${value(c, t.rows[r].cells[k])}") }
+            if had != t.rows[r].cells[k] { props.push("${q(c.id)}:${potion.props.from_text("text", t.rows[r].cells[k])}") }
         }
         let all = list(props)
         let body = "{${all[1..all.len() - 1]}}"
