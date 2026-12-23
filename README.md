@@ -18,14 +18,14 @@ one that doesn't matter first.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/benchmark-dark.svg">
-  <img alt="Launch until the page is filled in: Potion 0.34 s, Notion 2.5 s. Memory: 266 MB and 1,445 MB. App size: 7 MB and 489 MB." src="docs/benchmark-light.svg" width="800">
+  <img alt="Launch until the page is filled in: Potion 0.27 s, Notion 2.0 s. Memory: 271 MB and 1,411 MB. App size: 7 MB and 489 MB." src="docs/benchmark-light.svg" width="800">
 </picture>
 
 Shorter is better. Measured on one Mac, an M5 Pro, on December 23, 2026, against Notion 7.48.0.
 
 - **Launch** is the median time until the page is filled in, read from screen recordings: five launches of
   each app, taking turns, on a quiet machine. Each app reopened its last page, and the pages weren't the same.
-- **Memory** is the physical footprint of every process of each app, a minute or two after a launch.
+- **Memory** is the physical footprint of every process of each app, ten minutes after a launch.
 - Neither app uses much of the processor when idle.
 
 ## What it does
