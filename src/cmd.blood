@@ -15,6 +15,10 @@ pub const FIND: i32 = 11
 pub const SHOW_TRASH: i32 = 12
 pub const SPACES: i32 = 400
 pub const SPACE_ALL: i32 = 401
+/// How a part of the sidebar is sorted, and the pages left out of the path at the top, counted from `PATH`.
+pub const SORT_HAND: i32 = 410
+pub const SORT_EDIT: i32 = 411
+pub const PATH: i32 = 412
 pub const BACK: i32 = 13
 pub const SIGN_IN: i32 = 14
 pub const SIGN_OUT: i32 = 15

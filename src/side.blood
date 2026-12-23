@@ -1,0 +1,671 @@
+/// The sidebar under the pointer: dragging pages about, its width, and the menus of its rows.
+namespace potion.side
+
+pub enum Msg {
+    /// The right edge, which sets the width.
+    Edge { ev: ui.InputEvent }
+    /// A page is being dragged near the top or bottom of the list.
+    Nudge { n: u64 }
+    /// The pointer on a button that has a label.
+    Over { ev: ui.InputEvent, text: str, id: i32 }
+    /// The same for something that leads to a page.
+    Near { ev: ui.InputEvent, page: str }
+    Due { n: u64 }
+    /// The pages left out of the path at the top.
+    Hidden { x: f32, y: f32 }
+}
+
+pub const WIDE: f32 = 248.0
+priv const LEAST: f32 = 200.0
+priv const MOST: f32 = 480.0
+/// Room that is always left for the page.
+priv const PAGE: f32 = 520.0
+
+/// A page held by the pointer.
+pub struct Held { pub id: str, pub row: u64, pub x: f32, pub y: f32, pub moved: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Into, Line, Part }
+
+/// Where a dragged page would go: into a row, on a line between two, or to a part of the list.
+pub struct Aim { pub to: potion.push.Nest, pub parent: str = "", pub part: str = "", pub kind: Kind, pub row: u64, pub y: f32, pub deep: u64 = 0 }
+
+/// A move that can be undone. `was` and `now` are whole lists, when their order was set by the move.
+pub struct Step {
+    pub id: str
+    pub from: potion.push.Nest
+    pub to: potion.push.Nest
+    pub up_from: str = ""
+    pub up_to: str = ""
+    pub part: str = ""
+    pub was: Vec<str> = []
+    pub now: Vec<str> = []
+    /// What was open and how much had been typed, as a later edit is undone first.
+    pub mark: str = ""
+}
+
+@derive(std.Json)
+pub struct Kept { pub width: f64 = 248.0, pub hand: Vec<str> = [] }
+
+pub struct Rail {
+    pub width: f32 = WIDE
+    /// Parts of the list whose order was set by hand.
+    pub hand: Vec<str> = []
+    /// Every page of a part, also those behind "View all".
+    pub full: Map<str, Vec<u64>> = Map.new()
+    pub held: Option<Held> = .None
+    pub aim: Option<Aim> = .None
+    pub at: (f32, f32) = nowhere()
+    nudges: u64 = 0
+    /// The row a page has been held over, and since when.
+    dwell: (u64, i64) = never()
+    pub done: Vec<Step> = []
+    pub undone: Vec<Step> = []
+    /// The edge being dragged: where it was taken hold of, and the width then.
+    pub edge: Option<(f32, f32)> = .None
+    pub near_edge: bool = false
+    due: bool = false
+}
+priv fn nowhere() -> (f32, f32) { (-1000.0, -1000.0) }
+priv fn never() -> (u64, i64) { (0, 0) }
+
+// ---- what is remembered between runs
+
+priv fn file(s: potion.app.State) -> str { "${s.lib.root}/.side.json" }
+
+pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(file(s))
+    let .Some(t) = text else { return }
+    let .Ok(k) = (try std.json.decode<Kept>(t)) else { return }
+    s.rail.width = std.num.min(std.num.max(k.width.to_f32(), LEAST), MOST)
+    s.rail.hand = k.hand.clone()
+}
+
+pub fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
+    if !s.rail.due || s.lib.root == "" { return }
+    s.rail.due = false
+    let _ = try std.sys.Fs.write_durable(file(s), std.json.encode(Kept { width: s.rail.width.to_f64(), hand: s.rail.hand.clone() }), .Ordered)
+}
+
+/// The width that is drawn: as it was set, or less in a small window.
+pub fn wide(s: potion.app.State) -> f32 { std.num.max(std.num.min(s.rail.width, s.w - PAGE), LEAST) }
+
+priv fn edge(mut s: potion.app.State, ev: ui.InputEvent) needs { std.sys.Fs } {
+    // Told from the left of the window, as the edge itself moves.
+    let x = ev.rect.x + ev.x
+    match ev.kind {
+        .Down { button, clicks } => if button is .Left { if clicks >= 2 { s.rail.width = WIDE; s.rail.due = true; s.rail.edge = .None; keep(mut s) } else { s.rail.edge = .Some((x, wide(s))) } }
+        .Move => {
+            s.cursor = .ResizeEW
+            s.rail.near_edge = true
+            if s.rail.edge is .Some((from, was)) { s.rail.width = std.num.max(std.num.min(was + x - from, std.num.min(MOST, s.w - PAGE)), LEAST); s.rail.due = true }
+        }
+        .Up { .. } | .Cancel => { s.rail.edge = .None; s.cursor = .Default; s.rail.near_edge = false; keep(mut s) }
+        .Leave => if s.rail.edge is .None { s.cursor = .Default; s.rail.near_edge = false }
+        _ => {}
+    }
+}
+
+// ---- the parts of a row
+
+@derive(Copy, Eq, Show)
+pub enum Zone { None, Row, Arrow, More, Plus }
+
+/// The left edge of the buttons at the right of a row: "…" and "+".
+pub fn more_x(s: potion.app.State, i: u64) -> f32 { wide(s) - (if has_plus(s, i) { 58.0 } else { 34.0 }) }
+pub fn plus_x(s: potion.app.State) -> f32 { wide(s) - 34.0 }
+
+pub fn has_plus(s: potion.app.State, i: u64) -> bool { let r = s.rows[i]; if r.head != "" { r.part_menu() && potion.sync.on(s) && r.key.starts_with("private") } else { s.can_hold(r.note) } }
+pub fn has_more(s: potion.app.State, i: u64) -> bool { let r = s.rows[i]; r.head == "" || r.part_menu() }
+
+/// A heading of pages Notion can keep in an order set by hand.
+pub fn potion.app.Row.part_menu(r: potion.app.Row) -> bool { !r.more && (r.key.starts_with("private ") || r.key.starts_with("shared ")) }
+
+pub fn zone(s: potion.app.State, i: u64, x: f32) -> Zone {
+    if i >= s.rows.len() { return .None }
+    let r = s.rows[i]
+    if x < 6.0 || x > wide(s) - 6.0 || (r.head != "" && r.key == "") { return .None }
+    if has_plus(s, i) && x >= plus_x(s) - 1.0 { return .Plus }
+    if has_more(s, i) && x >= more_x(s, i) - 1.0 && x < more_x(s, i) + 23.0 { return .More }
+    let edge = 8.0 + r.deep.to_f32() * potion.app.STEP
+    if r.head == "" && r.kids && x >= edge && x < edge + 24.0 { return .Arrow }
+    .Row
+}
+
+// ---- where a page is and may go
+
+/// The pages or blocks beside each other at a place, by their ids in Notion.
+priv fn beside(s: potion.app.State, parent: str, n: potion.push.Nest) -> Vec<str> {
+    match n.within {
+        "private" => s.net.order.clone()
+        "shared" => s.net.shared.clone()
+        "stars" => s.net.stars.clone()
+        _ => {
+            let out: Vec<str> = []
+            if s.lib.live.get_view(parent) is .Some(p) { for b in p.blocks { if p.nodes.get_view(b.src) is .Some(k) { if k.up == n.up && !out.contains(b.src) { out.push(b.src.clone()) } } } }
+            out
+        }
+    }
+}
+
+/// The list with a page put at a place in it.
+pub fn placed(all: [str], id: str, n: potion.push.Nest) -> Vec<str> {
+    let out: Vec<str> = []
+    if n.first && n.before == "" && n.after == "" { out.push(id.clone()) }
+    for x in all {
+        if x == id { continue }
+        if x == n.before { out.push(id.clone()) }
+        out.push(x.clone())
+        if x == n.after && n.before == "" { out.push(id.clone()) }
+    }
+    if !out.contains(id) { out.push(id.clone()) }
+    out
+}
+
+/// Whether a page known here is in a workspace.
+priv fn from_space(s: potion.app.State, raw: str, space: str) -> bool { if s.lib.live.get_view(potion.notion.note_id(raw)) is .Some(x) { x.space == space } else { false } }
+
+/// Where in a list or a page something is now, by what is next to it.
+priv fn spot_in(s: potion.app.State, x: potion.notion.Item, parent: str, up: str, within: str) -> potion.push.Nest {
+    let n = potion.push.Nest { up: up.clone(), within: within.clone() }
+    let all = beside(s, parent, n)
+    if within != "block" { all.retain({ p => p == x.block.id || from_space(s, p, x.space) }) }
+    let .Some(k) = all.find_index({ p => p == x.block.id }) else { return n }
+    if k + 1 < all.len() { n.before = all[k + 1].clone() } else if k > 0 { n.after = all[k - 1].clone() }
+    n
+}
+
+/// Where a page is, or an empty place when that is nowhere a page can be dragged from.
+pub fn here(s: potion.app.State, x: potion.notion.Item) -> potion.push.Nest {
+    if x.block.within == "block" { return spot_in(s, x, x.parent, x.block.up, "block") }
+    if s.net.shared.contains(x.block.id) { return spot_in(s, x, "", "", "shared") }
+    if x.block.within == "space" && s.net.order.contains(x.block.id) { return spot_in(s, x, "", "", "private") }
+    potion.push.Nest {}
+}
+
+/// Whether one page is another, or somewhere inside it.
+pub fn inside(s: potion.app.State, id: str, of: str) -> bool {
+    let at = id.clone()
+    for _ in 0..100 {
+        if at == of { return true }
+        let .Some(i) = s.lib.index(at) else { return false }
+        at = s.lib.notes[i].parent.clone()
+        if at == "" { return false }
+    }
+    // A loop is no place to put anything.
+    true
+}
+
+/// Who sees a page: "private", "shared", "team", or empty when it isn't known.
+pub fn seen_by(s: potion.app.State, id: str) -> str {
+    let at = id.clone()
+    for _ in 0..100 {
+        let .Some(x) = s.lib.live.get_view(at) else { return "" }
+        if s.net.shared.contains(x.block.id) { return "shared" }
+        if x.block.within == "team" { return "team" }
+        if x.block.within == "space" { return if s.net.order.contains(x.block.id) { "private" } else { "" } }
+        if x.parent == "" { return "" }
+        at = x.parent.clone()
+    }
+    ""
+}
+
+/// Whether a page in the list can be taken hold of at all.
+pub fn loose(s: potion.app.State, i: u64) -> bool {
+    let m = s.lib.notes[i]
+    if m.trashed || s.trash || s.find.value.trim() != "" { return false }
+    if !m.notion { return true }
+    let .Some(x) = s.lib.live.get_view(m.id) else { return false }
+    potion.sync.on(s) && !x.simple && !x.fresh && !x.away && !x.dead && x.block.id != ""
+}
+
+/// Whether a page may be put inside another.
+pub fn may_hold(s: potion.app.State, id: str, into: str) -> bool {
+    let .Some(i) = s.lib.index(id) else { return false }
+    let .Some(k) = s.lib.index(into) else { return false }
+    let m = s.lib.notes[i]
+    let p = s.lib.notes[k]
+    if p.table || p.trashed || p.notion != m.notion || inside(s, into, id) { return false }
+    if !m.notion { return true }
+    let .Some(x) = s.lib.live.get_view(id) else { return false }
+    let .Some(y) = s.lib.live.get_view(into) else { return false }
+    // A row belongs to its database, with everything filled in there.
+    if x.block.within != "block" && x.block.within != "space" && x.block.within != "team" { return false }
+    x.space == y.space && !y.fresh && !y.away && !y.dead && !y.simple && !y.locked && y.block.id != ""
+}
+
+/// Whether a page may be at the top of a part of the list.
+priv fn may_top(s: potion.app.State, id: str, part: str) -> bool {
+    let .Some(i) = s.lib.index(id) else { return false }
+    let m = s.lib.notes[i]
+    if part == "mac" { return !m.notion && m.parent != "" }
+    if !m.notion { return false }
+    let .Some(x) = s.lib.live.get_view(id) else { return false }
+    if part != "favorites" && !part.ends_with(x.space) { return false }
+    if potion.sync.view_of(s, x.space) == "" { return false }
+    if part == "favorites" { return true }
+    // Notion decides what is shared by who may see it, so a page can only change places there.
+    if part.starts_with("shared ") { return s.net.shared.contains(x.block.id) }
+    if s.net.shared.contains(x.block.id) { return false }
+    if x.block.within == "space" { return s.net.order.contains(x.block.id) }
+    if x.block.within != "block" { return false }
+    // A database in the middle of a page needs that page.
+    if m.table { if s.lib.live.get_view(x.parent) is .Some(p) { if p.nodes.get_view(x.block.id) is .Some(n) { return n.wire == "collection_view_page" } }; return false }
+    true
+}
+
+priv fn within_of(part: str) -> str { if part == "favorites" { "stars" } else if part.starts_with("shared ") { "shared" } else if part == "mac" { "mac" } else { "private" } }
+
+/// The row a row is in, in the same part of the list.
+priv fn holder(s: potion.app.State, i: u64) -> Option<u64> {
+    let deep = s.rows[i].deep
+    if deep == 0 { return .None }
+    let k = i
+    while k > 0 { k -= 1; if s.rows[k].head != "" { return .None }; if s.rows[k].deep + 1 == deep { return .Some(k) } }
+    .None
+}
+
+/// The place just before or after a row, among the pages it is with.
+priv fn by_row(s: potion.app.State, id: str, i: u64, after: bool) -> Option<Aim> {
+    let r = s.rows[i]
+    let m = s.lib.notes[r.note]
+    let y = r.y + (if after { r.h } else { 0.0 })
+    if holder(s, i) is .Some(k) {
+        let p = s.lib.notes[s.rows[k].note]
+        // The order of pages in a page on this Mac is that of the links in its text.
+        if !m.notion || !may_hold(s, id, p.id) { return .None }
+        let .Some(x) = s.lib.live.get_view(m.id) else { return .None }
+        if x.block.within != "block" { return .None }
+        let n = potion.push.Nest { up: x.block.up.clone(), within: "block" }
+        if after { n.after = x.block.id.clone() } else { n.before = x.block.id.clone() }
+        return .Some(Aim { to: n, parent: p.id.clone(), part: r.key.clone(), kind: .Line, row: i, y, deep: r.deep })
+    }
+    if !may_top(s, id, r.key) { return .None }
+    let within = within_of(r.key)
+    let head = head_of(s, i)
+    if within == "mac" { return .Some(Aim { to: potion.push.Nest { within }, part: r.key.clone(), kind: .Part, row: head, y: s.rows[head].y }) }
+    let .Some(x) = s.lib.live.get_view(m.id) else { return .None }
+    let .Some(me) = s.lib.live.get_view(id) else { return .None }
+    // A page that joins a list sorted by edits goes where its last edit puts it, so no line is promised.
+    let joins = within != "stars" && !s.rail.hand.contains(r.key) && here(s, me).within != within
+    if joins { return .Some(Aim { to: potion.push.Nest { within, first: true }, part: r.key.clone(), kind: .Part, row: head, y: s.rows[head].y }) }
+    if x.space != me.space || !beside(s, "", potion.push.Nest { within: within.clone() }).contains(x.block.id) { return .None }
+    let n = potion.push.Nest { within }
+    if after { n.after = x.block.id.clone() } else { n.before = x.block.id.clone() }
+    .Some(Aim { to: n, part: r.key.clone(), kind: .Line, row: i, y, deep: 0 })
+}
+
+priv fn head_of(s: potion.app.State, i: u64) -> u64 { let k = i; while k > 0 && (s.rows[k].head == "" || s.rows[k].more) { k -= 1 }; k }
+
+priv fn into_row(s: potion.app.State, id: str, i: u64, first: bool) -> Option<Aim> {
+    let r = s.rows[i]
+    let m = s.lib.notes[r.note]
+    if !may_hold(s, id, m.id) { return .None }
+    let n = potion.push.Nest { within: if m.notion { "block" } else { "mac" }, first }
+    if s.lib.live.get_view(m.id) is .Some(x) { n.up = x.block.id.clone() }
+    .Some(Aim { to: n, parent: m.id.clone(), part: r.key.clone(), kind: if first { .Line } else { .Into }, row: i, y: r.y + r.h, deep: r.deep + (if first { 1u64 } else { 0 }) })
+}
+
+/// Where a page let go at a point would go, if anywhere.
+pub fn aim(s: potion.app.State, id: str, x: f32, y: f32) -> Option<Aim> {
+    if x < -30.0 || x > wide(s) + 30.0 || y < 0.0 || y > s.side_view_h() { return .None }
+    let at = y + s.side_scroll
+    let .Some(i) = s.rows.find_index({ r => at >= r.y && at < r.y + r.h }) else { return .None }
+    let r = s.rows[i]
+    if r.head != "" {
+        if r.more || r.key == "" || !may_top(s, id, r.key) { return .None }
+        return .Some(Aim { to: potion.push.Nest { within: within_of(r.key), first: true }, part: r.key.clone(), kind: .Part, row: i, y: r.y })
+    }
+    let t = at - r.y
+    let into = into_row(s, id, i, false)
+    let cut: f32 = if into is .None { r.h / 2.0 } else { 8.0 }
+    if t < cut { return by_row(s, id, i, false) }
+    if t < r.h - cut { return into }
+    // Under a page that is open is the first place in it.
+    if r.kids && r.unfolded { return into_row(s, id, i, true) }
+    // After the last page in a page, how far left the pointer is tells which page it goes after.
+    let next: u64 = if i + 1 < s.rows.len() && s.rows[i + 1].head == "" { s.rows[i + 1].deep } else { 0 }
+    let k = i
+    while s.rows[k].deep > next && x < 14.0 + s.rows[k].deep.to_f32() * potion.app.STEP { if holder(s, k) is .Some(up) { k = up } else { break } }
+    let .Some(a) = by_row(s, id, k, true) else { return .None }
+    if a.kind == .Line { a.y = r.y + r.h }
+    .Some(a)
+}
+
+/// Whether a page would end up where it already is.
+priv fn same(s: potion.app.State, id: str, a: Aim) -> bool {
+    if s.lib.index(id) is .Some(i) { if !s.lib.notes[i].notion { return s.lib.notes[i].parent == a.parent } }
+    let .Some(x) = s.lib.live.get_view(id) else { return true }
+    if a.to.within == "block" && (x.block.within != "block" || x.block.up != a.to.up) { return false }
+    let all = beside(s, a.parent, a.to)
+    // Going to a whole part of the list changes nothing for a page that is in it.
+    if a.kind == .Part { return all.contains(x.block.id) }
+    all.contains(x.block.id) && placed(all, x.block.id, a.to) == all
+}
+
+// ---- moving
+
+priv fn stamp(s: potion.app.State) -> str { "${s.open} ${s.ed.edits} ${s.desk.edits}" }
+
+/// The pages of a part of the list in the order they are shown, by their ids in Notion.
+priv fn shown_order(s: potion.app.State, part: str, within: str) -> Vec<str> {
+    let known = beside(s, "", potion.push.Nest { within: within.clone() })
+    let out: Vec<str> = []
+    for i in s.rail.full.lookup(part) ?? [] { if s.lib.live.get_view(s.lib.notes[i].id) is .Some(x) { if known.contains(x.block.id) { out.push(x.block.id.clone()) } } }
+    out
+}
+
+/// Sets the order of one of the lists here, keeping pages it doesn't name after those it does.
+priv fn reorder(mut s: potion.app.State, within: str, ids: [str]) {
+    let old = beside(s, "", potion.push.Nest { within: within.clone() })
+    let out: Vec<str> = []
+    for x in ids { out.push(x.clone()) }
+    for x in old { if !out.contains(x) { out.push(x.clone()) } }
+    relist(mut s, within, move out)
+}
+
+priv fn relist(mut s: potion.app.State, within: str, move all: Vec<str>) { match within { "private" => s.net.order = move all, "shared" => s.net.shared = move all, "stars" => s.net.stars = move all, _ => {} } }
+
+/// Puts a page somewhere, here and in Notion. `parent` is the note it goes into.
+priv fn put(mut s: potion.app.State, id: str, parent: str, n: potion.push.Nest) -> bool needs { std.sys.Fs } {
+    let .Some(i) = s.lib.index(id) else { return false }
+    if !s.lib.notes[i].notion {
+        let was = s.lib.notes[i].parent.clone()
+        s.lib.notes[i].parent = parent.clone()
+        if s.lib.notes[i].seen_at != 0 { if (try s.lib.rewrite(i)) is .Err(e) { s.lib.notes[i].parent = was; s.notice = "Couldn’t move this page: ${e.kind}."; return false } }
+        return true
+    }
+    let .Some(x) = s.lib.live.lookup(id) else { return false }
+    let view_id = potion.sync.view_of(s, x.space)
+    let raw = x.block.id.clone()
+    let space = x.space.clone()
+    // Sent for no page in particular: if Notion refuses, there are no words to keep a copy of.
+    if n.within == "none" {
+        potion.sync.send(mut s, "", space, [potion.push.favor(view_id, space, raw, false)])
+        s.net.stars.retain({ p => p != raw })
+        s.lib.notes[i].pinned = false
+        return true
+    }
+    let ops = potion.push.carry(x, n, view_id, s.net.user)
+    let was = x.block.clone()
+    let old = x.parent.clone()
+    if n.within == "stars" || n.within == "shared" || (n.within == "private" && was.within == "space") {
+        relist(mut s, n.within, placed(beside(s, "", n), raw, n))
+        if n.within == "stars" { s.lib.notes[i].pinned = true }
+        potion.sync.send(mut s, "", space, move ops)
+        return true
+    }
+    let top = n.within == "private"
+    x.block.up = if top { space.clone() } else { n.up.clone() }
+    x.block.within = if top { "space" } else { "block" }
+    x.parent = parent.clone()
+    s.lib.notes[i].parent = parent.clone()
+    s.lib.put_live(move x)
+    if top { relist(mut s, "private", placed(s.net.order, raw, n)) } else { s.net.order.retain({ p => p != raw }) }
+    // The list shows the pages in a page in the order it links to them.
+    if s.lib.index(old) is .Some(k) { let left = s.lib.notes[k].links.clone(); left.retain({ p => p != id }); s.lib.notes[k].links = move left }
+    if s.lib.index(parent) is .Some(k) {
+        let near = potion.push.Nest { before: if n.before == "" { "" } else { potion.notion.note_id(n.before) }, after: if n.after == "" { "" } else { potion.notion.note_id(n.after) }, first: n.first }
+        s.lib.notes[k].links = placed(s.lib.notes[k].links, id, near)
+    }
+    potion.sync.send(mut s, "", space, move ops)
+    potion.sync.recheck(mut s, "block", raw, space)
+    if was.within == "block" { potion.sync.recheck(mut s, "block", was.up, space) }
+    true
+}
+
+/// Lets go of a page over a place in the list.
+pub fn drop(mut s: potion.app.State, id: str, a: Aim) needs { std.sys.Fs, potion.mac.Mac } {
+    if same(s, id, a) { return }
+    let .Some(i) = s.lib.index(id) else { return }
+    let name = s.title_of(i)
+    // What was typed goes first, so that it can't cross the move.
+    let _ = s.save()
+    let step = Step { id: id.clone(), from: potion.push.Nest { within: "mac" }, to: a.to.clone(), up_from: s.lib.notes[i].parent.clone(), up_to: a.parent.clone() }
+    if s.lib.live.get_view(id) is .Some(x) {
+        step.from = if a.to.within == "stars" { if s.net.stars.contains(x.block.id) { spot_in(s, x, "", "", "stars") } else { potion.push.Nest { within: "none" } } } else { here(s, x) }
+        let space = x.space.clone()
+        let raw = x.block.id.clone()
+        let who = seen_by(s, id)
+        if a.to.within == "block" {
+            let then = seen_by(s, a.parent)
+            let to = if s.lib.index(a.parent) is .Some(k) { s.title_of(k) } else { "" }
+            if who == "private" && then != "private" && !potion.mac.Mac.confirm("Move “$name” into “$to”?", "Everyone who can see “$to” will be able to see this page too.", "Move") { return }
+        }
+        if a.to.within == "private" && who != "private" && !potion.mac.Mac.confirm("Make “$name” private?", "Only you will be able to open this page.", "Make Private") { return }
+        // Putting a page somewhere in a list that is sorted by edits stops that.
+        if a.kind == .Line && (a.to.within == "private" || a.to.within == "shared") && !s.rail.hand.contains(a.part) {
+            let part = if a.to.within == "private" { "Private" } else { "Shared" }
+            if !potion.mac.Mac.confirm("Switch to manual order?", "$part is sorted by last edited now. Any order you set for it in Notion before is replaced.", "Switch to Manual") { return }
+            step.part = a.part.clone()
+            step.was = beside(s, "", a.to)
+            step.was.retain({ p => from_space(s, p, space) })
+            step.now = placed(shown_order(s, a.part, a.to.within), raw, a.to)
+        }
+    }
+    if a.kind == .Into && a.parent != "" { let _ = s.tree.put(a.parent.clone(), true) }
+    if go(mut s, step, true) {
+        step.mark = stamp(s)
+        s.rail.done.push(move step)
+        if s.rail.done.len() > 50 { let _ = s.rail.done.try_remove(0) }
+        s.rail.undone.clear()
+    } else { potion.mac.Mac.beep() }
+    s.list()
+}
+
+/// Makes a move, or takes it back.
+priv fn go(mut s: potion.app.State, t: Step, ahead: bool) -> bool needs { std.sys.Fs } {
+    if t.part == "" { return put(mut s, t.id, if ahead { t.up_to } else { t.up_from }, if ahead { t.to } else { t.from }) }
+    let .Some(x) = s.lib.live.get_view(t.id) else { return false }
+    let space = x.space.clone()
+    let ids = if ahead { t.now.clone() } else { t.was.clone() }
+    potion.sync.send(mut s, "", space, potion.push.list_all(potion.sync.view_of(s, space), space, t.to.within, ids))
+    reorder(mut s, t.to.within, ids)
+    by_hand(mut s, t.part, ahead)
+    true
+}
+
+pub fn by_hand(mut s: potion.app.State, part: str, on: bool) {
+    s.rail.hand.retain({ p => p != part })
+    if on { s.rail.hand.push(part.clone()) }
+    s.rail.due = true
+}
+
+/// Whether the page is still where a move left it.
+priv fn stands(s: potion.app.State, t: Step, ahead: bool) -> bool {
+    let .Some(i) = s.lib.index(t.id) else { return false }
+    if s.lib.notes[i].trashed { return false }
+    let n = if ahead { t.from } else { t.to }
+    let up = if ahead { t.up_from } else { t.up_to }
+    let next = if ahead { t.up_to } else { t.up_from }
+    // Where it goes back to can have been moved into it since.
+    if next != "" && (inside(s, next, t.id) || s.lib.index(next) is .None) { return false }
+    if !s.lib.notes[i].notion { return s.lib.notes[i].parent == up }
+    if !potion.sync.on(s) { return false }
+    let .Some(x) = s.lib.live.get_view(t.id) else { return false }
+    match n.within {
+        "stars" => s.net.stars.contains(x.block.id)
+        "none" => !s.net.stars.contains(x.block.id)
+        "block" => x.parent == up
+        "private" => x.block.within == "space"
+        _ => true
+    }
+}
+
+/// Undoes or redoes a move, when that is what was done last.
+pub fn undo(mut s: potion.app.State, back: bool) -> bool needs { std.sys.Fs } {
+    if s.edit is .Some(_) { return false }
+    let from = if back { std.mem.take(mut s.rail.done) } else { std.mem.take(mut s.rail.undone) }
+    let due = !from.is_empty() && (from[from.len() - 1].mark == stamp(s) || (!from[from.len() - 1].mark.starts_with("${s.open} ") && s.ed.depth() == 0 && s.desk.edits == 0))
+    let one: Option<Step> = if due { from.try_pop() } else { .None }
+    if back { s.rail.done = move from } else { s.rail.undone = move from }
+    let .Some(t) = one else { return false }
+    if !stands(s, t, !back) || !go(mut s, t, !back) { return false }
+    t.mark = stamp(s)
+    if back { s.rail.undone.push(move t) } else { s.rail.done.push(move t) }
+    s.list()
+    true
+}
+
+// ---- the pointer
+
+/// Follows a held page: notes where it would go, and scrolls near the ends of the list.
+priv fn follow(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) {
+    let .Some(h) = s.rail.held.clone() else { return }
+    let (x, y) = s.rail.at
+    s.rail.aim = aim(s, h.id, x, y)
+    if s.rail.aim is .Some(a) { if a.kind == .Into { if s.rail.dwell.0 != a.row { s.rail.dwell = (a.row, s.now.ns) } } else { s.rail.dwell = (0, 0) } } else { s.rail.dwell = (0, 0) }
+    if pull(s) != 0.0 || s.rail.dwell.1 != 0 { s.rail.nudges += 1; c.after(std.time.millis(30), .Rail { m: .Nudge { n: s.rail.nudges } }) }
+}
+
+/// How far to scroll at once with a page held near an end of the list.
+priv fn pull(s: potion.app.State) -> f32 {
+    let y = s.rail.at.1
+    let view = s.side_view_h()
+    if y < 24.0 && s.side_scroll > 0.0 { std.num.max((y - 24.0) / 3.0, -14.0) }
+    else if y > view - 24.0 && s.side_scroll < s.rows_h - view { std.num.min((y - view + 24.0) / 3.0, 14.0) } else { 0.0 }
+}
+
+priv fn nudge(mut s: potion.app.State, n: u64, mut c: ui.Cmds<potion.app.Msg>) {
+    if n != s.rail.nudges || s.rail.held is .None { return }
+    s.side_scroll = potion.app.clamp(s.side_scroll + pull(s), s.rows_h - s.side_view_h())
+    // A closed page opens when something is held over it for a while.
+    let (row, since) = s.rail.dwell
+    if since != 0 && s.now.ns - since > 700_000_000 && row < s.rows.len() && s.rows[row].kids && !s.rows[row].unfolded {
+        let _ = s.tree.put(s.lib.notes[s.rows[row].note].id.clone(), true)
+        s.list()
+    }
+    follow(mut s, mut c)
+}
+
+priv fn hover(mut s: potion.app.State, x: f32, y: f32, mut c: ui.Cmds<potion.app.Msg>) {
+    s.side_x = x
+    s.side_hover = s.any_at(y)
+    let on = if s.side_hover is .Some(i) { zone(s, i, x) } else { Zone.None }
+    s.cursor = if on == .None { .Default } else { .Pointer }
+    let .Some(i) = s.side_hover else { potion.tips.away(mut s); return }
+    let r = s.rows[i]
+    let top = potion.app.BAR + 42.0 + r.y - s.side_scroll + (r.h - 22.0) / 2.0
+    match on {
+        .More => { let t = if r.head != "" { "Change the order" } else if s.trash { "Restore or delete" } else { "Delete, duplicate and more" }; let at = ui.Rect.new(more_x(s, i), top, 22.0, 22.0); potion.tips.over(mut s, t, 0, at, mut c) }
+        .Plus => { let t = if r.head != "" { "Add a page" } else { "Add a page inside" }; let at = ui.Rect.new(plus_x(s), top, 22.0, 22.0); potion.tips.over(mut s, t, 0, at, mut c) }
+        .Arrow => { let t = if r.unfolded { "Close" } else { "Open" }; let at = ui.Rect.new(12.0 + r.deep.to_f32() * potion.app.STEP, top, 22.0, 22.0); potion.tips.over(mut s, t, 0, at, mut c) }
+        _ => potion.tips.away(mut s)
+    }
+}
+
+/// The menu of a page in the list, from "…" or a right click.
+priv fn row_menu(mut s: potion.app.State, i: u64, x: f32, y: f32, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let m = s.lib.notes[s.rows[i].note].clone()
+    let got = potion.mac.Mac.menu(potion.cmd.note_menu(m.pinned, m.trashed, m.table, m.notion, s.lib.live.get_view(m.id) is .Some(q) && q.locked), x, y)
+    if got == potion.cmd.SUBPAGE { new_inside(mut s, m.id, mut c) } else if got != 0 { s.note_command(got, m.id) }
+}
+
+priv fn new_inside(mut s: potion.app.State, id: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    s.show(id)
+    if s.open != id { return }
+    let end = s.ed.end()
+    s.ed.go(end, false)
+    s.run(potion.cmd.SUBPAGE, mut c)
+}
+
+/// The menu of a part of the list: how it is sorted.
+priv fn part_menu(mut s: potion.app.State, i: u64, x: f32, y: f32) needs { potion.mac.Mac } {
+    let part = s.rows[i].key.clone()
+    let hand = s.rail.hand.contains(part)
+    let spec: str = ""
+    potion.cmd.line(mut spec, potion.cmd.SORT_HAND, if hand { "c" } else { "" }, "", "Manual Order", "")
+    potion.cmd.line(mut spec, potion.cmd.SORT_EDIT, if hand { "" } else { "c" }, "", "Last Edited First", "")
+    let got = potion.mac.Mac.menu(spec, x, y)
+    if got == potion.cmd.SORT_HAND { by_hand(mut s, part, true) } else if got == potion.cmd.SORT_EDIT { by_hand(mut s, part, false) }
+    s.list()
+}
+
+priv fn press(mut s: potion.app.State, ev: ui.InputEvent, left: bool, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(i) = s.any_at(ev.y) else { return }
+    let r = s.rows[i].clone()
+    let on = zone(s, i, ev.x)
+    // A menu opens under its button.
+    let under = potion.app.BAR + 42.0 + r.y - s.side_scroll + r.h - 2.0
+    if on == .None { return }
+    if r.head != "" {
+        if r.part_menu() && (on == .More || !left) { let x = if left { more_x(s, i) } else { ev.x }; part_menu(mut s, i, x, if left { under } else { potion.app.BAR + 42.0 + ev.y }); return }
+        if !left { return }
+        if on == .Plus { let space = r.key["private ".len()..].clone(); if potion.sync.home(s) != space && potion.sync.shown(s) != "" { potion.sync.choose(mut s, space) }; s.make(false, mut c); return }
+        if r.more { let _ = s.whole.put(r.key, r.head == "View all") } else { let _ = s.shut.put(r.key, r.unfolded) }
+        s.list()
+        return
+    }
+    let id = s.lib.notes[r.note].id.clone()
+    if !left { row_menu(mut s, i, ev.x, potion.app.BAR + 42.0 + ev.y, mut c); return }
+    match on {
+        .Arrow => { let _ = s.tree.put(id, !r.unfolded); s.list() }
+        .More => row_menu(mut s, i, more_x(s, i), under, mut c)
+        .Plus => new_inside(mut s, id, mut c)
+        // It opens when the button comes up again, as it may be dragged instead.
+        _ => { s.rail.held = .Some(Held { id, row: i, x: ev.x, y: ev.y }); s.rail.at = (ev.x, ev.y) }
+    }
+}
+
+/// Lets go of what is held without moving it.
+pub fn let_go(mut s: potion.app.State) { s.rail.held = .None; s.rail.aim = .None; s.rail.dwell = (0, 0); s.rail.nudges += 1 }
+
+pub fn dragging(s: potion.app.State) -> bool { if s.rail.held is .Some(h) { h.moved } else { false } }
+
+pub fn input(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    match ev.kind {
+        .Wheel { dy, .. } => {
+            s.side_scroll = potion.app.clamp(s.side_scroll + dy, s.rows_h - s.side_view_h())
+            if dragging(s) { follow(mut s, mut c) } else { hover(mut s, ev.x, ev.y, mut c) }
+        }
+        .Move => {
+            let .Some(h) = s.rail.held.clone() else { hover(mut s, ev.x, ev.y, mut c); return }
+            s.rail.at = (ev.x, ev.y)
+            if !h.moved {
+                if std.f32.abs(ev.x - h.x) < 5.0 && std.f32.abs(ev.y - h.y) < 5.0 { return }
+                let .Some(i) = s.lib.index(h.id) else { let_go(mut s); return }
+                if !loose(s, i) { return }
+                h.moved = true
+                s.rail.held = .Some(move h)
+                s.side_hover = .None
+                s.cursor = .Default
+                potion.tips.away(mut s)
+            }
+            follow(mut s, mut c)
+        }
+        .Leave => { s.side_hover = .None; s.cursor = .Default; potion.tips.away(mut s) }
+        .Cancel => let_go(mut s)
+        .Focus => { s.typing = false; s.finding = false }
+        .Down { button, .. } => { potion.tips.hush(mut s); let_go(mut s); press(mut s, ev, button is .Left, mut c) }
+        .Up { .. } => {
+            let .Some(h) = s.rail.held.clone() else { return }
+            let to: Option<Aim> = if h.moved { aim(s, h.id, ev.x, ev.y) } else { .None }
+            let_go(mut s)
+            if to is .Some(a) { drop(mut s, h.id, a) }
+            if h.moved { hover(mut s, ev.x, ev.y, mut c); return }
+            s.side_at = h.row
+            if ev.mods.cmd { potion.strip.aside(mut s, h.id) } else { s.show(h.id) }
+        }
+        .Key { key, .. } => match key {
+            .Escape if dragging(s) => let_go(mut s)
+            .Up => s.step_note(false)
+            .Down => s.step_note(true)
+            .Enter => if s.open != "" { s.focus_body(mut c) }
+            .Right | .Left => { let id = s.open.clone(); let _ = s.tree.put(id, key is .Right); s.list() }
+            .Backspace | .Delete => { let id = s.open.clone(); s.note_command(if s.trash { potion.cmd.ERASE } else { potion.cmd.TRASH }, id) }
+            _ => {}
+        }
+        _ => {}
+    }
+}
+
+pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    match move m {
+        .Edge { ev } => { let was = wide(s); edge(mut s, ev); if wide(s) != was { s.arrange() } }
+        .Nudge { n } => nudge(mut s, n, mut c)
+        .Over { ev, text, id } => potion.tips.feel(mut s, ev, text, id, "", mut c)
+        .Near { ev, page } => potion.tips.feel(mut s, ev, "", 0, page, mut c)
+        .Due { n } => potion.tips.due(mut s, n)
+        .Hidden { x, y } => potion.tips.hidden(mut s, x, y, mut c)
+    }
+}

@@ -4,7 +4,6 @@ namespace potion.app
 pub const BAR: f32 = 52.0
 /// The way to the open page and its buttons, under the tabs.
 pub const CRUMBS: f32 = 44.0
-pub const SIDE: f32 = 248.0
 pub const COVER: f32 = 190.0
 pub const ICON: f32 = 68.0
 /// Shape of the cover band that is cut from a picture: height over width.
@@ -36,13 +35,16 @@ pub enum Msg {
     Cmd { id: i32 }
     /// Quick find, tabs, comments and the rest of `around.blood`.
     Around { m: potion.around.Msg }
+    /// The sidebar's edge and what is dragged in it, and hover labels.
+    Rail { m: potion.side.Msg }
     Dismiss
     Tick
     Wake
     Quit
 }
 
-/// One line of the list: a heading, or a page, `deep` levels down, with pages of its own or not.
+/// One line of the list: a heading, or a page, `deep` levels down, with pages of its own or not. `key` is the
+/// part of the list it is in.
 pub struct Row { pub head: str = "", pub key: str = "", pub more: bool = false, pub note: u64 = 0, pub y: f32 = 0.0, pub h: f32 = 0.0, pub deep: u64 = 0, pub kids: bool = false, pub unfolded: bool = false }
 
 /// A picture the window has, and its size.
@@ -111,7 +113,9 @@ pub struct State {
     pub side_hover: Option<u64> = .None
     pub side_x: f32 = 0.0
     /// The line last picked, as a page can be listed twice.
-    side_at: u64 = 0
+    pub side_at: u64 = 0
+    pub rail: potion.side.Rail = potion.side.Rail {}
+    pub tips: potion.tips.Tips = potion.tips.Tips {}
     /// Pages unfolded in the list, and toggles opened in pages.
     pub tree: Map<str, bool> = Map.new()
     /// Parts of the list that are folded away, and those showing every page.
@@ -184,7 +188,7 @@ impl std.Default for Drag { fn default() -> Drag { .None } }
 
 // ---- questions the view asks too
 
-pub fn State.side_w(s: State) -> f32 { if s.side { SIDE } else { 0.0 } }
+pub fn State.side_w(s: State) -> f32 { if s.side { potion.side.wide(s) } else { 0.0 } }
 pub fn State.body_w(s: State) -> f32 { std.num.max(s.w - s.side_w() - potion.around.wide(s), 100.0) }
 pub fn State.body_h(s: State) -> f32 { std.num.max(s.h - s.top_h(), 50.0) }
 /// Height of everything above the page.
@@ -281,6 +285,7 @@ pub fn State.pos_at(s: State, x: f32, y: f32) -> potion.doc.Pos needs { potion.l
 pub fn State.list(mut s: State) {
     let query = s.find.value.trim()
     let rows: Vec<Row> = []
+    let full = Map.new<str, Vec<u64>>()
     s.pics_due = true
     if query != "" || s.trash {
         if s.trash && query == "" { rows.push(Row { head: "Trash" }) }
@@ -302,7 +307,7 @@ pub fn State.list(mut s: State) {
         let place = Map.new<u64, u64>()
         for i in pinned { let _ = place.put(i, if s.lib.live.get_view(s.lib.notes[i].id) is .Some(x) { s.net.stars.find_index({ p => p == x.block.id }) ?? 1_000_000 } else { 1_000_000 }) }
         pinned.sort_by({ a, b => let x = place.lookup(a) ?? 0; let y = place.lookup(b) ?? 0; if x < y { .Less } else if x > y { .Greater } else { .Equal } })
-        s.section(mut rows, kids, "favorites", "Favorites", pinned)
+        s.section(mut rows, mut full, kids, "favorites", "Favorites", pinned)
         // Newest edit first, as Notion has them.
         let tops = s.lib.listed("", false)
         for k in 0..s.net.spaces.len() {
@@ -316,21 +321,22 @@ pub fn State.list(mut s: State) {
                 if x.space != space || x.simple { continue }
                 if s.net.shared.contains(x.block.id) { shared.push(i) } else if s.net.order.contains(x.block.id) { mine.push(i) } else { others.push(i) }
             }
-            by_edit(s, mut mine)
+            // Or as they were put by hand.
+            if s.rail.hand.contains("private $space") { by_list(s, mut mine, s.net.order) } else { by_edit(s, mut mine) }
             by_edit(s, mut others)
-            by_edit(s, mut shared)
+            if s.rail.hand.contains("shared $space") { by_list(s, mut shared, s.net.shared) } else { by_edit(s, mut shared) }
             // Pages Notion's own list leaves out come last.
             for i in others { mine.push(i) }
             let name = if k < s.net.names.len() && s.net.names[k] != "" { s.net.names[k].clone() } else { "Notion" }
-            s.section(mut rows, kids, "private $space", if only != "" { "Private" } else { name.clone() }, mine)
-            s.section(mut rows, kids, "shared $space", if only != "" { "Shared" } else { "$name · Shared" }, shared)
+            s.section(mut rows, mut full, kids, "private $space", if only != "" { "Private" } else { name.clone() }, mine)
+            s.section(mut rows, mut full, kids, "shared $space", if only != "" { "Shared" } else { "$name · Shared" }, shared)
         }
         let rest: Vec<u64> = []
         for i in tops {
             let known = if s.lib.live.get_view(s.lib.notes[i].id) is .Some(x) { s.net.spaces.contains(x.space) || x.simple } else { false }
             if !known { rest.push(i) }
         }
-        s.section(mut rows, kids, "mac", if s.net.spaces.is_empty() { "Pages" } else { "On this Mac" }, rest)
+        s.section(mut rows, mut full, kids, "mac", if s.net.spaces.is_empty() { "Pages" } else { "On this Mac" }, rest)
     }
     let y: f32 = 2.0
     for r in mut rows {
@@ -341,6 +347,7 @@ pub fn State.list(mut s: State) {
         y += r.h
     }
     s.rows = move rows
+    s.rail.full = move full
     s.rows_h = y + 8.0
     let view = s.side_view_h()
     s.side_scroll = clamp(s.side_scroll, s.rows_h - view)
@@ -360,27 +367,35 @@ priv fn by_edit(s: State, mut ids: Vec<u64>) {
     })
 }
 
+/// In the order of one of the sidebar's own lists.
+priv fn by_list(s: State, mut ids: Vec<u64>, order: [str]) {
+    let place = Map.new<u64, u64>()
+    for i in ids { let _ = place.put(i, if s.lib.live.get_view(s.lib.notes[i].id) is .Some(x) { order.find_index({ p => p == x.block.id }) ?? 1_000_000 } else { 1_000_000 }) }
+    ids.sort_by({ a, b => let x = place.lookup(a) ?? 0; let y = place.lookup(b) ?? 0; if x < y { .Less } else if x > y { .Greater } else { .Equal } })
+}
+
 /// How many pages a part of the list shows before "View all".
 pub const FEW: u64 = 10
 
 /// One part of the list: its name, its first few pages, and the way to the rest.
-priv fn State.section(s: State, mut rows: Vec<Row>, kids: Map<str, Vec<u64>>, key: str, name: str, ids: [u64]) {
+priv fn State.section(s: State, mut rows: Vec<Row>, mut full: Map<str, Vec<u64>>, kids: Map<str, Vec<u64>>, key: str, name: str, ids: [u64]) {
     if ids.is_empty() { return }
+    let _ = full.put(key.clone(), ids.to_vec())
     let shut = s.shut.lookup(key) ?? false
     rows.push(Row { head: name.clone(), key: key.clone(), unfolded: !shut })
     if shut { return }
     let whole = s.whole.lookup(key) ?? false
-    for n in 0..ids.len() { if whole || n < FEW { s.branch(mut rows, kids, ids[n], 0) } }
+    for n in 0..ids.len() { if whole || n < FEW { s.branch(mut rows, kids, key, ids[n], 0) } }
     if ids.len() > FEW { rows.push(Row { head: if whole { "Show less" } else { "View all" }, key: key.clone(), more: true }) }
 }
 
 /// Adds a page to the list, and the pages in it when it is unfolded.
-priv fn State.branch(s: State, mut rows: Vec<Row>, kids: Map<str, Vec<u64>>, i: u64, deep: u64) {
+priv fn State.branch(s: State, mut rows: Vec<Row>, kids: Map<str, Vec<u64>>, key: str, i: u64, deep: u64) {
     let m = s.lib.notes[i]
     // Rows of a database are in the database, not in the list.
     let mine = if m.table || deep > 10 { [] } else { kids.lookup(m.id) ?? [] }
     let unfolded = s.tree.lookup(m.id) ?? false
-    rows.push(Row { note: i, deep, kids: !mine.is_empty(), unfolded })
+    rows.push(Row { key: key.clone(), note: i, deep, kids: !mine.is_empty(), unfolded })
     if !unfolded { return }
     // In the order the page has them, then by name.
     let place = Map.new<str, u64>()
@@ -388,7 +403,7 @@ priv fn State.branch(s: State, mut rows: Vec<Row>, kids: Map<str, Vec<u64>>, i: 
     let order: Vec<(u64, str, u64)> = []
     for k in mine { order.push((place.lookup(s.lib.notes[k].id) ?? 1_000_000, s.lib.notes[k].title.clone(), k)) }
     order.sort_by({ a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else { std.text.cmp(a.1, b.1) } })
-    for (_n, _t, k) in order { s.branch(mut rows, kids, k, deep + 1) }
+    for (_n, _t, k) in order { s.branch(mut rows, kids, key, k, deep + 1) }
 }
 
 /// Height of the list between the search field and the footer.
@@ -969,6 +984,7 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
     needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     s.goal = .None
     if potion.pop.command(mut s, id) { return }
+    if (id == potion.cmd.UNDO || id == potion.cmd.REDO) && potion.side.undo(mut s, id == potion.cmd.UNDO) { return }
     if !s.is_table() && s.edit is .Some(_) { if potion.grid.edit_command(mut s, id) { return }; potion.grid.commit(mut s) }
     match id {
         potion.cmd.NEW => s.make(false, mut c)
@@ -977,7 +993,7 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         potion.cmd.SIGN_OUT => { potion.mac.Mac.notion_sign_out(); s.signed_in = false; s.net.user = ""; s.notice = "Signed out of Notion." }
         potion.cmd.SPACES => s.pick_space()
         potion.cmd.SIDEBAR => { s.side = !s.side }
-        potion.cmd.FIND => { s.side = true; s.typing = false; c.focus(ui.key("root").child("side").child("well").child("find")) }
+        potion.cmd.FIND => { s.side = true; s.typing = false; c.focus(ui.key("root").child("side").child("lane").child("well").child("find")) }
         potion.cmd.SHOW_TRASH if potion.sync.on(s) => if s.around.bin is .Some(_) { potion.around.shut(mut s, mut c) } else { potion.bin.open(mut s, mut c) }
         potion.cmd.SHOW_TRASH => {
             s.leave()
@@ -1442,13 +1458,14 @@ priv fn State.body_move(mut s: State, ev: ui.InputEvent) needs { potion.layout.M
 priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     match ev.kind {
         .Wheel { dx, dy, .. } => {
+            potion.tips.away(mut s)
             s.scroll = clamp(s.scroll + dy, s.content_h() - s.body_h())
             if s.is_table() { s.sx = clamp(s.sx + dx, potion.grid.width(s) - s.body_w()) }
             else if dx != 0.0 { if s.over_frame(ev.x, ev.y) is .Some(b) { let at = s.ed.blocks[b].src.clone(); potion.grid.slide(mut s, at, dx) } }
             return
         }
-        .Move => { s.body_move(ev); return }
-        .Leave => { s.x = -1000.0; s.y = -1000.0; s.cursor = .Default; if s.drag is .None { s.grip = .None; s.outlined = false }; return }
+        .Move => { s.body_move(ev); potion.tips.read(mut s, ev.x, ev.y, mut c); return }
+        .Leave => { potion.tips.away(mut s); s.x = -1000.0; s.y = -1000.0; s.cursor = .Default; if s.drag is .None { s.grip = .None; s.outlined = false }; return }
         .Focus => { s.typing = true; s.finding = false; s.around.field = .None; s.blink = true; return }
         .Blur => {
             s.typing = false
@@ -1461,6 +1478,7 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
         .Mods | .KeyUp { .. } => return
         _ => {}
     }
+    potion.tips.hush(mut s)
     if s.open == "" { return }
     s.blink = true
     if s.pop is .Some(_) {
@@ -1553,54 +1571,11 @@ priv fn State.pick_space(mut s: State) needs { potion.layout.Metrics, potion.mac
     s.show_first()
 }
 
-priv fn State.sidebar(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
-    match ev.kind {
-        .Wheel { dy, .. } => { s.side_scroll = clamp(s.side_scroll + dy, s.rows_h - s.side_view_h()); s.side_hover = s.any_at(ev.y) }
-        .Move => { s.side_hover = s.any_at(ev.y); s.side_x = ev.x; s.cursor = if s.side_hover is .Some(h) && (s.rows[h].head == "" || s.rows[h].key != "") { .Pointer } else { .Default } }
-        .Leave => { s.side_hover = .None; s.cursor = .Default }
-        .Focus => { s.typing = false; s.finding = false }
-        .Down { button, .. } => {
-            if s.head_at(ev.y) is .Some(h) {
-                let r = s.rows[h].clone()
-                if r.more { let _ = s.whole.put(r.key, r.head == "View all") } else if r.key != "" { let _ = s.shut.put(r.key, r.unfolded) }
-                s.list()
-                return
-            }
-            let .Some(r) = s.row_at(ev.y) else { return }
-            let id = s.lib.notes[s.rows[r].note].id.clone()
-            let row = s.rows[r].clone()
-            let edge = 8.0 + row.deep.to_f32() * STEP
-            if button is .Left && row.kids && ev.x >= edge && ev.x < edge + 24.0 {
-                let _ = s.tree.put(id, !row.unfolded)
-                s.list()
-                return
-            }
-            s.side_at = r
-            if button is .Left && ev.x > SIDE - 34.0 && s.can_hold(row.note) { s.show(id); let end = s.ed.end(); s.ed.go(end, false); s.run(potion.cmd.SUBPAGE, mut c); return }
-            if button is .Left && ev.mods.cmd { potion.strip.aside(mut s, id); return }
-            if button is .Left { s.show(id); return }
-            let m = s.lib.notes[s.rows[r].note].clone()
-            let got = potion.mac.Mac.menu(potion.cmd.note_menu(m.pinned, m.trashed, m.table, m.notion, s.lib.live.get_view(m.id) is .Some(x) && x.locked), ev.x, BAR + 42.0 + ev.y)
-            if got == potion.cmd.SUBPAGE { s.show(id); let end = s.ed.end(); s.ed.go(end, false); s.run(got, mut c) }
-            else if got != 0 { s.note_command(got, id) }
-        }
-        .Key { key, .. } => match key {
-            .Up => s.step_note(false)
-            .Down => s.step_note(true)
-            .Enter => if s.open != "" { s.focus_body(mut c) }
-            .Right | .Left => { let id = s.open.clone(); let _ = s.tree.put(id, key is .Right); s.list() }
-            .Backspace | .Delete => { let id = s.open.clone(); s.note_command(if s.trash { potion.cmd.ERASE } else { potion.cmd.TRASH }, id) }
-            _ => {}
-        }
-        _ => {}
-    }
-}
-
 /// Whether a page in the list can be given a page of its own from there.
 pub fn State.can_hold(s: State, i: u64) -> bool { let m = s.lib.notes[i]; !m.table && !m.trashed && (!m.notion || potion.sync.on(s)) }
 
 /// Opens the next or previous note in the list, and scrolls to it.
-priv fn State.step_note(mut s: State, down: bool) needs { potion.layout.Metrics, std.sys.Fs } {
+pub fn State.step_note(mut s: State, down: bool) needs { potion.layout.Metrics, std.sys.Fs } {
     let order: Vec<u64> = []
     let at: Option<u64> = .None
     for i in 0..s.rows.len() {
@@ -1673,6 +1648,8 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
     needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     s.now = potion.when.now()
     s.net.over.now = s.now
+    // A label is in the way once something is done.
+    if !(m is .Rail { .. } | .Tick | .Wake | .Size { .. } | .Side { .. } | .Bar { .. } | .Head { .. } | .Pop { .. } | .Body { .. } | .Around { m: .Strip { .. } | .QuickList { .. } } | .Menu { .. } | .Pick { .. }) { potion.tips.hush(mut s) }
     if s.pop is .Some(_) && m is .Cmd { .. } | .Open { .. } { potion.pop.close(mut s) }
     match move m {
         .Started => {
@@ -1696,7 +1673,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             s.list()
         }
         .Pop { ev } => { potion.pop.pointed(mut s, ev, mut c); if !(ev.kind is .Move | .Leave) { s.arrange() } }
-        .Side { ev } => { if ev.kind is .Down { .. } { potion.pop.close(mut s) }; s.sidebar(ev, mut c); if !(ev.kind is .Move) { s.arrange() } }
+        .Side { ev } => { if ev.kind is .Down { .. } { potion.pop.close(mut s) }; potion.side.input(mut s, ev, mut c); if !(ev.kind is .Move) { s.arrange() } }
         .Body { ev } => { s.body(ev, mut c) }
         .Bar { ev } => { s.toolbar(ev, mut c) }
         .Head { ev } => { if ev.kind is .Down { .. } { potion.pop.close(mut s) }; s.head(ev, mut c); s.arrange() }
@@ -1714,12 +1691,14 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
         .Pick { ev } => { s.picker_input(ev, mut c); s.arrange() }
         .Cmd { id } => { s.run(id, mut c); s.arrange() }
         .Around { m } => potion.around.on(mut s, move m, mut c)
+        .Rail { m } => potion.side.on(mut s, move m, mut c)
         .Dismiss => { s.notice = ""; s.arrange() }
         .Tick => {
             s.blink = !s.blink
             s.follow_notion()
             if (s.dirty || s.hub.dirty) && s.now.ns - s.changed_at > SAVE_AFTER { let _ = s.save() }
             potion.strip.keep(mut s)
+            potion.side.keep(mut s)
             potion.page.tick(mut s)
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }

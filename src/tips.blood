@@ -1,0 +1,169 @@
+/// Hover labels, and the card that shows a page before it is opened. Both wait a moment, and neither
+/// ever takes a click. Things drawn by hand call `over` and `peek` themselves; anything else gets
+/// `potion.view.hint` or `potion.view.leads` after it.
+namespace potion.tips
+
+/// What the pointer is on, in the window: a label with the command whose shortcut it shows, or a page.
+@derive(Eq)
+pub struct Tip { pub text: str = "", pub keys: str = "", pub page: str = "", pub at: ui.Rect }
+
+pub struct Tips {
+    pub over: Option<Tip> = .None
+    pub shown: bool = false
+    /// It was clicked, so its label stays away until the pointer comes back.
+    hushed: bool = false
+    n: u64 = 0
+    /// When a label last went away. The next one shows at once.
+    warm: i64 = 0
+}
+
+pub const WAIT: u64 = 450
+/// A card is larger than a label, so it takes more to bring it up.
+pub const PEEK: u64 = 650
+priv const WARM: i64 = 350_000_000
+
+priv fn turn(mut s: potion.app.State, t: Tip, mut c: ui.Cmds<potion.app.Msg>) {
+    if s.tips.over is .Some(o) { if o == t { return } }
+    let warm = t.page == "" && (s.tips.shown || s.now.ns - s.tips.warm < WARM)
+    s.tips.n += 1
+    s.tips.hushed = false
+    let wait = if t.page == "" { WAIT } else { PEEK }
+    s.tips.over = .Some(t.clone())
+    // A picture of the window has no time to wait.
+    s.tips.shown = warm || s.flat
+    if !s.tips.shown { c.after(std.time.millis(wait.to_i64()), .Rail { m: .Due { n: s.tips.n } }) }
+}
+
+/// The pointer is on something with a label.
+pub fn over(mut s: potion.app.State, text: str, id: i32, at: ui.Rect, mut c: ui.Cmds<potion.app.Msg>) {
+    if s.tips.over is .Some(o) { if o.text == text && o.at == at { return } }
+    turn(mut s, Tip { text: text.clone(), keys: if id == 0 { "" } else { keys_of(id) }, at }, mut c)
+}
+
+/// The pointer is on something that leads to a page.
+pub fn peek(mut s: potion.app.State, page: str, at: ui.Rect, mut c: ui.Cmds<potion.app.Msg>) { turn(mut s, Tip { page: page.clone(), at }, mut c) }
+
+pub fn away(mut s: potion.app.State) {
+    if s.tips.over is .Some(o) { if s.tips.shown && o.page == "" { s.tips.warm = s.now.ns } }
+    s.tips.over = .None
+    s.tips.shown = false
+    s.tips.n += 1
+}
+
+/// Something was clicked or typed.
+pub fn hush(mut s: potion.app.State) { s.tips.shown = false; s.tips.hushed = true; s.tips.warm = 0; s.tips.n += 1 }
+
+pub fn due(mut s: potion.app.State, n: u64) { if n == s.tips.n && !s.tips.hushed && s.tips.over is .Some(_) { s.tips.shown = true } }
+
+/// The pointer on a button. One without words only gets the hand.
+pub fn feel(mut s: potion.app.State, ev: ui.InputEvent, text: str, id: i32, page: str, mut c: ui.Cmds<potion.app.Msg>) {
+    match ev.kind {
+        .Move => {
+            s.cursor = .Pointer
+            if page != "" { peek(mut s, page, ev.rect, mut c) } else if text != "" { over(mut s, text, id, ev.rect, mut c) } else { away(mut s) }
+        }
+        .Leave => { s.cursor = .Default; away(mut s) }
+        _ => {}
+    }
+}
+
+/// A shortcut as it is written, from the menu that has the command. "cs:t" is ⇧⌘T.
+pub fn keys_of(id: i32) -> str {
+    let start = "$id|"
+    for row in potion.cmd.bar().split("\n") {
+        if !row.starts_with(start) { continue }
+        let parts: Vec<str> = []
+        for x in row.split("|") { parts.push(x.clone()) }
+        if parts.len() < 3 { return "" }
+        return written(parts[2])
+    }
+    ""
+}
+
+pub fn written(key: str) -> str {
+    let mark = (try key.find(":")).ok() ?? key.len()
+    if mark >= key.len() { return "" }
+    let mods: view str = key[..mark]
+    let out: str = ""
+    if mods.contains("^") { out.push("⌃") }
+    if mods.contains("o") { out.push("⌥") }
+    if mods.contains("s") { out.push("⇧") }
+    if mods.contains("c") { out.push("⌘") }
+    let k: view str = key[mark + 1..]
+    out.push(match k { "\u{f700}" => "↑", "\u{f701}" => "↓", "\u{f702}" => "←", "\u{f703}" => "→", "\r" => "↵", _ => std.text.upper(k) })
+    out
+}
+
+// ---- the path at the top
+
+/// The first and last of the pages that a long path leaves out, or nothing.
+pub fn left_out(n: u64) -> (u64, u64) { if n > 4 { (1, n - 2) } else { (0, 0) } }
+
+/// Lists the pages a long path leaves out.
+pub fn hidden(mut s: potion.app.State, x: f32, y: f32, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let path = s.path()
+    let (from, to) = left_out(path.len())
+    let spec: str = ""
+    for k in from..to {
+        let icon = s.icon_of(path[k])
+        potion.cmd.line(mut spec, potion.cmd.PATH + (k - from).to_i32(), "", "", "${if potion.emoji.any(icon) { "$icon  " } else { "" }}${s.title_of(path[k])}", "")
+    }
+    // Under the button, which the pointer is on.
+    let (mx, my) = if s.tips.over is .Some(o) { (o.at.x, o.at.y + o.at.h + 2.0) } else { (x, y) }
+    let got = potion.mac.Mac.menu(spec, mx, my)
+    if got < potion.cmd.PATH || (got - potion.cmd.PATH).to_u64() >= to - from { return }
+    let id = s.lib.notes[path[from + (got - potion.cmd.PATH).to_u64()]].id.clone()
+    s.show(id)
+    s.focus_body(mut c)
+}
+
+// ---- what a card says
+
+/// The first lines of a page, as far as it is known here.
+pub fn lines(s: potion.app.State, i: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let m = s.lib.notes[i]
+    if m.table {
+        if s.lib.live.get_view(m.id) is .Some(x) { if x.table is .Some(t) { out.push("Database · ${t.rows.len()} ${if t.rows.len() == 1 { "row" } else { "rows" }}"); for k in 0..std.num.min(t.rows.len(), 4) { if !t.rows[k].cells.is_empty() { if t.rows[k].cells[0].trim() != "" { out.push(t.rows[k].cells[0].clone()) } } } } }
+        if out.is_empty() { out.push("Database") }
+        return out
+    }
+    if s.lib.live.get_view(m.id) is .Some(x) {
+        if x.away { return ["This page isn’t loaded yet"] }
+        for k in 1..x.blocks.len() { if out.len() >= 6 { break }; let t = x.blocks[k].text.trim(); if t != "" { out.push(t.clone()) } }
+    } else if m.snippet != "" { out.push(m.snippet.clone()) }
+    if out.is_empty() { out.push("Empty page") }
+    out
+}
+
+// ---- links in the text of a page
+
+/// The pointer moved over the page: a link to another page brings up its card.
+pub fn read(mut s: potion.app.State, x: f32, y: f32, mut c: ui.Cmds<potion.app.Msg>) {
+    let page: str = ""
+    let at = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    if s.drag is .None && s.open != "" && !s.is_table() && s.pop is .None && s.picker is .None && s.slash is .None && s.over_frame(x, y) is .None {
+        let (cx, _w) = s.column()
+        let py = y + s.scroll - s.doc_top()
+        if s.on_page(x, y) is .Some(b) {
+            if s.ed.blocks[b].kind is .Page && s.inset(b) is .None { page = s.ed.blocks[b].target.clone(); at = ui.Rect.new(cx + s.lay.blocks[b].x, s.lay.tops[b], 200.0, s.lay.blocks[b].h) }
+        } else {
+            let url = s.on_link(x, y)
+            if url.starts_with(potion.md.PAGE_LINK) {
+                page = url[potion.md.PAGE_LINK.len()..].clone()
+                let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
+                let l = s.lay.blocks[b].l
+                for ln in s.lay.blocks[b].lines { if py >= s.lay.tops[b] + ln.y { at = ui.Rect.new(x - 20.0, s.lay.tops[b] + ln.y, 40.0, l.line) } }
+            }
+        }
+    }
+    let known = if s.lib.index(page) is .Some(i) { !s.lib.notes[i].trashed } else { false }
+    if page == "" || page == s.open || !known { away(mut s); return }
+    at = ui.Rect.new(at.x + s.side_w(), at.y - s.scroll + s.doc_top() + s.top_h(), at.w, at.h)
+    // Moving along the same link leaves the card where it came up.
+    if s.tips.over is .Some(o) { if o.page == page && o.at.y == at.y { return } }
+    peek(mut s, page, at, mut c)
+}
+
+/// The command whose shortcut does what a panel's button does.
+pub fn around_id(m: potion.around.Msg) -> i32 { match m { .SeekStep { ahead } => if ahead { potion.cmd.SEEK_NEXT } else { potion.cmd.SEEK_PREV }, _ => 0 } }

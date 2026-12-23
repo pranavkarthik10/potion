@@ -55,6 +55,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
         s.say_unreadable()
         potion.sync.wake(mut s)
         potion.strip.wake(mut s)
+        potion.side.wake(mut s)
         s.dark = potion.mac.Mac.dark()
         potion.mac.Mac.trace("notes folder open")
         run(mut s, std.sys.Env.var_non_empty("POTION_BENCH") is .Some(_))

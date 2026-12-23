@@ -1,0 +1,42 @@
+/// The operations behind dragging pages in the sidebar, as Notion's own app sends them.
+namespace potion.push
+
+/// A place a page can be: inside a block, or in one of the sidebar's own lists. `before` or `after` is the
+/// page or block it is beside; with neither it is the first or the last there.
+@derive(Eq, Show)
+pub struct Nest { pub up: str = "", pub within: str = "", pub before: str = "", pub after: str = "", pub first: bool = false }
+
+/// Where the workspace's sidebar record keeps each list. Empty for what isn't one of them.
+pub fn list_of(within: str) -> str { match within { "private" => "private_pages", "shared" => "shared_pages_manual_sort", "stars" => "bookmarked_pages", _ => "" } }
+
+/// Puts a page at a place in one of the sidebar's lists. One already there moves.
+pub fn enlist(view_id: str, space: str, id: str, n: Nest) -> str {
+    let (how, near) = if n.before != "" { ("listBefore", ",\"before\":${q(n.before)}") } else if n.after != "" { ("listAfter", ",\"after\":${q(n.after)}") } else { (if n.first { "listBefore" } else { "listAfter" }, "") }
+    op("space_view", view_id, space, "[\"${list_of(n.within)}\"]", how, "{\"id\":${q(id)}$near}")
+}
+
+/// Puts a whole list in order without losing pages in it that aren't known here.
+pub fn list_all(view_id: str, space: str, within: str, ids: [str]) -> Vec<str> {
+    let ops: Vec<str> = []
+    for i in 0..ids.len() { ops.push(enlist(view_id, space, ids[i], if i == 0 { Nest { within: within.clone(), first: true } } else { Nest { within: within.clone(), after: ids[i - 1].clone() } })) }
+    ops
+}
+
+/// Takes a page from where it is to somewhere else. A page put in a block leaves its old block by itself.
+pub fn carry(x: potion.notion.Item, n: Nest, view_id: str, who: str) -> Vec<str> {
+    let id = q(x.block.id)
+    if n.within == "block" {
+        let (how, near) = if n.before != "" { ("insertChildrenBefore", ",\"before\":${q(n.before)}") } else if n.after != "" { ("insertChildrenAfter", ",\"after\":${q(n.after)}") } else { (if n.first { "insertChildrenBefore" } else { "insertChildrenAfter" }, "") }
+        let ops = move_into(x, n.up, view_id)
+        ops[0] = op("block", n.up, x.space, "[\"content\"]", how, "{\"ids\":[$id]$near}")
+        return ops
+    }
+    let ops: Vec<str> = []
+    if n.within == "private" && x.block.within != "space" {
+        if x.block.within == "block" { ops.push(remove(x.block.up, x.block.id, x.space)) }
+        ops.push(update(x.block.id, x.space, "{\"parent_id\":${q(x.space)},\"parent_table\":\"space\",\"alive\":true}"))
+        ops.push(op("block", x.block.id, x.space, "[\"permissions\"]", "set", "[{\"type\":\"user_permission\",\"role\":\"editor\",\"user_id\":${q(who)}}]"))
+    }
+    ops.push(enlist(view_id, x.space, x.block.id, n))
+    ops
+}

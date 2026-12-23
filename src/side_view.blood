@@ -1,0 +1,170 @@
+/// The rows of the sidebar and its edge, hover labels, and the card that shows a page.
+namespace potion.view
+
+/// Gives what was just drawn a label that shows when the pointer rests on it, with the shortcut of
+/// command `id` if it has one, and the hand. Goes after the block, unlike `on_click`.
+pub fn hint(mut v: ui.View<potion.app.Msg>, text: str, id: i32) {
+    v.on_input { move ev => if ev.kind is .Move | .Leave { .Send(.Rail { m: .Over { ev: move ev, text: text.clone(), id } }) } else { .Pass } }
+}
+
+/// The hand alone, for a button that says what it is.
+pub fn hand(mut v: ui.View<potion.app.Msg>) { hint(mut v, "", 0) }
+
+/// Shows a page's card when the pointer rests on what was just drawn.
+pub fn leads(mut v: ui.View<potion.app.Msg>, page: str) {
+    v.on_input { move ev => if ev.kind is .Move | .Leave { .Send(.Rail { m: .Near { ev: move ev, page: page.clone() } }) } else { .Pass } }
+}
+
+priv fn rows(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let view = s.side_view_h()
+    let side = s.side_w()
+    if s.rows.is_empty() {
+        let text = if s.find.value.trim() != "" { "No results" } else if s.trash { "Trash is empty" } else { "No pages" }
+        write_mid(mut v, text, 0.0, 40.0, side, 20.0, p.ink.soft, 13.0, ui.FACE_REGULAR)
+        return
+    }
+    let dragged = if s.rail.held is .Some(h) { if h.moved { h.id.clone() } else { "" } } else { "" }
+    for i in 0..s.rows.len() {
+        let r = s.rows[i]
+        let y = r.y - s.side_scroll
+        if y + r.h < 0.0 { continue }
+        if y > view { break }
+        let over = s.side_hover is .Some(h) && h == i
+        let on = if over { potion.side.zone(s, i, s.side_x) } else { potion.side.Zone.None }
+        let target = s.rail.aim is .Some(a) && a.row == i && a.kind != .Line
+        if r.head != "" {
+            let tall: f32 = if r.more { potion.app.ROW - 1.0 } else { 24.0 }
+            let top = y + (if r.more { 0.5 } else { 3.0 })
+            if target { fill(mut v, 8.0, top, side - 16.0, tall, p.ink.accent.with_alpha(0.22), 6.0) }
+            else if over && r.key != "" { fill(mut v, 8.0, top, side - 16.0, tall, p.ink.hover, 6.0) }
+            let end = if over && r.part_menu() { potion.side.more_x(s, i) } else { side - 14.0 }
+            if r.more { write(mut v, r.head, 40.0, y, end - 40.0, potion.app.ROW, p.ink.faint, 14.0, ui.FACE_MEDIUM) }
+            else { write(mut v, r.head, 16.0, y + 5.0, end - 16.0, 20.0, p.ink.soft, 12.0, ui.FACE_MEDIUM) }
+        } else {
+            let m = s.lib.notes[r.note]
+            let picked = m.id == s.open
+            let wide = side - 16.0
+            if picked { fill(mut v, 8.0, y + 0.5, wide, potion.app.ROW - 1.0, p.ink.picked, 6.0) }
+            else if over { fill(mut v, 8.0, y + 0.5, wide, potion.app.ROW - 1.0, p.ink.hover, 6.0) }
+            if target { fill(mut v, 8.0, y + 0.5, wide, potion.app.ROW - 1.0, p.ink.accent.with_alpha(0.22), 6.0) }
+            let x = 14.0 + r.deep.to_f32() * potion.app.STEP
+            if on == .Arrow { fill(mut v, x - 2.0, y + 4.0, 22.0, 22.0, p.ink.well, 4.0) }
+            let end = if over { potion.side.more_x(s, i) - 4.0 } else { side - 14.0 }
+            write(mut v, s.title_of(r.note), x + 26.0, y, end - x - 26.0, potion.app.ROW, if m.id == dragged { p.ink.faint } else if picked { p.ink.text } else { p.ink.soft }, 14.0, ui.FACE_MEDIUM)
+        }
+        let at = y + (r.h - 22.0) / 2.0
+        // The well under a button is a shade stronger than the row it is on.
+        if on == .More { fill(mut v, potion.side.more_x(s, i), at, 22.0, 22.0, p.ink.rule, 4.0) }
+        if on == .Plus { fill(mut v, potion.side.plus_x(s), at, 22.0, 22.0, p.ink.rule, 4.0) }
+    }
+    if s.rail.aim is .Some(a) && a.kind == .Line {
+        let x = 14.0 + a.deep.to_f32() * potion.app.STEP
+        fill(mut v, x, a.y - s.side_scroll - 1.5, side - 12.0 - x, 3.0, p.ink.accent.with_alpha(0.75), 1.5)
+    }
+    if s.rows_h > view {
+        let h = std.num.max(view * view / s.rows_h, 30.0)
+        fill(mut v, side - 8.0, (view - h) * s.side_scroll / (s.rows_h - view), 5.0, h, p.ink.faint.with_alpha(0.45), 2.5)
+    }
+    // Icons go on after everything that is painted.
+    for i in 0..s.rows.len() {
+        let r = s.rows[i]
+        let y = r.y - s.side_scroll
+        if y + r.h < 0.0 { continue }
+        if y > view { break }
+        let over = s.side_hover is .Some(h) && h == i
+        if r.more { mark(mut v, if r.head == "View all" { "ellipsis" } else { "chevron.up" }, .Symbol, 15.0, y + 7.0, 16.0, p.ink.faint) }
+        if r.head == "" {
+            let x = 14.0 + r.deep.to_f32() * potion.app.STEP
+            // A page's icon makes way for the arrow while the pointer is on the line.
+            if over && r.kids { mark(mut v, if r.unfolded { "chevron.down" } else { "chevron.right" }, .Symbol, x + 1.0, y + 7.0, 16.0, p.ink.soft) }
+            else { glyph(s, p, mut v, s.icon_of(r.note), s.lib.notes[r.note].table, x, y + 6.0, 18.0) }
+        }
+        if !over { continue }
+        let at = y + (r.h - 18.0) / 2.0
+        if potion.side.has_more(s, i) { mark(mut v, "ellipsis", .Symbol, potion.side.more_x(s, i) + 2.0, at, 18.0, p.ink.soft) }
+        if potion.side.has_plus(s, i) { mark(mut v, "plus", .Symbol, potion.side.plus_x(s) + 2.0, at, 18.0, p.ink.soft) }
+    }
+    if dragged != "" { if s.lib.index(dragged) is .Some(i) { ghost(s, p, mut v, i) } }
+}
+
+/// The page on its way, by the pointer.
+priv fn ghost(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i: u64) {
+    let (x, y) = s.rail.at
+    let name = s.title_of(i)
+    let w = std.num.min(v.measure_text(name, ui.Font.sized(14.0, ui.FACE_MEDIUM)) + 46.0, s.side_w() - 24.0)
+    let st = v.style(ui.Style { bg: .Some(p.ink.card.with_alpha(0.92)), radius: 6.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.16 })
+    at_point(mut v, x + 10.0, y + 6.0, w, 28.0) { mut v => ghost_body(s, p, mut v, i, name, w, st) }
+}
+
+priv fn ghost_body(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i: u64, name: str, w: f32, st: ui.StyleId) {
+    v.stack("ghost", ui.Box { w: .Fixed(w), h: .Fixed(28.0), style: st }) { mut v =>
+        write(mut v, name, 32.0, 0.0, w - 38.0, 28.0, p.ink.text, 14.0, ui.FACE_MEDIUM)
+        glyph(s, p, mut v, s.icon_of(i), s.lib.notes[i].table, 8.0, 5.5, 17.0)
+        v.spacer("sp", .Fill, .Fill)
+    }
+}
+
+/// The sidebar's right edge, to drag. It lies over both sides and has no width of its own.
+priv fn side_edge(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let w = s.side_w()
+    v.stack("edge", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(w + 4.0), h: .Fixed(s.h), pad: ui.Insets { left: w - 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: false })
+            v.stack("grab", ui.Box { w: .Fixed(8.0), h: .Fill, style: st }) { mut v =>
+                if s.rail.near_edge || !(s.rail.edge is .None) { fill(mut v, 3.0, 0.0, 2.0, s.h, p.ink.picked, 0.0) }
+                v.spacer("sp", .Fill, .Fill)
+            }
+            v.on_input { move ev => .Send(.Rail { m: .Edge { ev: move ev } }) }
+        }
+    }
+}
+
+priv const TIP_H: f32 = 26.0
+
+/// What hovering brings up: a label, or a page's card. Clicks go through it.
+priv fn hovering(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let .Some(t) = s.tips.over else { return }
+    if !s.tips.shown { return }
+    if t.page != "" { if s.lib.index(t.page) is .Some(i) { page_peek(s, p, mut v, i, t.at) }; return }
+    let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    let a = v.measure_text(t.text, font)
+    let b = if t.keys == "" { 0.0f32 } else { v.measure_text(t.keys, font) + 8.0 }
+    let w = a + b + 18.0
+    let x = std.num.max(std.num.min(t.at.x + (t.at.w - w) / 2.0, s.w - w - 6.0), 6.0)
+    let y = if t.at.y + t.at.h + 6.0 + TIP_H > s.h - 4.0 { t.at.y - TIP_H - 6.0 } else { t.at.y + t.at.h + 6.0 }
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(ui.Color.from_rgb(if p.dark { 0x3a3a39 } else { 0x1d1b16 }, 1.0)), radius: 5.0, shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.2 })
+    v.stack("float", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: x, top: std.num.max(y, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.stack("tip", ui.Box { w: .Fixed(w), h: .Fixed(TIP_H), style: st }) { mut v =>
+                write(mut v, t.text, 9.0, 0.0, a + 4.0, TIP_H, ui.Color.from_rgb(0xffffff, 0.96), 12.0, ui.FACE_MEDIUM)
+                write(mut v, t.keys, 17.0 + a, 0.0, b + 4.0, TIP_H, ui.Color.from_rgb(0xffffff, 0.55), 12.0, ui.FACE_MEDIUM)
+                v.spacer("sp", .Fill, .Fill)
+            }
+        }
+    }
+}
+
+priv const CARD_W: f32 = 300.0
+
+/// A page's cover, icon, name and first lines, as far as they are here already.
+priv fn page_peek(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i: u64, at: ui.Rect) {
+    let m = s.lib.notes[i]
+    let cover = if s.lib.live.get_view(m.id) is .Some(x) { x.look.cover.clone() } else { "" }
+    let top: f32 = if cover != "" && s.pics.contains(cover) { 84.0 } else { 0.0 }
+    let text = potion.tips.lines(s, i)
+    let h = top + 46.0 + text.len().to_f32() * 20.0 + 10.0
+    let x = std.num.max(std.num.min(at.x, s.w - CARD_W - 10.0), 10.0)
+    let y = if at.y + at.h + 6.0 + h > s.h - 8.0 && at.y - h - 6.0 > 4.0 { at.y - h - 6.0 } else { at.y + at.h + 6.0 }
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, clip_children: true, bg: .Some(p.ink.card), radius: 10.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.2 })
+    v.stack("float", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: x, top: std.num.max(y, 0.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.stack("card", ui.Box { w: .Fixed(CARD_W), h: .Fixed(h), style: st }) { mut v =>
+                write(mut v, s.title_of(i), 42.0, top + 10.0, CARD_W - 56.0, 26.0, p.ink.text, 15.0, ui.FACE_SEMIBOLD)
+                for k in 0..text.len() { write(mut v, text[k], 15.0, top + 42.0 + k.to_f32() * 20.0, CARD_W - 30.0, 20.0, p.ink.soft, 12.5, ui.FACE_REGULAR) }
+                if top > 0.0 { if s.pics.get_view(cover) is .Some(pic) { picture(mut v, pic, 0.0, 0.0, CARD_W, top, 0.0) } }
+                glyph(s, p, mut v, s.icon_of(i), m.table, 14.0, top + 13.0, 20.0)
+                v.spacer("sp", .Fill, .Fill)
+            }
+        }
+    }
+}

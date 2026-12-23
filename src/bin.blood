@@ -227,4 +227,4 @@ priv fn Panel.at(p: Panel, y: f32, x: f32) -> Option<(u64, f32)> {
 }
 
 /// Beside the button that opens it, at the foot of the sidebar.
-pub fn place(s: potion.app.State, tall: f32) -> (f32, f32) { (if s.side { potion.app.SIDE + 6.0 } else { 12.0 }, std.num.max(s.h - tall - 12.0, 12.0)) }
+pub fn place(s: potion.app.State, tall: f32) -> (f32, f32) { (if s.side { potion.side.wide(s) + 6.0 } else { 12.0 }, std.num.max(s.h - tall - 12.0, 12.0)) }
