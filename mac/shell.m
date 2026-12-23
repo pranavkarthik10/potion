@@ -495,7 +495,7 @@ static int32_t run_sql(NSString *file, NSString *query, NSData **got) {
 // ---- Notion
 // Potion signs in to Notion in a window of its own and keeps its own session, in this app's web
 // data. It never looks at the Notion app's login. Requests go to Notion's servers and nowhere else.
-@interface RNNotion : NSObject <WKHTTPCookieStoreObserver, WKUIDelegate, NSWindowDelegate>
+@interface RNNotion : NSObject <WKHTTPCookieStoreObserver, WKUIDelegate, NSWindowDelegate, NSURLSessionTaskDelegate>
 @property(strong) NSWindow *window;
 @property(strong) WKWebView *web;
 @property(strong) NSArray<NSHTTPCookie *> *cookies;
@@ -521,8 +521,9 @@ static BOOL notion_host(NSString *h) {
         _replies = [NSMutableArray array];
         NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
         c.HTTPShouldSetCookies = NO;
+        c.HTTPCookieStorage = nil;
         c.timeoutIntervalForRequest = 30;
-        _session = [NSURLSession sessionWithConfiguration:c];
+        _session = [NSURLSession sessionWithConfiguration:c delegate:self delegateQueue:nil];
         [WKWebsiteDataStore.defaultDataStore.httpCookieStore addObserver:self];
         [self refresh];
     }
@@ -568,6 +569,15 @@ static BOOL notion_host(NSString *h) {
     [self.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://www.notion.so/login"]]];
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
+}
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t willPerformHTTPRedirection:(NSHTTPURLResponse *)r newRequest:(NSURLRequest *)q completionHandler:(void (^)(NSURLRequest *))done {
+    (void)s; (void)r;
+    @autoreleasepool {
+        NSString *was = t.originalRequest.URL.host.lowercaseString;
+        NSString *to = q.URL.host.lowercaseString;
+        BOOL same = was.length && [was isEqualToString:to] && [q.URL.scheme.lowercaseString isEqualToString:@"https"];
+        done(same ? q : nil);
+    }
 }
 - (void)post:(NSString *)name body:(NSData *)body tag:(NSString *)tag {
     NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://%@/api/v3/%@", self.host, name]]];
@@ -1036,7 +1046,15 @@ int32_t rn_put(const uint8_t *f, uint64_t fn, const uint8_t *u, uint64_t un, con
             [r setValue:[line substringFromIndex:NSMaxRange(at)] forHTTPHeaderField:name];
         }
         NSString *tag = str(t, tn);
-        [[NSURLSession.sharedSession uploadTaskWithRequest:r fromFile:file completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        static NSURLSession *upload_session;
+        if (!upload_session) {
+            NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+            c.URLCache = nil;
+            c.HTTPShouldSetCookies = NO;
+            c.HTTPCookieStorage = nil;
+            upload_session = [NSURLSession sessionWithConfiguration:c];
+        }
+        [[upload_session uploadTaskWithRequest:r fromFile:file completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
             (void)data;
             NSInteger code = (!err && [resp isKindOfClass:NSHTTPURLResponse.class]) ? ((NSHTTPURLResponse *)resp).statusCode : 0;
             on_main(^{

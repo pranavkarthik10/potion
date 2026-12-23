@@ -15,7 +15,7 @@ static NSString *const STORE = @"msgstore.www.notion.so";
 
 // The toolkit runs the event loop itself and never empties the main thread's pool of temporary objects, so
 // everything here that runs on that thread has a pool of its own. Without one no socket is ever freed.
-@interface RNLive : NSObject
+@interface RNLive : NSObject <NSURLSessionTaskDelegate>
 @property(strong) NSURLSession *session;
 @property(strong) NSURLSessionWebSocketTask *task;
 @property(strong) NSMutableDictionary<NSString *, NSNumber *> *want;
@@ -37,7 +37,8 @@ static RNLive *g_live;
         _online = -1;
         NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
         c.HTTPShouldSetCookies = NO;
-        _session = [NSURLSession sessionWithConfiguration:c];
+        c.HTTPCookieStorage = nil;
+        _session = [NSURLSession sessionWithConfiguration:c delegate:self delegateQueue:nil];
         _path = nw_path_monitor_create();
         nw_path_monitor_set_queue(_path, dispatch_get_main_queue());
         nw_path_monitor_set_update_handler(_path, ^(nw_path_t p) {
@@ -58,6 +59,16 @@ static RNLive *g_live;
         dispatch_resume(_beat);
     }
     return self;
+}
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t willPerformHTTPRedirection:(NSHTTPURLResponse *)r newRequest:(NSURLRequest *)q completionHandler:(void (^)(NSURLRequest *))done {
+    (void)s; (void)r;
+    @autoreleasepool {
+        NSString *was = t.originalRequest.URL.host.lowercaseString;
+        NSString *to = q.URL.host.lowercaseString;
+        NSString *sch = q.URL.scheme.lowercaseString;
+        BOOL same = was.length && [was isEqualToString:to] && ([sch isEqualToString:@"https"] || [sch isEqualToString:@"wss"]);
+        done(same ? q : nil);
+    }
 }
 - (void)put:(NSString *)text {
     [self.task sendMessage:[[NSURLSessionWebSocketMessage alloc] initWithString:text] completionHandler:^(NSError *e) { (void)e; }];
