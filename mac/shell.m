@@ -1129,6 +1129,15 @@ void *blood_mac_nswindow(uint64_t host);
 
 // Gives the bottom left corner of a window as `x y`. The first time it is asked about, the window
 // starts taking dropped files.
+// The empty toolbar makes the strip at the top as high as the tabs need. In full screen macOS draws it as a bar of
+// its own, over the tabs, so there it goes.
+static void bare_in_full_screen(NSWindow *w) {
+    NSNotificationCenter *c = NSNotificationCenter.defaultCenter;
+    __weak NSWindow *weak = w;
+    [c addObserverForName:NSWindowWillEnterFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; weak.toolbar.visible = NO; }];
+    [c addObserverForName:NSWindowWillExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; weak.toolbar.visible = YES; }];
+}
+
 int32_t rn_window(uint64_t host) {
     @autoreleasepool {
         NSWindow *w = (__bridge NSWindow *)blood_mac_nswindow(host);
@@ -1137,6 +1146,7 @@ int32_t rn_window(uint64_t host) {
         set_result([NSString stringWithFormat:@"%.0f %.0f", w.frame.origin.x, w.frame.origin.y]);
         for (NSView *sub in root.subviews) if ([sub isKindOfClass:RNDrop.class]) return 1;
         if (!g_drops) g_drops = [NSMutableArray array];
+        bare_in_full_screen(w);
         RNDrop *v = [[RNDrop alloc] initWithFrame:root.bounds];
         v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [v registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
