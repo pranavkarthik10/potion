@@ -1,0 +1,51 @@
+/// The operations behind the page menu: copying, moving and locking.
+namespace potion.push
+
+/// Where a copy goes: beside the page it is of. The copy starts empty, and Notion fills it.
+pub fn copy_start(mut mk: Maker, x: potion.notion.Item, name: str, who: str, now: i64) -> (potion.notion.Item, Vec<str>) {
+    let y = blank(mut mk, x.space, x.block.up, x.block.within, x.parent)
+    y.fresh = false
+    y.blocks[0].text = name.clone()
+    y.blocks[0].spans = [potion.doc.Span { len: name.len() }]
+    y.look.icon = x.look.icon.clone()
+    y.print = y.printed()
+    let ops: Vec<str> = [create(y.raw, y.space, "page", x.block.up, x.block.within, "{\"title\":[[${q(name)}]]}", mine(x.block.within, who), who, now)]
+    let id = q(y.raw)
+    match x.block.within {
+        "block" => ops.push(op("block", x.block.up, x.space, "[\"content\"]", "insertChildrenAfter", "{\"ids\":[$id],\"after\":${q(x.block.id)}}"))
+        "space" => ops.push(listed(x.space, y.raw))
+        "team" => ops.push(op("team", x.block.up, x.space, "[\"team_pages\"]", "listAfter", "{\"id\":$id}"))
+        _ => {}
+    }
+    (move y, move ops)
+}
+
+/// Asks Notion to copy everything in one page into another that is there already.
+pub fn copy_rest(x: potion.notion.Item, into: str) -> str {
+    let table = if x.block.within == "" { "block" } else { x.block.within.clone() }
+    let beside = if table == "block" { ",\"siblingId\":${q(x.block.id)}" } else { "" }
+    "{\"request\":{\"source\":{\"ids\":[${q(x.block.id)}],\"spaceId\":${q(x.space)}},\"destination\":{\"type\":${q(table)},\"parent\":{\"table\":${q(table)},\"id\":${q(x.block.up)},\"spaceId\":${q(x.space)}}$beside,\"existingBlockIds\":[${q(into)}]},\"options\":{\"appendNumericTitleSuffix\":true},\"userAction\":\"duplicateSubtree.potion\"},\"forceMainCell\":false}"
+}
+
+/// Puts a page inside another. Notion takes it out of where it was. `view` is the sidebar's own record.
+pub fn move_into(x: potion.notion.Item, up: str, view_id: str) -> Vec<str> {
+    let id = q(x.block.id)
+    let ops: Vec<str> = [op("block", up, x.space, "[\"content\"]", "insertChildrenAfter", "{\"ids\":[$id]}")]
+    if x.block.within == "space" {
+        ops.push(op("space", x.block.up, x.space, "[\"pages\"]", "listRemove", "{\"id\":$id}"))
+        if view_id != "" { ops.push(op("space_view", view_id, x.space, "[\"private_pages\"]", "listRemove", "{\"id\":$id}")) }
+    }
+    if x.block.within == "team" { ops.push(op("team", x.block.up, x.space, "[\"team_pages\"]", "listRemove", "{\"id\":$id}")) }
+    ops
+}
+
+pub fn lock(x: potion.notion.Item, on: bool, who: str) -> Vec<str> { [op("block", x.block.id, x.space, "[\"format\"]", "update", "{\"block_locked\":$on,\"block_locked_by\":${q(who)}}")] }
+
+/// The same words for a block, put together with someone else's.
+pub fn reworded(id: str, space: str, text: str) -> str { set_text(id, space, text) }
+
+/// Brings back a block that was deleted elsewhere, at the end of what it was in.
+pub fn revive(id: str, up: str, space: str) -> Vec<str> {
+    if up == "" { return [] }
+    [update(id, space, "{\"alive\":true}"), op("block", up, space, "[\"content\"]", "insertChildrenAfter", "{\"ids\":[${q(id)}]}")]
+}

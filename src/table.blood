@@ -44,6 +44,8 @@ pub struct Face {
     pub start: str = ""
     /// For a column that is worked out: the type its cells turned out to be, which is how they are drawn.
     pub as: str = ""
+    /// Left out of views that don't say whether they show it.
+    pub shy: bool = false
 }
 
 @derive(Eq, std.Json)
@@ -58,7 +60,8 @@ pub struct Column {
     /// Notion works this column out, or it holds something this app can't write.
     pub locked: bool = false
     pub face: Face = Face {}
-    /// Left out of the view that is open.
+    /// Left out of the table, for one that has no views. With views, each says what it shows, how wide and in what
+    /// order, and what is worked out under it, and `width`, `hidden` and `calc` are not used.
     pub hidden: bool = false
     /// On a row's own page: `show`, `hide` or `hide_if_empty`.
     pub shows: str = ""
@@ -69,8 +72,11 @@ pub struct Column {
     pub making: str = ""
 }
 
-/// How much room a column takes on screen.
-pub fn Column.wide(c: Column) -> f32 { if c.hidden { 0.0 } else { c.width.to_f32() } }
+/// The part of a status a choice belongs to, such as "In progress". A new choice goes in the first.
+pub fn Column.group_of(c: Column, o: Choice) -> str {
+    for g in c.face.groups { if o.id != "" && g.has.contains(o.id) { return g.name.clone() } }
+    if c.face.groups.is_empty() { "" } else { c.face.groups[0].name.clone() }
+}
 
 /// One piece of a value: what is shown for it, and what Notion holds. `icon` is a person's or page's picture.
 @derive(Eq, std.Json)
@@ -88,10 +94,19 @@ pub struct Row {
     pub page: str = ""
     /// Its id in Notion.
     pub id: str = ""
+    /// When it was made, in milliseconds.
+    pub made: i64 = 0
+    /// Made here, and Notion hasn't been told.
+    pub fresh: bool = false
+    /// The emoji or picture beside its name, and the pictures its card can show: where from, and which.
     pub icon: str = ""
+    pub art: Vec<Art> = []
     /// Only for cells that need it.
     pub rich: Vec<Rich> = []
 }
+
+@derive(Eq, std.Json)
+pub struct Art { pub from: str = "", pub url: str = "" }
 
 @derive(Eq, std.Json)
 pub struct Table {
@@ -99,6 +114,9 @@ pub struct Table {
     pub columns: Vec<Column> = []
     pub rows: Vec<Row> = []
     pub look: Look = .Grid
+    pub views: Vec<potion.views.View> = []
+    /// Properties this app doesn't show, by id.
+    pub away: Vec<str> = []
 }
 
 pub const PALETTE: u64 = 8

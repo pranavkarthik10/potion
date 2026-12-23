@@ -1,0 +1,393 @@
+/// What the … menu does to a page: copying, moving, locking, exporting, facts about it, old versions,
+/// and the pages that link to it.
+namespace potion.page
+
+/// A copy Notion is still filling.
+pub struct Copying { pub id: str = "", pub raw: str = "", pub space: str = "", pub of: str = "", pub kids: u64 = 0, pub table: bool = false, sent: bool = false, at: i64 = 0, tries: u64 = 0 }
+
+/// Old versions of the open page. While one is picked, the page shows it and can't be changed.
+pub struct Past { pub page: str = "", pub all: Vec<potion.notion.Version> = [], pub loading: bool = true, pub failed: bool = false, pub pick: str = "", pub shown: str = "" }
+
+pub struct Pages {
+    pub copying: Vec<Copying> = []
+    /// The card with facts about the page.
+    pub card: bool = false
+    pub past: Option<Past> = .None
+    /// Pages that link to this one.
+    pub links: Vec<potion.notion.Glance> = []
+    pub of: str = ""
+    asked: Map<str, i64> = Map.new()
+    kept: Map<str, Vec<potion.notion.Glance>> = Map.new()
+}
+
+pub enum Msg { Shut, Links { x: f32, y: f32 }, Version { stamp: str }, PastShut }
+
+pub const WIDE: f32 = 300.0
+pub const LINKS: f32 = 26.0
+priv const SECOND: i64 = 1_000_000_000
+
+pub fn copying(s: potion.app.State, id: str) -> bool { s.around.page.copying.any({ c => c.id == id }) }
+pub fn in_past(s: potion.app.State) -> bool { if s.around.page.past is .Some(p) { p.shown != "" } else { false } }
+pub fn past_wide(s: potion.app.State) -> f32 { if s.around.page.past is .Some(_) { WIDE } else { 0.0 } }
+
+/// Why the page can't be changed right now, for reasons kept here.
+pub fn why_frozen(s: potion.app.State, x: potion.notion.Item) -> str {
+    if s.around.page.past is .Some(p) { if p.shown != "" { return "This is an old version of the page. It can be read and copied, not changed." } }
+    if copying(s, x.id) { return "Notion is copying the page…" }
+    if x.locked { return "This page is locked. Unlock it in the … menu to make changes." }
+    ""
+}
+
+// ---- the menu
+
+pub fn run(mut s: potion.app.State, id: i32, on: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(i) = s.lib.index(on) else { potion.mac.Mac.beep(); return }
+    match id {
+        potion.cmd.COPY_LINK => if s.lib.live.lookup(on) is .Some(x) { potion.mac.Mac.copy("https://www.notion.so/${x.block.id.replace("-", "")}") } else { potion.mac.Mac.beep() }
+        potion.cmd.DUPLICATE => duplicate(mut s, i)
+        potion.cmd.LOCK => lock(mut s, i)
+        potion.cmd.EXPORT_HTML | potion.cmd.EXPORT_PDF => export(mut s, i, id == potion.cmd.EXPORT_PDF)
+        potion.cmd.MOVE_TO => { s.show(on); s.around.move_due = s.open == on }
+        potion.cmd.INFO => { s.show(on); s.around.page.card = s.open == on }
+        potion.cmd.HISTORY => { s.show(on); if s.open == on { open_past(mut s) } }
+        _ => potion.mac.Mac.beep()
+    }
+}
+
+/// `Plan` becomes `Plan (1)`, and `Plan (1)` becomes `Plan (2)`, as Notion names them.
+pub fn copy_name(name: str) -> str {
+    if name.ends_with(")") {
+        if (try std.text.rfind(name, " (")) is .Ok(k) {
+            let digits: view str = name[k + 2..name.len() - 1]
+            let all = digits.len() > 0 && digits.len() < 6
+            for j in 0..digits.len() { if digits.byte(j) < '0' || digits.byte(j) > '9' { all = false } }
+            if all { let n: Option<f64> = try std.num.parse_f64(digits); return "${name[..k]} (${(n ?? 0.0).to_u64() + 1})" }
+        }
+    }
+    "$name (1)"
+}
+
+pub fn duplicate(mut s: potion.app.State, i: u64) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let m = s.lib.notes[i].clone()
+    if m.id == s.open { let _ = s.save() }
+    let name = copy_name(m.title)
+    if m.notion {
+        let .Some(x) = s.lib.live.lookup(m.id) else { potion.mac.Mac.beep(); return }
+        if !potion.sync.on(s) || x.simple || x.away || x.fresh || m.trashed { potion.mac.Mac.beep(); return }
+        let (y, ops) = potion.push.copy_start(mut s.net.maker, x, name, s.net.user, s.now.ns / 1_000_000)
+        s.around.page.copying.push(Copying { id: y.id.clone(), raw: y.raw.clone(), space: y.space.clone(), of: m.id.clone(), kids: x.blocks.len(), table: !(x.table is .None) })
+        let id = y.id.clone()
+        let raw = y.raw.clone()
+        let table = !(x.table is .None)
+        if !s.net.keep.contains(raw) { s.net.keep.push(raw) }
+        s.lib.adopt(y.clone(), s.now.ns)
+        if s.lib.index(id) is .Some(k) { s.lib.notes[k].seen_at = 1 }
+        potion.sync.send(mut s, id, x.space, ops.clone())
+        // The page around it lists the copy now.
+        if x.block.within == "block" { potion.sync.recheck(mut s, "block", x.block.up, x.space) }
+        s.list()
+        if !table { s.show(id) }
+        return
+    }
+    let id = s.lib.create(m.table, m.parent, s.now.ns)
+    let .Some(k) = s.lib.index(id) else { return }
+    let done = if m.table { let t = s.lib.read_table(i) ?? potion.table.Table {}; try s.lib.write_table(k, potion.table.Table { title: name.clone(), ..t.clone() }, .Some(s.now.ns)) }
+        else {
+            let p = s.lib.read_note(i) ?? potion.md.Parsed {}
+            let blocks = p.blocks.clone()
+            if blocks.is_empty() { blocks.push(potion.doc.Block { kind: .Title }) }
+            blocks[0] = potion.doc.Block.plain(.Title, name)
+            try s.lib.write_note(k, blocks, p.links, .Some(s.now.ns))
+        }
+    if done is .Err(e) { s.notice = "Couldn’t duplicate this page: ${e.kind}."; return }
+    s.list()
+    s.show(id)
+}
+
+pub fn lock(mut s: potion.app.State, i: u64) needs { std.sys.Fs, potion.mac.Mac } {
+    let id = s.lib.notes[i].id.clone()
+    if id == s.open { let _ = s.save() }
+    let .Some(x) = s.lib.live.lookup(id) else { potion.mac.Mac.beep(); return }
+    if !(x.table is .None) || x.fresh || x.away { potion.mac.Mac.beep(); return }
+    x.locked = !x.locked
+    let ops = potion.push.lock(x, x.locked, s.net.user)
+    let space = x.space.clone()
+    s.lib.put_live(move x)
+    potion.sync.send(mut s, id, space, move ops)
+}
+
+/// Puts the open page inside another.
+pub fn move_to(mut s: potion.app.State, to: potion.strip.Spot) needs { std.sys.Fs, potion.mac.Mac } {
+    let .Some(i) = s.index() else { return }
+    let _ = s.save()
+    let id = s.lib.notes[i].id.clone()
+    if to.id == s.lib.notes[i].parent { return }
+    if !s.lib.notes[i].notion {
+        let was = s.lib.notes[i].parent.clone()
+        s.lib.notes[i].parent = to.id.clone()
+        if s.lib.notes[i].seen_at != 0 { if (try s.lib.rewrite(i)) is .Err(e) { s.lib.notes[i].parent = was; s.notice = "Couldn’t move this page: ${e.kind}."; return } }
+        s.list()
+        return
+    }
+    let .Some(x) = s.lib.live.lookup(id) else { return }
+    if !potion.sync.on(s) || to.space != x.space || x.simple || x.away || to.block == "" { potion.mac.Mac.beep(); return }
+    let ops = potion.push.move_into(x, to.block, potion.sync.view_of(s, x.space))
+    if x.fresh { potion.mac.Mac.beep(); return }
+    let was = x.block.clone()
+    let space = x.space.clone()
+    x.block.up = to.block.clone()
+    x.block.within = "block"
+    x.parent = to.id.clone()
+    s.lib.notes[i].parent = to.id.clone()
+    let block = x.block.id.clone()
+    s.lib.put_live(move x)
+    potion.sync.send(mut s, id, space, move ops)
+    potion.sync.recheck(mut s, "block", block, space)
+    if was.within == "block" { potion.sync.recheck(mut s, "block", was.up, space) }
+    s.list()
+}
+
+pub fn web_page(s: potion.app.State, i: u64) -> str needs { std.sys.Fs } {
+    let m = s.lib.notes[i]
+    if m.table { return potion.html.table(s.lib.read_table(i) ?? potion.table.Table {}) }
+    let p = s.lib.read_note(i) ?? potion.md.Parsed {}
+    potion.html.page(s.title_of(i), p.blocks, p.links, s.lib.live.get_view(m.id))
+}
+
+priv fn export(mut s: potion.app.State, i: u64, pdf: bool) needs { potion.mac.Mac, std.sys.Fs } {
+    if s.lib.notes[i].id == s.open { let _ = s.save() }
+    let name = "${s.title_of(i).replace("/", "-").replace(":", "-")}.${if pdf { "pdf" } else { "html" }}"
+    let text = web_page(s, i)
+    let .Some(path) = potion.mac.Mac.save_to(name) else { return }
+    if pdf { if !potion.mac.Mac.pdf(text, path) { s.notice = "Couldn’t make the PDF." }; return }
+    if (try std.sys.Fs.write_atomic(path, text)) is .Err(e) { s.notice = "Couldn’t export: ${e.kind}." }
+}
+
+// ---- copies being filled
+
+/// Runs on every tick: starts copies whose page is in Notion, and looks at how far they are.
+pub fn tick(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if s.around.page.copying.is_empty() || !potion.sync.on(s) { return }
+    let left: Vec<Copying> = []
+    let ready: Vec<Copying> = []
+    for one in s.around.page.copying {
+        let c = one.clone()
+        if !c.sent {
+            if s.net.out.any({ t => t.page == c.id }) { left.push(move c); continue }
+            if s.lib.live.lookup(c.of) is .Some(x) { let _ = potion.mac.Mac.notion_post("duplicateSubtree", potion.push.copy_rest(x, c.raw), "around copy ${c.id}") }
+            c.sent = true
+            c.at = s.now.ns + SECOND
+            left.push(move c)
+            continue
+        }
+        let kind = s.net.over.kind(c.raw)
+        if (c.table && kind != "" && kind != "page") || (!c.table && (s.net.over.kids(c.raw) > 0 || c.kids <= 1)) { ready.push(move c); continue }
+        if c.tries > 60 { s.notice = "Notion is taking long to copy the page. It will show up when it’s done."; continue }
+        if s.now.ns >= c.at { c.at = s.now.ns + SECOND * 3 / 2; c.tries += 1; potion.sync.look_up([("block", c.raw.clone(), c.space.clone())]) }
+        left.push(move c)
+    }
+    s.around.page.copying = move left
+    for c in ready { filled(mut s, c) }
+}
+
+priv fn filled(mut s: potion.app.State, c: Copying) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    s.net.stale = true
+    if !c.table { s.net.want = c.id.clone(); s.net.load_at = 0; let _ = s.net.loaded.remove(c.id); return }
+    // The copy of a database is known here by the id of its rows, not of the page that shows it.
+    let .Some(g) = s.net.over.glance(c.raw) else { return }
+    drop_copy(mut s, c.id)
+    let spot = potion.strip.Spot { id: g.note.clone(), name: g.name.clone(), icon: g.icon.clone(), block: c.raw.clone(), space: c.space.clone(), table: true }
+    if g.note == c.id { return }
+    potion.around.reach(mut s, spot)
+    s.list()
+    s.show(spot.id)
+}
+
+priv fn drop_copy(mut s: potion.app.State, id: str) {
+    let _ = s.lib.live.remove(id)
+    if s.lib.index(id) is .Some(i) { let _ = s.lib.notes.try_remove(i) }
+}
+
+// ---- answers
+
+pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if tag.starts_with("copy ") {
+        if good { return }
+        let id = tag[5..].clone()
+        if s.around.page.copying.find_index({ c => c.id == id }) is .Some(k) {
+            let c = s.around.page.copying[k].clone()
+            let _ = s.around.page.copying.try_remove(k)
+            // Nothing of the copy is left behind.
+            if s.lib.index(id) is .Some(i) { potion.sync.trash(mut s, i, true) }
+            if s.open == id { s.open = ""; s.show(c.of) }
+            s.list()
+        }
+        s.notice = "Notion couldn’t copy that page."
+    } else if tag == "printed" { if !good { s.notice = "Couldn’t make the PDF." } else { potion.mac.Mac.reveal(body) } }
+    else if tag.starts_with("links ") {
+        let id = tag[6..].clone()
+        if !good { let _ = s.around.page.asked.remove(id); return }
+        let all: Vec<potion.notion.Glance> = []
+        for g in potion.notion.linking(body) { if g.note != id { all.push(g.clone()) } }
+        if !s.net.over.absorb(body).is_empty() { s.net.stale = true }
+        let _ = s.around.page.kept.put(id.clone(), all.clone())
+        if id == s.open { s.around.page.links = move all; s.arrange() }
+    } else if tag.starts_with("past ") {
+        let .Some(p) = s.around.page.past.clone() else { return }
+        if p.page != tag[5..] { return }
+        p.loading = false
+        p.failed = !good
+        if good { let _ = s.net.over.absorb(body); p.all = potion.notion.versions(body, s.net.over) }
+        s.around.page.past = .Some(move p)
+    } else if tag.starts_with("then ") {
+        let .Some(p) = s.around.page.past.clone() else { return }
+        let stamp = tag[5..].clone()
+        if p.pick != stamp || p.page != s.open { return }
+        let .Some(x) = s.lib.live.get_view(s.open) else { return }
+        let old: Option<potion.notion.Item> = if good { potion.notion.past_item(body, s.net.over, x.raw) } else { .None }
+        if old is .Some(o) { p.shown = stamp.clone(); p.failed = false; s.around.page.past = .Some(move p); lay_out(mut s, o.blocks, o.links) }
+        else { p.failed = true; p.pick = p.shown.clone(); s.around.page.past = .Some(move p) }
+    }
+}
+
+priv fn lay_out(mut s: potion.app.State, blocks: [potion.doc.Block], links: [str]) needs { potion.layout.Metrics } {
+    s.ed = potion.doc.Editor.new(blocks.to_vec(), links.to_vec())
+    s.lay = potion.layout.Layout {}
+    s.seen_edits = s.ed.edits
+    s.typing = false
+    s.scroll = 0.0
+    s.arrange()
+}
+
+// ---- old versions
+
+pub fn open_past(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+    let _ = s.save()
+    let .Some(x) = s.lib.live.get_view(s.open) else { potion.mac.Mac.beep(); return }
+    if !(x.table is .None) || !potion.sync.on(s) || s.dirty { potion.mac.Mac.beep(); return }
+    let page = s.open.clone()
+    let body = "{\"block\":{\"table\":\"block\",\"id\":${std.json.encode(x.raw.clone())},\"spaceId\":${std.json.encode(x.space.clone())}},\"size\":50}"
+    potion.talk.shut(mut s)
+    s.around.page.card = false
+    s.around.page.past = .Some(Past { page: page.clone() })
+    let _ = potion.mac.Mac.notion_post("getSnapshotsList", body, "around past $page")
+}
+
+priv fn pick_past(mut s: potion.app.State, stamp: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.around.page.past.clone() else { return }
+    if stamp == "" { p.pick = ""; let was = p.shown != ""; p.shown = ""; s.around.page.past = .Some(move p); if was { as_it_is(mut s) }; return }
+    let .Some(x) = s.lib.live.get_view(s.open) else { return }
+    p.pick = stamp.clone()
+    p.failed = false
+    let body = "{\"block\":{\"table\":\"block\",\"id\":${std.json.encode(x.raw.clone())},\"spaceId\":${std.json.encode(x.space.clone())}},\"timestamp\":${std.json.encode(stamp.clone())}}"
+    s.around.page.past = .Some(move p)
+    let _ = potion.mac.Mac.notion_post("getSnapshotContents", body, "around then $stamp")
+}
+
+/// Back to the page as it is now.
+priv fn as_it_is(mut s: potion.app.State) needs { potion.layout.Metrics, std.sys.Fs } {
+    let id = s.open.clone()
+    s.open = ""
+    s.dirty = false
+    s.show(id)
+}
+
+pub fn shut_past(mut s: potion.app.State) needs { potion.layout.Metrics, std.sys.Fs } {
+    let was = in_past(s)
+    s.around.page.past = .None
+    if was { as_it_is(mut s) }
+    s.arrange()
+}
+
+// ---- messages
+
+pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    match move m {
+        .Shut => s.around.page.card = false
+        .PastShut => { shut_past(mut s); s.focus_body(mut c) }
+        .Version { stamp } => pick_past(mut s, stamp)
+        .Links { x, y } => {
+            let menu: str = ""
+            let all = s.around.page.links.clone()
+            for k in 0..all.len() { potion.cmd.line(mut menu, k.to_i32() + 1, "", "", if all[k].name == "" { "Untitled" } else { all[k].name.clone() }, if all[k].table { "tablecells" } else { "document" }) }
+            let got = potion.mac.Mac.menu(menu, x, y)
+            if got > 0 && got.to_u64() <= all.len() { let g = all[got.to_u64() - 1]; potion.around.visit(mut s, potion.strip.Spot { id: g.note.clone(), name: g.name.clone(), icon: g.icon.clone(), block: g.up.clone(), space: g.space.clone(), table: g.table }, s.around.cmd, true, mut c) }
+        }
+    }
+}
+
+/// After every message: another page has other links, and no old versions on show.
+pub fn follow(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac } {
+    if s.open == s.around.page.of { return }
+    // Between closing a page and opening it again, nothing changes here.
+    if s.open == "" { return }
+    s.around.page.of = s.open.clone()
+    s.around.page.card = false
+    if s.around.page.past is .Some(p) { if p.page != s.open { s.around.page.past = .None } }
+    s.around.page.links = s.around.page.kept.lookup(s.open) ?? []
+    if !s.around.page.links.is_empty() { s.arrange() }
+    let .Some(x) = s.lib.live.get_view(s.open) else { return }
+    if !potion.sync.on(s) || x.fresh || x.simple || x.away { return }
+    if s.around.page.asked.lookup(s.open) is .Some(t) { if s.now.ns - t < 120 * SECOND { return } }
+    let _ = s.around.page.asked.put(s.open.clone(), s.now.ns)
+    let _ = potion.mac.Mac.notion_post("getBacklinksForBlockInitial", "{\"block\":{\"table\":\"block\",\"id\":${std.json.encode(x.block.id.clone())},\"spaceId\":${std.json.encode(x.space.clone())}}}", "around links ${s.open}")
+}
+
+/// Room under the title for the line with links to the page.
+pub fn roomy(s: potion.app.State, move slots: Vec<potion.layout.Slot>) -> Vec<potion.layout.Slot> {
+    if !s.around.page.links.is_empty() && !slots.is_empty() && s.around.page.of == s.open { slots[0].below += LINKS }
+    slots
+}
+
+// ---- facts
+
+pub fn words_in(blocks: [potion.doc.Block]) -> (u64, u64) {
+    let words: u64 = 0
+    let letters: u64 = 0
+    for i in 1..blocks.len() {
+        let t = blocks[i].text.clone()
+        let inside = false
+        let at: u64 = 0
+        while at < t.len() {
+            let next = t.next_grapheme(at)
+            let c = t.byte(at)
+            let space = c == ' ' || c == '\n' || c == '\t'
+            if space { inside = false } else if !inside { inside = true; words += 1 }
+            letters += 1
+            at = next
+        }
+    }
+    (words, letters)
+}
+
+/// The lines of the card.
+pub fn facts(s: potion.app.State) -> Vec<(str, str)> {
+    let .Some(i) = s.index() else { return [] }
+    let m = s.lib.notes[i]
+    let out: Vec<(str, str)> = []
+    if m.table { out.push(("Rows", "${s.desk.t.rows.len()}")); out.push(("Properties", "${s.desk.t.columns.len()}")) }
+    else {
+        let (w, l) = words_in(s.ed.blocks)
+        out.push(("Words", potion.page.grouped(w)))
+        out.push(("Characters", potion.page.grouped(l)))
+        out.push(("Blocks", potion.page.grouped(if s.ed.blocks.is_empty() { 0 } else { s.ed.blocks.len() - 1 })))
+    }
+    let who: str = ""
+    let by: str = ""
+    if s.lib.live.get_view(m.id) is .Some(x) { who = x.who.clone(); by = x.by.clone() }
+    out.push(("Created", potion.when.full(s.now, m.created)))
+    if who != "" { out.push(("Created by", move who)) }
+    out.push(("Edited", potion.when.full(s.now, m.updated)))
+    if by != "" { out.push(("Edited by", move by)) }
+    let path = potion.quick.path_of(s, m.id)
+    if path != "" { out.push(("In", move path)) }
+    out
+}
+
+/// 12345 as 12,345.
+pub fn grouped(n: u64) -> str {
+    let t = "$n"
+    let out: str = ""
+    for k in 0..t.len() { if k > 0 && (t.len() - k) % 3 == 0 { out.push(",") }; out.push(t[k..k + 1]) }
+    out
+}

@@ -19,12 +19,28 @@ priv fn click(mut s: potion.app.State, x: f32, y: f32) needs { potion.layout.Met
 priv fn number(t: str) -> u64 { let n: Option<u64> = try std.text.parse_u64(t); n ?? 0 }
 
 /// The table that is being worked on: the open one, or the one the open page is a row of.
-pub fn table(s: potion.app.State) -> potion.table.Table { potion.base.of(s, if s.is_table() { s.open.clone() } else { s.panel.db.clone() }) ?? potion.table.Table {} }
+pub fn table(s: potion.app.State) -> potion.table.Table { potion.base.of(s, if s.in_desk() { s.desk_note() } else { s.panel.db.clone() }) ?? potion.table.Table {} }
 
 /// A column by its name.
 pub fn col(s: potion.app.State, name: str) -> u64 { table(s).columns.find_index({ c => c.name == name || c.id == name }) ?? 999 }
 
+/// Where a column is on show in the open view.
+priv fn seat(s: potion.app.State, k: u64) -> u64 { if s.face() is .Some(f) { f.cols.find_index({ c => c.c == k }) ?? 999 } else { 999 } }
+
+/// Puts the selection on a row and column of the table, wherever the view has them.
+priv fn stand(mut s: potion.app.State, r: u64, k: u64) -> bool {
+    let c = seat(s, k)
+    let d: Option<u64> = if s.face() is .Some(f) { f.rows.find_index({ x => x == r }) } else { .None }
+    let .Some(at) = d else { return false }
+    if c == 999 { return false }
+    s.cell = (at, c)
+    s.mark = s.cell
+    potion.grid.show_cell(mut s)
+    true
+}
+
 /// Does one step. Returns what went wrong, or nothing.
+/// `at DB` works in the database in the page at a block, `tab View` shows another view, `drag Cost Tags` moves a column to before another, `wide Cost 90` drags its edge.
 /// `cell 0 Tags`, `col Tags`, `add`, `sum Cost`, `row 0`, `prop Tags`, `name Tags`, `line Travel`, `more Travel`, `day 14`, `time`, `end`, `clear`, `type words`, `key Enter`, `undo`, `redo`, `back`, `save`
 pub fn step(mut s: potion.app.State, told: str) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     let gap = (try told.find(" ")).ok() ?? told.len()
@@ -35,25 +51,44 @@ pub fn step(mut s: potion.app.State, told: str) -> str needs { potion.layout.Met
             let cut = (try rest.find(" ")).ok() ?? rest.len()
             let k = col(s, rest[std.num.min(cut + 1, rest.len())..].clone())
             if k == 999 { return "no column in: $told" }
-            s.cell = (number(rest[..cut]), k)
-            s.mark = s.cell
+            if !stand(mut s, number(rest[..cut]), k) { return "not on show: $told" }
             send(mut s, .Body { ev: event(.Key { key: .Enter, repeat: false }, 0.0, 0.0, ui.Mods {}) })
         }
         "col" => {
             let k = col(s, rest)
             if k == 999 { return "no column: $told" }
-            s.cell = (0, k)
-            s.mark = s.cell
-            potion.grid.show_cell(mut s)
-            click(mut s, potion.grid.col_x(s, k) + 12.0, 10.0)
+            if !stand(mut s, potion.grid.row_of(s, 0) ?? 0, k) { return "not on show: $told" }
+            let (x, y) = potion.grid.head_at(s, seat(s, k))
+            click(mut s, x + 12.0, y + 10.0)
         }
-        "add" => { s.sx = 1.0e6; s.arrange(); click(mut s, potion.grid.col_x(s, s.desk.t.columns.len()) + 12.0, 10.0) }
+        "at" => { let .Some(b) = s.ed.blocks.find_index({ b => b.src == rest }) else { return "no block: $told" }; if !s.enter(b) { return "can't go in: $told" }; s.arrange() }
+        "tab" => { let .Some(i) = s.desk.t.views.find_index({ v => v.title() == rest || v.id == rest }) else { return "no view: $told" }; let id = s.desk.t.views[i].id.clone(); potion.tabs.act(mut s, .Pick(id), 0.0, 0.0); s.arrange() }
+        "drag" | "wide" => {
+            let cut = (try rest.find(" ")).ok() ?? rest.len()
+            let k = col(s, rest[..cut])
+            let to = rest[std.num.min(cut + 1, rest.len())..].clone()
+            if k == 999 || !stand(mut s, potion.grid.row_of(s, 0) ?? 0, k) { return "not on show: $told" }
+            let c = seat(s, k)
+            let (x, y) = potion.grid.head_at(s, c)
+            let from = if what == "wide" { x + potion.grid.col_w(s, c) } else { x + 12.0 }
+            let end = if what == "wide" { x + number(to).to_f32() } else {
+                let b = seat(s, col(s, to))
+                if b == 999 { let last = potion.grid.shown_cols(s) - 1; potion.grid.col_x(s, last) + potion.grid.col_w(s, last) - 4.0 } else { potion.grid.col_x(s, b) + 4.0 }
+            }
+            send(mut s, .Body { ev: event(.Down { button: .Left, clicks: 1 }, from, y + 10.0, ui.Mods {}) })
+            send(mut s, .Body { ev: event(.Move, (from + end) / 2.0, y + 10.0, ui.Mods {}) })
+            send(mut s, .Body { ev: event(.Move, end, y + 10.0, ui.Mods {}) })
+            send(mut s, .Body { ev: event(.Up { button: .Left }, end, y + 10.0, ui.Mods {}) })
+        }
+        "add" => { s.sx = 1.0e6; s.arrange(); let (x, y) = potion.grid.head_at(s, potion.grid.shown_cols(s)); click(mut s, x + 12.0, y + 10.0) }
         "sum" => {
             let k = col(s, rest)
             if k == 999 { return "no column: $told" }
-            s.cell = (0, k)
-            potion.grid.show_cell(mut s)
-            click(mut s, potion.grid.col_x(s, k) + 12.0, potion.grid.row_y(s, s.desk.t.rows.len() + 1) + 10.0)
+            if !stand(mut s, potion.grid.row_of(s, potion.grid.shown_rows(s) - 1) ?? 0, k) { return "not on show: $told" }
+            s.scroll = 1.0e6
+            s.arrange()
+            let y = if s.face() is .Some(f) { f.foot(0) } else { 0.0 }
+            click(mut s, potion.grid.col_x(s, seat(s, k)) + 12.0, potion.grid.port(s, s.hub.inner).y + y + 10.0)
         }
         "row" => { let c = ui.Cmds.new<potion.app.Msg>(); s.open_row(number(rest), mut c); s.arrange() }
         "show" => { s.show(rest); s.arrange() }
@@ -95,6 +130,22 @@ pub fn step(mut s: potion.app.State, told: str) -> str needs { potion.layout.Met
             send(mut s, .Body { ev: event(.Key { key, repeat: false }, 0.0, 0.0, ui.Mods {}) })
         }
         "wipe" => { if s.edit is .Some(e) { s.edit = .Some(potion.app.Edit { at: e.at, f: potion.field.Field.new("") }) }; if std.mem.take(mut s.pop) is .Some(p) { p.f = potion.field.Field.new(""); s.pop = .Some(move p) } }
+        // `filter Who|person_contains|relative|me`, `group Who`, `sort When`.
+        "filter" => {
+            let w: Vec<str> = []
+            for x in rest.split("|") { w.push(x.clone()) }
+            let k = col(s, w[0])
+            if k == 999 || w.len() != 4 { return "no column: $told" }
+            let id = s.desk.t.columns[k].id.clone()
+            potion.tabs.act(mut s, .Filter { id, ask: w[1].clone(), kind: w[2].clone(), text: w[3].clone() }, 0.0, 0.0)
+            s.arrange()
+        }
+        "group" | "sort" => {
+            let k = col(s, rest)
+            let id = if k == 999 { "" } else { s.desk.t.columns[k].id.clone() }
+            potion.tabs.act(mut s, if what == "group" { .GroupBy(id) } else if id == "" { .Unsort("") } else { .SortBy { id, down: false } }, 0.0, 0.0)
+            s.arrange()
+        }
         "undo" => send(mut s, .Cmd { id: potion.cmd.UNDO })
         "redo" => send(mut s, .Cmd { id: potion.cmd.REDO })
         "save" => { s.settle_now(); let _ = s.save() }
@@ -148,5 +199,7 @@ pub layer Agrees: potion.mac.Mac {
     fn notion_post(_name: str, _body: str, _tag: str) -> bool { false }
     fn notion_reply() -> Option<str> { .None }
     fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
+    fn pdf(_html: str, _path: str) -> bool { false }
+    fn live(_keys: str) {}
     fn pic_next() -> Option<potion.mac.Pic> { .None }
 }

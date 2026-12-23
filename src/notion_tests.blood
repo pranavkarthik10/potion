@@ -51,7 +51,8 @@ test "a Notion database keeps its columns, choices and row order" {
     assert h.items[i].parent == "naa1"
     let .Some(t) = h.items[i].table else { assert false; return }
     assert t.title == "Tasks" && t.columns.len() == 4
-    assert t.columns[0].name == "Task" && t.columns[0].width == 300
+    // How wide a column is belongs to the view.
+    assert t.columns[0].name == "Task" && t.views[0].plan().columns(t)[0].1 == 300
     assert t.columns[1].kind is .Select && t.columns[1].options[0].color == 2
     assert t.columns[2].kind is .Date
     assert t.rows[0].cells == ["Two", "Done", "", ""] && t.rows[0].page == "nr2"
@@ -80,4 +81,12 @@ test "Notion's pages are in the list, and only what changed there is new" {
         let _ = l.rescan()?
         assert l.notes.len() == 4 && potion.store.Library.open("/n")?.notes.is_empty()
     }
+}
+
+test "Notion's own list of members is not a page" {
+    let l = sample()
+    l.push("{\"t\":\"c\",\"id\":\"ppl\",\"up\":\"unseen\",\"name\":\"[[\\\"People\\\"]]\",\"made\":5,\"edited\":6}\n")
+    assert potion.notion.gather(l.clone(), potion.notion.Over {}, []).items.len() == 5
+    l.push("{\"t\":\"b\",\"id\":\"me\",\"kind\":\"page\",\"up\":\"ppl\",\"within\":\"collection\",\"hide\":true,\"format\":\"{\\\"system_block_type\\\":\\\"person_profile_main\\\"}\"}\n")
+    assert potion.notion.gather(l, potion.notion.Over {}, []).items.len() == 4
 }

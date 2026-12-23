@@ -1,0 +1,266 @@
+/// Hears of changes the moment they are made in Notion, and makes sure a save never overwrites one.
+///
+/// Notion's message store says which record has a new version. The record is then read like any other.
+/// When the store can't be reached, `sync.blood` looks at the open page every few seconds instead.
+namespace potion.live
+
+/// The text an edit was made to, so that it can be put together with a change made elsewhere.
+@derive(std.Json)
+pub struct Base { id: str = "", was: str = "", next: str = "" }
+
+pub struct Live {
+    /// The store is listening, and the Mac has no network at all.
+    pub open: bool = false
+    pub off: bool = false
+    /// What was last asked for, and when it was last worked out.
+    told: u64 = 0
+    page: str = ""
+    at: i64 = 0
+    /// Records that changed and are to be read: table, id, workspace.
+    due: Vec<(str, str, str)> = []
+    vers: Map<str, i64> = Map.new()
+    fetching: bool = false
+    fetch_at: i64 = 0
+    who_at: i64 = 0
+    /// The save whose texts were compared with Notion's, and whether that is being asked.
+    checked: str = ""
+    checking: bool = false
+    /// Every text a block is known to have had here, so that an old answer isn't taken for a change.
+    had: Map<str, Vec<u64>> = Map.new()
+    /// What each block was last sent as, until the page is read back.
+    pub sent: Map<str, str> = Map.new()
+    pub merged: u64 = 0
+}
+
+priv const SECOND: i64 = 1_000_000_000
+priv const MOST: u64 = 2000
+
+priv fn q(s: str) -> str { std.json.encode(s.clone()) }
+
+/// What the toolbar says about sending and receiving, or empty when all is well.
+pub fn trouble(s: potion.app.State) -> str {
+    if !potion.sync.on(s) { return "" }
+    if s.around.live.off { return if s.dirty || !s.net.out.is_empty() { "Offline · kept on this Mac" } else { "Offline" } }
+    if s.net.struggling() { "Can’t reach Notion · kept on this Mac" } else { "" }
+}
+
+// ---- which records to hear about
+
+/// Tells the message store what is on show, when that changed.
+pub fn follow(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if !potion.sync.on(s) { if s.around.live.told != 0 { s.around.live.told = 0; potion.mac.Mac.live("") }; return }
+    let now = s.now.ns
+    if s.around.live.page == s.open && now - s.around.live.at < 2 * SECOND { return }
+    s.around.live.page = s.open.clone()
+    s.around.live.at = now
+    let keys = wanted(s)
+    let print = std.hash.xxh64(keys, 11)
+    if print == s.around.live.told { return }
+    s.around.live.told = print
+    potion.mac.Mac.live(keys)
+}
+
+/// One line for each record, with the version that is here.
+pub fn wanted(s: potion.app.State) -> str {
+    let out: str = ""
+    let seen = Map.new<str, bool>()
+    for sp in s.net.spaces { out.push("versions/$sp:space 0\n") }
+    for t in s.tabs.all { if t.at.block != "" { key(s, "block", t.at.block, mut out, mut seen) } }
+    let .Some(x) = s.lib.live.get_view(s.open) else { return out }
+    if x.fresh || x.dead { return out }
+    key(s, "block", x.block.id, mut out, mut seen)
+    if x.table is .Some(t) {
+        if !x.simple { key(s, "collection", x.raw, mut out, mut seen); if x.view_id != "" { key(s, "collection_view", x.view_id, mut out, mut seen) } }
+        for r in t.rows { if seen.len() < MOST { key(s, "block", r.id, mut out, mut seen) } }
+        return out
+    }
+    let ids: Vec<str> = []
+    for id in x.nodes.keys_view() { ids.push(id.clone()) }
+    for id in x.holders.keys_view() { ids.push(id.clone()) }
+    // In one order, so that the same page is the same list.
+    ids.sort_by({ a, b => std.text.cmp(a, b) })
+    for id in ids { if seen.len() < MOST { key(s, "block", id, mut out, mut seen) } }
+    for t in x.talks {
+        line(s, "discussion", t.id, "versions/${t.id}:discussion:${t.space}", mut out, mut seen)
+        for n in t.notes { line(s, "comment", n.id, "versions/${n.id}:comment:${t.space}", mut out, mut seen) }
+    }
+    out
+}
+
+priv fn key(s: potion.app.State, table: str, id: str, mut out: str, mut seen: Map<str, bool>) { line(s, table, id, "versions/$id:$table", mut out, mut seen) }
+priv fn line(s: potion.app.State, table: str, id: str, name: str, mut out: str, mut seen: Map<str, bool>) {
+    if id == "" || seen.contains(id) { return }
+    let _ = seen.put(id.clone(), true)
+    out.push("$name ${std.num.max(s.net.over.version(table, id), 0)}\n")
+}
+
+// ---- news
+
+pub fn heard(mut s: potion.app.State, tag: str, body: str) needs { potion.mac.Mac } {
+    if tag == "net" {
+        let was = s.around.live.off
+        s.around.live.off = body == "off"
+        // Back again: send what waited, and look at the page at once.
+        if was && !s.around.live.off { potion.sync.again(mut s) }
+        return
+    }
+    if body == "open" { s.around.live.open = true; if s.open != "" { potion.sync.reload(mut s, 0) }; return }
+    if body == "closed" { s.around.live.open = false; return }
+    let gap = (try std.text.rfind(body, " ")).ok() ?? 0
+    let name = body[..gap].clone()
+    let ver = ((try std.num.parse_f64(body[std.num.min(gap + 1, body.len())..])).ok() ?? 0.0).to_i64()
+    if !name.starts_with("versions/") { return }
+    let colon = (try name.find_from(":", 9)).ok() ?? name.len()
+    let id = name[9..colon].clone()
+    let table = name[std.num.min(colon + 1, name.len())..].clone()
+    let space: str = ""
+    if (try table.find(":")) is .Ok(k) { space = table[k + 1..].clone(); table = table[..k].clone() }
+    if table == "space" {
+        // The first word about a workspace is only how things are.
+        if s.around.live.vers.lookup(id) is .Some(v) { if ver > v { s.around.live.who_at = s.now.ns + 2 * SECOND } }
+        let _ = s.around.live.vers.put(id, ver)
+        return
+    }
+    if ver <= s.net.over.version(table, id) { return }
+    let _ = s.around.live.vers.put(id.clone(), ver)
+    if space == "" { space = space_at(s) }
+    owe(mut s, table, id, space)
+    pump(mut s)
+}
+
+priv fn space_at(s: potion.app.State) -> str { if s.lib.live.get_view(s.open) is .Some(x) { x.space.clone() } else { potion.sync.home(s) } }
+
+priv fn owe(mut s: potion.app.State, table: str, id: str, space: str) { if !s.around.live.due.any({ d => d.1 == id }) { s.around.live.due.push((table.clone(), id.clone(), space.clone())) } }
+
+/// Reads what changed. Waits for saves to be done, because those are news too.
+pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
+    let now = s.now.ns
+    if !potion.sync.on(s) { return }
+    if s.around.live.who_at != 0 && now >= s.around.live.who_at { s.around.live.who_at = 0; let _ = potion.sync.ask_who() }
+    if s.around.live.due.is_empty() || !potion.sync.quiet(s) || (s.around.live.fetching && now < s.around.live.fetch_at) { return }
+    let each: str = ""
+    let n: u64 = 0
+    let left: Vec<(str, str, str)> = []
+    for (table, id, space) in s.around.live.due {
+        if s.net.over.version(table, id) >= (s.around.live.vers.lookup(id) ?? 1) { continue }
+        if n >= 200 { left.push((table.clone(), id.clone(), space.clone())); continue }
+        if n > 0 { each.push(",") }
+        n += 1
+        each.push("{\"pointer\":{\"table\":${q(table)},\"id\":${q(id)},\"spaceId\":${q(space)}},\"version\":-1}")
+    }
+    s.around.live.due = move left
+    if n == 0 { return }
+    s.around.live.fetching = potion.mac.Mac.notion_post("syncRecordValues", "{\"requests\":[$each]}", "around news")
+    // An answer that never comes doesn't hold up the next.
+    s.around.live.fetch_at = now + 10 * SECOND
+}
+
+pub fn read(mut s: potion.app.State, good: bool, body: str) needs { potion.mac.Mac } {
+    s.around.live.fetching = false
+    if !good { return }
+    let got = s.net.over.absorb(body)
+    if got.is_empty() { pump(mut s); return }
+    s.net.stale = true
+    let space = space_at(s)
+    // Blocks nobody has asked for yet, such as a paragraph just added.
+    for id in got { for kid in s.net.over.unknown_kids(id) { if s.around.live.due.len() < 400 { owe(mut s, "block", kid, space) } } }
+    pump(mut s)
+    // Comments and what is inside new blocks come with the whole page, a little later.
+    potion.sync.reload(mut s, 1)
+}
+
+// ---- before a save
+
+/// The texts some operations replace, as they were in the page the edit was made to.
+pub fn bases(mut s: potion.app.State, x: potion.notion.Item, ops: [str]) -> Vec<Base> {
+    let out: Vec<Base> = []
+    for o in ops {
+        if !o.contains("\"replaceTextInBlock\"") { continue }
+        let got: Option<(str, str)> = try text_op(o)
+        let .Some((id, next)) = got else { continue }
+        let .Some(i) = x.blocks.find_index({ b => b.src == id }) else { continue }
+        let b = Base { id: id.clone(), was: potion.merge.plain(potion.push.segments(x.blocks[i], x.links)), next: potion.merge.plain(next) }
+        note(mut s, b)
+        out.push(move b)
+    }
+    out
+}
+
+priv fn text_op(o: str) -> (str, str) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(o)
+    (c.field("pointer")?.str_or("id", "")?, std.text.from_utf8_lossy(c.field("args")?.field("textValue")?.raw()?))
+}
+
+priv fn note(mut s: potion.app.State, b: Base) { had(mut s, b.id, b.was); had(mut s, b.id, b.next) }
+priv fn had(mut s: potion.app.State, id: str, text: str) {
+    let all = s.around.live.had.lookup(id) ?? []
+    let print = std.hash.xxh64(text, 5)
+    if all.contains(print) { return }
+    all.push(print)
+    if all.len() > 200 { let _ = all.try_remove(0) }
+    let _ = s.around.live.had.put(id.clone(), move all)
+}
+
+/// Whether the first save in line can go. If not, its texts are first compared with Notion's.
+pub fn ready(mut s: potion.app.State) -> bool needs { potion.mac.Mac } {
+    if s.net.out.is_empty() { return false }
+    let t = s.net.out[0].clone()
+    if t.bases.is_empty() || s.around.live.checked == t.id { return true }
+    if s.around.live.checking { return false }
+    // After a restart the texts in line are all there is to go by.
+    for o in s.net.out.clone() { for b in o.bases { note(mut s, b) } }
+    let each: str = ""
+    for b in t.bases { if each != "" { each.push(",") }; each.push("{\"pointer\":{\"table\":\"block\",\"id\":${q(b.id)},\"spaceId\":${q(t.space)}},\"version\":-1}") }
+    s.around.live.checking = potion.mac.Mac.notion_post("syncRecordValues", "{\"requests\":[$each]}", "around check ${t.id}")
+    false
+}
+
+/// Forgets the comparison, when a save has to be sent again later.
+pub fn recheck(mut s: potion.app.State) { s.around.live.checked = "" }
+
+/// Notion's texts before a save. Where one isn't what the edit was made to, both changes are kept.
+pub fn check(mut s: potion.app.State, id: str, code: str, body: str) needs { potion.mac.Mac, std.sys.Fs } {
+    s.around.live.checking = false
+    if s.net.out.is_empty() || s.net.out[0].id != id { return }
+    if code == "0" || code == "429" || code.starts_with("5") { potion.sync.later(mut s); return }
+    if code == "401" { potion.sync.sign_in_again(mut s); return }
+    s.around.live.checked = id.clone()
+    if code != "200" { return }
+    let fresh = potion.notion.Over {}
+    let _ = fresh.absorb(body)
+    let t = s.net.out[0].clone()
+    let changed = false
+    let first: Vec<str> = []
+    for b in t.bases {
+        let ver = fresh.version("block", b.id)
+        if ver < 0 { continue }
+        // The answer can lag behind what was heard already.
+        let theirs = potion.merge.plain(if ver < s.net.over.version("block", b.id) { s.net.over.title_of(b.id) } else { fresh.title_of(b.id) })
+        if fresh.is_dead(b.id) && !s.net.over.is_dead(b.id) && b.next != b.was && !t.ops.any({ o => o.contains(b.id) && o.contains("\"alive\"") }) {
+            // Deleted elsewhere while it was being written in here: the words come back.
+            for o in potion.push.revive(b.id, fresh.parent_of(b.id), t.space) { first.push(o.clone()) }
+            changed = true
+        }
+        // It can also lag behind the save before this one. Then what was sent is what Notion has.
+        if theirs != b.was && (s.around.live.had.lookup(b.id) ?? []).contains(std.hash.xxh64(theirs, 5)) { theirs = s.around.live.sent.lookup(b.id) ?? b.was }
+        let _ = s.around.live.sent.put(b.id.clone(), b.next.clone())
+        let both = potion.merge.text(b.was, theirs, b.next)
+        if both == b.next { continue }
+        for k in 0..t.ops.len() {
+            let is_it: Option<(str, str)> = if t.ops[k].contains("\"replaceTextInBlock\"") { try text_op(t.ops[k]) } else { .None }
+            if is_it is .Some(o) { if o.0 == b.id { t.ops[k] = potion.push.reworded(b.id, t.space, both) } }
+        }
+        had(mut s, b.id, theirs)
+        had(mut s, b.id, both)
+        let _ = s.around.live.sent.put(b.id.clone(), both.clone())
+        s.around.live.merged += 1
+        changed = true
+    }
+    if !changed { return }
+    for o in t.ops { first.push(o.clone()) }
+    t.ops = move first
+    // The page won't read back as it was left here.
+    potion.sync.expect_other(mut s, t.page)
+    s.net.out[0] = move t
+    potion.sync.keep_out(mut s)
+}

@@ -5,9 +5,12 @@ namespace potion.base
 /// A database as it was before a change made from another page, and how many steps of typing came before it.
 pub struct Past { pub db: str, pub depth: u64, pub was: potion.table.Table }
 
+/// Whether a database is the one being worked in: the open one, or one in the open page.
+pub fn on_desk(s: potion.app.State, db: str) -> bool { db != "" && s.in_desk() && s.desk_note() == db }
+
 /// A copy of a database's table, as it is on screen. For answering clicks and keys; drawing looks at the table itself.
 pub fn of(s: potion.app.State, db: str) -> Option<potion.table.Table> {
-    if db == s.open && s.is_table() { return .Some(s.desk.t.clone()) }
+    if on_desk(s, db) { return .Some(s.desk.t.clone()) }
     let .Some(x) = s.lib.live.get_view(db) else { return .None }
     x.table.clone()
 }
@@ -21,7 +24,7 @@ pub fn named(s: potion.app.State, raw: str) -> str {
 
 /// Whether a database can be changed from here.
 pub fn can(s: potion.app.State, db: str) -> bool {
-    if db == s.open { return !s.frozen() }
+    if on_desk(s, db) { return !s.frozen() }
     let .Some(x) = s.lib.live.get_view(db) else { return false }
     potion.sync.on(s) && !x.dead && !x.twice && !(x.table is .None)
 }
@@ -29,7 +32,7 @@ pub fn can(s: potion.app.State, db: str) -> bool {
 /// Changes a database. On screen it is one step of Undo and goes with the next save; elsewhere it goes at once.
 pub fn change(mut s: potion.app.State, db: str, edit: |mut potion.table.Table|) needs { std.sys.Fs } {
     if !can(s, db) { return }
-    if db == s.open {
+    if on_desk(s, db) {
         s.desk.mark()
         name(mut s.net.maker, mut s.desk.t)
         edit(mut s.desk.t)
@@ -43,6 +46,40 @@ pub fn change(mut s: potion.app.State, db: str, edit: |mut potion.table.Table|) 
     name(mut s.net.maker, mut t)
     edit(mut t)
     write(mut s, x, t)
+}
+
+/// How a column is shown.
+pub enum Seat { Hide, Show, Wrap(bool), Calc(str), Sort(bool), Before(str) }
+
+/// Changes how a column is shown in the view that is open. A table with no views keeps such things itself.
+pub fn seat(mut s: potion.app.State, db: str, id: str, what: Seat) needs { std.sys.Fs } {
+    let k: Option<u64> = if on_desk(s, db) { potion.grid.view_at(s) } else { .None }
+    change(mut s, db) { mut t => seated(mut t, k, id, what) }
+}
+
+priv fn seated(mut t: potion.table.Table, k: Option<u64>, id: str, what: Seat) {
+    let .Some(c) = t.columns.find_index({ x => x.id == id }) else { return }
+    if k is .Some(n) {
+        let v = t.views[n].clone()
+        match what {
+            .Hide => potion.alter.show(t, mut v, id, false)
+            .Show => potion.alter.show(t, mut v, id, true)
+            .Wrap(on) => potion.alter.set_prop(t, mut v, id, "wrap", .Yes(on))
+            .Calc(how) => potion.alter.calculate(mut v, id, how)
+            .Sort(down) => potion.alter.sort(mut v, id, down)
+            .Before(to) => potion.alter.arrange(t, mut v, id, to)
+        }
+        t.views[n] = move v
+        return
+    }
+    match what {
+        .Hide => t.columns[c].hidden = true
+        .Show => t.columns[c].hidden = false
+        .Calc(how) => t.columns[c].calc = how.clone()
+        .Sort(down) => t.sort(c, down)
+        .Before(to) => potion.props.shift(mut t, c, t.columns.find_index({ x => x.id == to }) ?? t.columns.len())
+        .Wrap(_) => {}
+    }
 }
 
 /// Values are kept beside a cell by their column's id, so every column needs one.
@@ -78,7 +115,6 @@ pub fn undo(mut s: potion.app.State, back: bool) -> bool needs { std.sys.Fs } {
 /// After something was written: a row and its page say the same name, and what is worked out is worked out again.
 pub fn follow(mut s: potion.app.State, id: str, table: bool) {
     if table { name_pages(mut s, id); again(mut s) } else { name_row(mut s, id) }
-    if s.is_table() { potion.grid.sum_up(mut s) }
 }
 
 /// Gives rows' pages the names their rows have now.
@@ -129,7 +165,7 @@ pub fn again(mut s: potion.app.State) {
     for x in all {
         let same = if s.lib.live.get_view(x.id) is .Some(old) { old.print == x.print } else { true }
         if same { continue }
-        if x.id == s.open && s.is_table() { take_worked(mut s.desk.t, x) }
+        if on_desk(s, x.id) { take_worked(mut s.desk.t, x); s.stale_face() }
         s.lib.put_live(x.clone())
     }
 }

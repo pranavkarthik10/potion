@@ -1,0 +1,230 @@
+/// The Trash: everything deleted in Notion, as its own Trash lists it, and notes deleted here.
+namespace potion.bin
+
+pub struct Row {
+    pub hit: potion.quick.Hit
+    /// Which kind of record it is in Notion. Empty for a note of this Mac's own.
+    pub table: str = ""
+    /// Notion lets only some people delete a page for good.
+    pub can_wipe: bool = true
+}
+
+pub struct Panel {
+    pub field: ui.TextField = ui.TextField {}
+    pub rows: Vec<Row> = []
+    pub scroll: f32 = 0.0
+    pub over: Option<(u64, f32)> = .None
+    pub waiting: bool = false
+    pub failed: bool = false
+    asked: Option<str> = .None
+    found: Vec<Row> = []
+    answer: str = ""
+}
+
+/// What was deleted or put back since Potion started. Notion's list takes a while to show it.
+pub struct Lately { pub binned: Vec<str> = [], pub left: Vec<str> = [] }
+
+pub enum Msg { Type { change: ui.FieldChange }, List { ev: ui.InputEvent } }
+
+pub const WIDE: f32 = 420.0
+pub const FIELD: f32 = 48.0
+pub const FOOT: f32 = 40.0
+pub const LINE: f32 = 46.0
+priv const BUTTON: f32 = 28.0
+
+pub fn open(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac } {
+    s.around.bin = .Some(Panel {})
+    s.around.field = .Bin
+    s.typing = false
+    s.finding = false
+    look(mut s)
+    ask(mut s)
+    c.focus(ui.key("root").child("bin").child("in").child("panel").child("top").child("q"))
+}
+
+/// Asks Notion for what was deleted, one question at a time.
+pub fn ask(mut s: potion.app.State) needs { potion.mac.Mac } {
+    let .Some(p) = s.around.bin.clone() else { return }
+    let q = p.field.value.trim()
+    if p.waiting || p.asked == .Some(q.clone()) || !potion.sync.on(s) { return }
+    p.waiting = potion.mac.Mac.notion_post("search", potion.quick.body(q, potion.around.space_of(s), 100, true), "around bin")
+    p.asked = .Some(move q)
+    s.around.bin = .Some(move p)
+}
+
+pub fn heard(mut s: potion.app.State, good: bool, answer: str) needs { potion.mac.Mac } {
+    let .Some(p) = s.around.bin.clone() else { return }
+    p.waiting = false
+    p.failed = !good
+    if good { p.found = read(s, answer); p.answer = answer.clone() }
+    s.around.bin = .Some(move p)
+    look(mut s)
+    ask(mut s)
+}
+
+/// The lines in one answer from Notion.
+pub fn read(s: potion.app.State, answer: str) -> Vec<Row> {
+    let over = potion.notion.Over {}
+    let _ = over.absorb(answer)
+    let kept: Vec<str> = []
+    let _: Option<()> = try kept_in(answer, mut kept)
+    let out: Vec<Row> = []
+    for h in potion.quick.read(s, answer) { out.push(Row { hit: h.clone(), table: over.table_of(h.at.block), can_wipe: !kept.contains(h.at.block) }) }
+    out
+}
+
+priv fn kept_in(answer: str, mut out: Vec<str>) fails { std.json.Bad } {
+    let .Some(all) = std.json.Cursor.new(answer).opt_field("results")? else { return }
+    let each = all
+    while each.next_elem()? is .Some(r) { if !r.bool_or("canDeleteFromTrash", true)? { out.push(r.str_or("id", "")?) } }
+}
+
+/// Works out the lines for what has been typed.
+pub fn look(mut s: potion.app.State) {
+    let .Some(p) = s.around.bin.clone() else { return }
+    let words = potion.quick.split(p.field.value)
+    let rows: Vec<Row> = []
+    // Notes of this Mac, and pages deleted just now that Notion's list doesn't have yet.
+    for i in 0..s.lib.notes.len() {
+        let m = s.lib.notes[i]
+        if !m.trashed || (m.notion && !s.around.lately.binned.contains(m.id)) { continue }
+        let name = s.title_of(i)
+        let low = std.text.lower(name)
+        if !words.all({ w => low.contains(w) }) { continue }
+        let h = potion.quick.Hit { at: potion.strip.spot(s, m.id), path: potion.quick.path_of(s, m.id), when: m.updated }
+        h.name_on = potion.quick.marks(h.at.name, words)
+        rows.push(Row { hit: move h, table: if m.notion { "block" } else { "" } })
+    }
+    for r in p.found {
+        if s.around.lately.left.contains(r.hit.at.id) || rows.any({ o => o.hit.at.id == r.hit.at.id }) { continue }
+        rows.push(r.clone())
+    }
+    p.rows = move rows
+    p.scroll = potion.app.clamp(p.scroll, p.all_h() - list_h(s, p))
+    s.around.bin = .Some(move p)
+}
+
+// ---- putting back and deleting for good
+
+/// Puts a page back where it was. Notion picks a place if that is gone too.
+pub fn put_back(mut s: potion.app.State, at: potion.strip.Spot, table: str) needs { potion.mac.Mac } {
+    let p = pointer(at, table)
+    if !potion.mac.Mac.notion_post("restoreRecord", "{\"pointer\":$p}", "around back ${at.id}") { potion.mac.Mac.beep() }
+}
+
+pub fn wipe(mut s: potion.app.State, at: potion.strip.Spot, table: str) needs { potion.mac.Mac } {
+    let p = pointer(at, table)
+    if !potion.mac.Mac.notion_post("deleteContentRecords", "{\"records\":[$p],\"permanentlyDelete\":true}", "around wiped ${at.id}") { potion.mac.Mac.beep() }
+}
+
+priv fn pointer(at: potion.strip.Spot, table: str) -> str { "{\"table\":${std.json.encode(table.clone())},\"id\":${std.json.encode(at.block.clone())},\"spaceId\":${std.json.encode(at.space.clone())}}" }
+
+pub fn sure(name: str) -> bool needs { potion.mac.Mac } {
+    potion.mac.Mac.confirm("Delete “$name” forever?", "It will be gone from Notion on all your devices, with everything inside it. You can’t undo this.", "Delete Forever")
+}
+
+/// Notion put a page back.
+pub fn back(mut s: potion.app.State, id: str, good: bool, answer: str) {
+    if !good { s.notice = "Notion couldn’t restore that page."; return }
+    left(mut s, id)
+    let _ = s.net.over.absorb(answer)
+    s.net.stale = true
+    if s.lib.index(id) is .Some(i) { s.lib.notes[i].trashed = false }
+    if s.lib.live.lookup(id) is .Some(x) { x.dead = false; s.lib.put_live(move x) }
+    // What is inside it comes with the next look.
+    if s.lib.live.contains(id) { s.net.want = id.clone(); s.net.load_at = 0 }
+    s.list()
+    look(mut s)
+}
+
+/// Notion deleted a page for good.
+pub fn wiped(mut s: potion.app.State, id: str, good: bool) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if !good { s.notice = "Notion couldn’t delete that page."; return }
+    left(mut s, id)
+    if s.net.keep.find_index({ k => potion.notion.note_id(k) == id }) is .Some(k) { let _ = s.net.keep.try_remove(k) }
+    if s.lib.live.lookup(id) is .Some(x) { let _ = x; let _ = s.lib.live.remove(id) }
+    if s.lib.index(id) is .Some(i) { let _ = s.lib.notes.try_remove(i) }
+    if s.open == id { s.open = ""; s.list(); s.show_first() } else { s.list() }
+    look(mut s)
+}
+
+priv fn left(mut s: potion.app.State, id: str) {
+    if s.around.lately.binned.find_index({ b => b == id }) is .Some(k) { let _ = s.around.lately.binned.try_remove(k) }
+    if !s.around.lately.left.contains(id) { s.around.lately.left.push(id.clone()) }
+}
+
+/// A page was deleted here.
+pub fn binned(mut s: potion.app.State, id: str) {
+    if s.around.lately.left.find_index({ b => b == id }) is .Some(k) { let _ = s.around.lately.left.try_remove(k) }
+    if !s.around.lately.binned.contains(id) { s.around.lately.binned.push(id.clone()) }
+}
+
+// ---- the panel
+
+pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.around.bin.clone() else { return }
+    match move m {
+        .Type { change } => {
+            s.around.field = .Bin
+            s.typing = false
+            let was = p.field.value.clone()
+            let _ = p.field.apply_change(change)
+            let same = p.field.value == was
+            s.around.bin = .Some(move p)
+            if !same { typed(mut s) }
+        }
+        .List { ev } => list(mut s, move p, ev, mut c)
+    }
+}
+
+pub fn typed(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.around.bin.clone() is .Some(p) { p.scroll = 0.0; p.over = .None; s.around.bin = .Some(move p) }
+    look(mut s)
+    ask(mut s)
+}
+
+priv fn list(mut s: potion.app.State, move p: Panel, ev: ui.InputEvent, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    s.cursor = .Default
+    match ev.kind {
+        .Wheel { dy, .. } => { p.scroll = potion.app.clamp(p.scroll + dy, p.all_h() - list_h(s, p)); p.over = p.at(ev.y, ev.x); s.around.bin = .Some(move p) }
+        .Move => { p.over = p.at(ev.y, ev.x); s.around.bin = .Some(move p) }
+        .Leave => { p.over = .None; s.around.bin = .Some(move p) }
+        .Down { .. } => {
+            let .Some((i, x)) = p.at(ev.y, ev.x) else { return }
+            let r = p.rows[i].clone()
+            let at = r.hit.at.clone()
+            match button(r, x) {
+                1 => if r.table == "" { s.note_command(potion.cmd.RESTORE, at.id); look(mut s) } else { put_back(mut s, at, r.table) }
+                2 => if r.table == "" { s.note_command(potion.cmd.ERASE, at.id); look(mut s) } else if sure(at.name) { wipe(mut s, at, r.table) }
+                _ => {
+                    if p.answer != "" { let _ = s.net.over.absorb(p.answer) }
+                    s.around.bin = .None
+                    s.around.field = .None
+                    s.trash = false
+                    potion.around.visit(mut s, at, ev.mods.cmd, true, mut c)
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Which button of a line is at `x`: 1 puts back, 2 deletes for good, 0 is the line itself.
+pub fn button(r: Row, x: f32) -> u64 {
+    let (a, b) = buttons()
+    if x >= a && x < a + BUTTON { 1 } else if r.can_wipe && x >= b && x < b + BUTTON { 2 } else { 0 }
+}
+pub fn buttons() -> (f32, f32) { (WIDE - 74.0, WIDE - 44.0) }
+
+pub fn Panel.all_h(p: Panel) -> f32 { p.rows.len().to_f32() * LINE + 12.0 }
+pub fn list_h(s: potion.app.State, p: Panel) -> f32 {
+    let room = std.num.max(std.num.min(s.h - 120.0, 560.0) - FIELD - FOOT, 120.0)
+    if p.rows.is_empty() { 90.0 } else { std.num.min(p.all_h(), room) }
+}
+priv fn Panel.at(p: Panel, y: f32, x: f32) -> Option<(u64, f32)> {
+    let k = (y - 6.0 + p.scroll) / LINE
+    if k < 0.0 || k.to_u64() >= p.rows.len() { .None } else { .Some((k.to_u64(), x)) }
+}
+
+/// Beside the button that opens it, at the foot of the sidebar.
+pub fn place(s: potion.app.State, tall: f32) -> (f32, f32) { (if s.side { potion.app.SIDE + 6.0 } else { 12.0 }, std.num.max(s.h - tall - 12.0, 12.0)) }

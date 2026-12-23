@@ -13,6 +13,8 @@ pub const ERASE: i32 = 9
 pub const SIDEBAR: i32 = 10
 pub const FIND: i32 = 11
 pub const SHOW_TRASH: i32 = 12
+pub const SPACES: i32 = 400
+pub const SPACE_ALL: i32 = 401
 pub const BACK: i32 = 13
 pub const SIGN_IN: i32 = 14
 pub const SIGN_OUT: i32 = 15
@@ -54,6 +56,30 @@ pub const MENU_MORE: i32 = 71
 pub const GRID: i32 = 72
 pub const BOARD: i32 = 73
 pub const ADD_ROW: i32 = 74
+
+// 350 to 399: what is around a page. `around.blood` runs these.
+pub const QUICK: i32 = 350
+pub const TAB_NEW: i32 = 351
+pub const TAB_CLOSE: i32 = 352
+pub const TAB_NEXT: i32 = 353
+pub const TAB_PREV: i32 = 354
+pub const GO_BACK: i32 = 355
+pub const GO_AHEAD: i32 = 356
+pub const TAB_REOPEN: i32 = 357
+pub const SEEK: i32 = 358
+pub const SEEK_NEXT: i32 = 359
+pub const TAB_1: i32 = 360
+pub const SEEK_PREV: i32 = 369
+pub const COPY_LINK: i32 = 372
+pub const DUPLICATE: i32 = 373
+pub const MOVE_TO: i32 = 374
+pub const LOCK: i32 = 375
+pub const INFO: i32 = 376
+pub const EXPORT_HTML: i32 = 377
+pub const EXPORT_PDF: i32 = 378
+pub const HISTORY: i32 = 379
+pub const COMMENT: i32 = 370
+pub const COMMENTS: i32 = 371
 
 /// The kind of block a command makes, if it makes one.
 pub fn kind_of(c: i32) -> Option<potion.doc.Kind> {
@@ -114,11 +140,24 @@ pub fn bar() -> str {
     line(mut m, NEW_TABLE, "", "cs:n", "New Database", "")
     line(mut m, SUBPAGE, "", "co:n", "New Page Inside This One", "")
     m.push("-\n")
+    line(mut m, TAB_NEW, "", "c:t", "New Tab", "")
+    line(mut m, TAB_CLOSE, "", "c:w", "Close Tab", "")
+    line(mut m, TAB_REOPEN, "", "cs:t", "Reopen Closed Tab", "")
+    m.push("-\n")
     line(mut m, SIGN_IN, "", "", "Sign In to Notion…", "")
     line(mut m, SIGN_OUT, "", "", "Sign Out of Notion", "")
     m.push("-\n")
     line(mut m, PIN, "", "", "Add to or Remove from Favorites", "")
-    line(mut m, EXPORT, "", "cs:e", "Export…", "")
+    line(mut m, COPY_LINK, "", "c:l", "Copy Link to Page", "")
+    line(mut m, DUPLICATE, "", "", "Duplicate Page", "")
+    line(mut m, MOVE_TO, "", "cs:p", "Move Page To…", "")
+    line(mut m, INFO, "", "", "Page Info", "")
+    line(mut m, HISTORY, "", "", "Page History", "")
+    m.push(">Export\n")
+    line(mut m, EXPORT, "", "cs:e", "Markdown or Text…", "")
+    line(mut m, EXPORT_HTML, "", "", "HTML…", "")
+    line(mut m, EXPORT_PDF, "", "", "PDF…", "")
+    m.push("<\n")
     line(mut m, REVEAL, "", "cs:r", "Show in Finder", "")
     m.push("-\n")
     line(mut m, TRASH, "", "", "Move to Trash", "")
@@ -130,12 +169,16 @@ pub fn bar() -> str {
     line(mut m, COPY, "", "c:c", "Copy", "")
     line(mut m, PASTE, "", "c:v", "Paste", "")
     line(mut m, ALL, "", "c:a", "Select All", "")
-    m.push("<\n>Format\n")
+    m.push("-\n>Find\n")
+    line(mut m, SEEK, "", "c:f", "Find in Page…", "")
+    line(mut m, SEEK_NEXT, "", "c:g", "Find Next", "")
+    line(mut m, SEEK_PREV, "", "cs:g", "Find Previous", "")
+    m.push("<\n<\n>Format\n")
     line(mut m, H1, "", "cs:h", "Heading", "")
     line(mut m, H2, "", "cs:j", "Subheading", "")
     line(mut m, H3, "", "cs:k", "Small Heading", "")
     line(mut m, BODY, "", "cs:b", "Body", "")
-    line(mut m, CODE, "", "cs:m", "Code", "")
+    line(mut m, CODE, "", "co:8", "Code", "")
     line(mut m, QUOTE, "", "c:'", "Block Quote", "")
     m.push("-\n")
     line(mut m, TODO, "", "cs:l", "Checklist", "")
@@ -145,16 +188,26 @@ pub fn bar() -> str {
     marks(mut m, 0, true)
     m.push("<\n")
     line(mut m, LINK, "", "c:k", "Link…", "")
+    line(mut m, COMMENT, "", "cs:m", "Comment", "")
     m.push("-\n")
-    line(mut m, INDENT, "", "c:]", "Increase Indent", "")
-    line(mut m, OUTDENT, "", "c:[", "Decrease Indent", "")
+    line(mut m, INDENT, "", "", "Increase Indent", "")
+    line(mut m, OUTDENT, "", "", "Decrease Indent", "")
     line(mut m, UP, "", "c^:\u{f700}", "Move Up", "")
     line(mut m, DOWN, "", "c^:\u{f701}", "Move Down", "")
     m.push("<\n>View\n")
     line(mut m, SIDEBAR, "", "c^:s", "Show or Hide Sidebar", "")
     line(mut m, FIND, "", "co:f", "Search", "")
-    line(mut m, BACK, "", "co:[", "Back to Parent Page", "")
-    m.push("-\n<\n")
+    line(mut m, BACK, "", "cs:u", "Go to Parent Page", "")
+    m.push("-\n")
+    line(mut m, COMMENTS, "", "", "Show or Hide Comments", "")
+    line(mut m, QUICK, "", "c:p", "Quick Find", "")
+    line(mut m, GO_BACK, "", "c:[", "Back", "")
+    line(mut m, GO_AHEAD, "", "c:]", "Forward", "")
+    m.push(">Tabs\n")
+    line(mut m, TAB_NEXT, "", "^:\t", "Next Tab", "")
+    line(mut m, TAB_PREV, "", "^s:\u{19}", "Previous Tab", "")
+    for i in 0..9i32 { line(mut m, TAB_1 + i, "", "c:${i + 1}", if i == 8 { "Last Tab" } else { "Tab ${i + 1}" }, "") }
+    m.push("<\n-\n<\n")
     m
 }
 
@@ -184,6 +237,18 @@ priv fn style_line(mut m: str, c: i32, k: potion.doc.Kind) {
     line(mut m, c, if made == k { "c" } else { "" }, "", kind_name(made), "")
 }
 
+/// The workspaces to look at. `on` is the one on show, or none when all are.
+pub fn spaces_menu(names: [str], icons: [str], on: Option<u64>) -> str {
+    let m: str = ""
+    for i in 0..names.len() {
+        let icon = if i < icons.len() && potion.emoji.any(icons[i]) { "${icons[i]}  " } else { "" }
+        line(mut m, SPACE_ALL + 1 + i.to_i32(), if on == .Some(i) { "c" } else { "" }, "", "$icon${if names[i] != "" { names[i].clone() } else { "Notion" }}", "")
+    }
+    m.push("-\n")
+    line(mut m, SPACE_ALL, if on is .None { "c" } else { "" }, "", "All workspaces", "")
+    m
+}
+
 /// What a right-click on text offers.
 pub fn text_menu(selected: bool, link: bool, on: u8, k: potion.doc.Kind) -> str {
     let m: str = ""
@@ -198,6 +263,7 @@ pub fn text_menu(selected: bool, link: bool, on: u8, k: potion.doc.Kind) -> str 
     m.push("<\n")
     line(mut m, LINK, "", "", if link { "Edit Link…" } else { "Add Link…" }, "link")
     if link { line(mut m, UNLINK, "", "", "Remove Link", "") }
+    line(mut m, COMMENT, "", "", "Comment", "text.bubble")
     m.push("-\n")
     line(mut m, UP, "", "", "Move Up", "arrow.up")
     line(mut m, DOWN, "", "", "Move Down", "arrow.down")
@@ -205,17 +271,28 @@ pub fn text_menu(selected: bool, link: bool, on: u8, k: potion.doc.Kind) -> str 
 }
 
 /// The pop-up behind the … button, also shown for a right-click on a note in the list.
-pub fn note_menu(pinned: bool, trashed: bool, table: bool, notion: bool) -> str {
+pub fn note_menu(pinned: bool, trashed: bool, table: bool, notion: bool, locked: bool) -> str {
     let m: str = ""
     if trashed {
         line(mut m, RESTORE, "", "", "Restore", "arrow.uturn.backward")
-        if !notion { line(mut m, ERASE, "", "", "Delete Forever…", "trash") }
+        line(mut m, ERASE, "", "", "Delete Forever…", "trash")
         return m
     }
     line(mut m, PIN, "", "", if pinned { "Remove from Favorites" } else { "Add to Favorites" }, if pinned { "star.slash" } else { "star" })
     if !table { line(mut m, SUBPAGE, "", "", "New Page Inside This One", "document.badge.plus") }
     m.push("-\n")
-    line(mut m, EXPORT, "", "", if table { "Export as Text…" } else { "Export as Markdown…" }, "square.and.arrow.up")
+    if notion { line(mut m, COPY_LINK, "", "", "Copy Link", "link") }
+    line(mut m, DUPLICATE, "", "", "Duplicate", "plus.square.on.square")
+    line(mut m, MOVE_TO, "", "", "Move To…", "arrow.turn.up.right")
+    if notion && !table { line(mut m, LOCK, "", "", if locked { "Unlock Page" } else { "Lock Page" }, if locked { "lock.open" } else { "lock" }) }
+    m.push("-\n")
+    line(mut m, INFO, "", "", "Page Info", "info.circle")
+    if notion && !table { line(mut m, HISTORY, "", "", "Page History", "clock.arrow.circlepath") }
+    m.push(">Export\n")
+    line(mut m, EXPORT, "", "", if table { "Text…" } else { "Markdown…" }, "")
+    line(mut m, EXPORT_HTML, "", "", "HTML…", "")
+    line(mut m, EXPORT_PDF, "", "", "PDF…", "")
+    m.push("<\n")
     if notion { line(mut m, REVEAL, "", "", "Open in Notion", "arrow.up.forward.app") } else { line(mut m, REVEAL, "", "", "Show in Finder", "folder") }
     m.push("-\n")
     line(mut m, TRASH, "", "", "Delete", "trash")

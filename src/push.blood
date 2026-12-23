@@ -478,7 +478,6 @@ pub fn begin_table(mut mk: Maker, space: str, up: str, within: str, parent: str,
     for c in made.columns {
         schema.push("${q(c.id)}:${define(c, "")}")
         shown.push("{\"property\":${q(c.id)},\"visible\":true,\"width\":${c.width}}")
-        x.listed.push(c.id.clone())
         let _ = x.defs.put(c.id.clone(), define(c, ""))
     }
     let fields = list(schema)
@@ -490,9 +489,77 @@ pub fn begin_table(mut mk: Maker, space: str, up: str, within: str, parent: str,
         create(x.block.id, space, kind, up, within, "{}", ",\"collection_id\":${q(db)},\"view_ids\":[${q(x.view_id)}],\"format\":{\"collection_pointer\":$point}${mine(within, who)}", who, now)
     ]
     if within == "space" { ops.push(listed(space, x.block.id)) }
+    made.views = [potion.views.View { id: x.view_id.clone(), home: x.block.id.clone(), format: potion.tree.tidy("{\"collection_pointer\":$point,\"table_properties\":${list(shown)}}") }]
     x.table = .Some(move made)
     x.print = x.printed()
     Push { ops: move ops, item: move x }
+}
+
+// ---- views
+
+priv fn see(id: str, space: str, path: str, command: str, args: str) -> str { op("collection_view", id, space, path, command, args) }
+
+/// The settings of a view that differ, one at a time, so that others changed elsewhere are kept.
+priv fn settings(mut ops: Vec<str>, id: str, space: str, under: str, was: str, now_is: str) {
+    if was == now_is { return }
+    let a = potion.tree.parse(was)
+    let b = potion.tree.parse(now_is)
+    // Nothing can be set inside what isn't there.
+    if a.none() { ops.push(see(id, space, "[${q(under)}]", "set", now_is)); return }
+    for k in b.keys() { if a.at(k) != b.at(k) { ops.push(see(id, space, "[${q(under)},${q(k)}]", "set", b.at(k).write())) } }
+    for k in a.keys() { if b.at(k).none() && !a.at(k).none() { ops.push(see(id, space, "[${q(under)},${q(k)}]", "set", "null")) } }
+}
+
+priv fn quoted(ids: [str]) -> str { let each: Vec<str> = []; for id in ids { each.push(q(id)) }; list(each) }
+
+/// Views made, changed, moved and deleted.
+priv fn views(mut ops: Vec<str>, mut item: potion.notion.Item, was: [potion.views.View], now_is: [potion.views.View], sp: str, db: str) {
+    if was == now_is { return }
+    let homes: Vec<str> = []
+    for v in was { if !homes.contains(v.home) { homes.push(v.home.clone()) } }
+    for v in now_is { if !homes.contains(v.home) { homes.push(v.home.clone()) } }
+    for v in was {
+        if now_is.any({ o => o.id == v.id }) { continue }
+        ops.push(op("block", v.home, sp, "[\"view_ids\"]", "listRemove", "{\"id\":${q(v.id)}}"))
+        ops.push(see(v.id, sp, "[]", "update", "{\"alive\":false}"))
+        let _ = item.gone.put(v.id.clone(), potion.notion.Node {})
+    }
+    for v in now_is {
+        let had = was.find_index({ o => o.id == v.id })
+        let query = if v.query == "" { "null" } else { v.query.clone() }
+        let all = "\"alive\":true,\"type\":${q(v.wire)},\"name\":${q(v.name)},\"format\":${if v.format == "" { "{}" } else { v.format }},\"query2\":$query"
+        if had is .Some(k) {
+            let o = was[k]
+            if v.name != o.name { ops.push(see(v.id, sp, "[\"name\"]", "set", q(v.name))) }
+            if v.wire != o.wire { ops.push(see(v.id, sp, "[\"type\"]", "set", q(v.wire))) }
+            settings(mut ops, v.id, sp, "format", o.format, v.format)
+            settings(mut ops, v.id, sp, "query2", o.query, v.query)
+            if v.order != o.order { ops.push(see(v.id, sp, "[\"page_sort\"]", "set", quoted(v.order))) }
+        } else if item.gone.contains(v.id) {
+            // Undo gives back a view that was deleted.
+            ops.push(see(v.id, sp, "[]", "update", "{$all,\"page_sort\":${quoted(v.order)}}"))
+            let _ = item.gone.remove(v.id)
+        } else {
+            let sort = if v.order.is_empty() { "" } else { ",\"page_sort\":${quoted(v.order)}" }
+            ops.push(see(v.id, sp, "[]", "set", "{\"id\":${q(v.id)},\"version\":1,\"space_id\":${q(sp)},\"parent_id\":${q(v.home)},\"parent_table\":\"block\",$all$sort}"))
+        }
+    }
+    // Their order. The block can list views this app left out, so the list is never written whole.
+    for h in homes {
+        let at: Vec<str> = []
+        for v in was { if v.home == h && now_is.any({ o => o.id == v.id }) { at.push(v.id.clone()) } }
+        let want: Vec<str> = []
+        for v in now_is { if v.home == h { want.push(v.id.clone()) } }
+        for i in 0..want.len() {
+            if i < at.len() && at[i] == want[i] { continue }
+            if at.find_index({ x => x == want[i] }) is .Some(k) { let _ = try at.remove(k); ops.push(op("block", h, sp, "[\"view_ids\"]", "listRemove", "{\"id\":${q(want[i])}}")) }
+            let _ = try at.insert(i, want[i].clone())
+            if i > 0 { ops.push(op("block", h, sp, "[\"view_ids\"]", "listAfter", "{\"id\":${q(want[i])},\"after\":${q(want[i - 1])}}")) }
+            else { ops.push(op("block", h, sp, "[\"view_ids\"]", "listBefore", "{\"id\":${q(want[i])}}")) }
+        }
+    }
+    let first = now_is.find_index({ v => v.home == item.block.id }) ?? 0
+    if first < now_is.len() { item.view_id = now_is[first].id.clone() }
 }
 
 /// A plain table inside a page, whose rows are blocks and whose first row may name the columns.

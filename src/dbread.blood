@@ -1,4 +1,4 @@
-/// Reads a database out of Notion's records: its columns as the open view has them, and every value.
+/// Reads a database out of Notion's records: its columns, its views, and every value.
 /// Columns Notion works out are worked out afterwards, in `reckon.blood`.
 namespace potion.notion
 
@@ -35,6 +35,7 @@ priv fn face_in(raw: str) -> potion.table.Face fails { std.json.Bad } {
     if f.to == "" { f.to = string_in(c, "collection_pointer", "id")? }
     if c.str_or("type", "")? == "relation" { f.back = c.str_or("property", "")? }
     f.start = c.str_or("defaultOption", "")?
+    f.shy = c.bool_or("hideByDefaultInUnconfiguredViews", false)?
     f.one = c.f64_or("limit", 0.0)? == 1.0
     if c.opt_field("groups")? is .Some(gs) {
         let each = gs
@@ -49,33 +50,6 @@ priv fn face_in(raw: str) -> potion.table.Face fails { std.json.Bad } {
 pub fn face_of(raw: str) -> potion.table.Face {
     let got: Option<potion.table.Face> = try face_in(raw)
     got ?? potion.table.Face {}
-}
-
-/// A column as a view lists it.
-struct Seat { id: str, width: u64 = 0, seen: bool = true }
-
-priv fn seats_in(format: str) -> Vec<Seat> fails { std.json.Bad } {
-    let out: Vec<Seat> = []
-    if format == "" { return out }
-    if std.json.Cursor.new(format).opt_field("table_properties")? is .Some(ps) {
-        let each = ps
-        while each.next_elem()? is .Some(p) { out.push(Seat { id: p.str_or("property", "")?, width: p.f64_or("width", 0.0)?.to_u64(), seen: p.bool_or("visible", true)? }) }
-    }
-    out
-}
-
-/// What each column's line under the table works out. Status columns can ask for more than this app shows, which is left alone.
-priv fn sums_in(query: str) -> Vec<(str, str, str)> fails { std.json.Bad } {
-    let out: Vec<(str, str, str)> = []
-    if query == "" { return out }
-    if std.json.Cursor.new(query).opt_field("aggregations")? is .Some(xs) {
-        let each = xs
-        while each.next_elem()? is .Some(x) {
-            let how = if x.opt_field("aggregator")? is .Some(a) { if a.kind()? is .Str { a.as_str()? } else { "" } } else { "" }
-            out.push((x.str_or("property", "")?, move how, std.text.from_utf8_lossy(x.raw()?)))
-        }
-    }
-    out
 }
 
 priv fn shows_in(format: str) -> Vec<(str, str)> fails { std.json.Bad } {
@@ -155,7 +129,7 @@ priv fn fill(ix: Index, mut t: potion.table.Table, n: u64, k: u64, q: Rec) {
         "created_time" => t.rows[n].cells[k] = stamp(ix, q.made)
         "last_edited_time" => t.rows[n].cells[k] = stamp(ix, q.edited)
         "created_by" | "last_edited_by" => {
-            let id = if wire == "created_by" { q.by.clone() } else { q.editor.clone() }
+            let id = if wire == "created_by" { q.who.clone() } else { q.by.clone() }
             if id != "" { potion.props.put(mut t, n, k, [person(ix, id)]) }
         }
         _ => {
@@ -171,45 +145,36 @@ priv fn read_table(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
     let t = potion.table.Table { title: bare(std.json.Cursor.new(r.name)) }
     if t.title == "" { if ix.blocks.lookup(r.up) is .Some(b) { t.title = bare_title(ix.recs[b].props) } }
     let all: Vec<Prop> = (try props_in(r.schema)).ok() ?? []
-    let order: Vec<Seat> = []
-    let sort: Vec<str> = []
-    let sums: Vec<(str, str, str)> = []
-    let views = ix.views.lookup(r.up) ?? []
-    for n in 0..views.len() {
-        let v = ix.recs[views[n]].clone()
-        if n == 0 { if v.kind == "board" { t.look = .Board }; item.view_id = v.id.clone(); sums = (try sums_in(v.query)).ok() ?? [] }
-        if order.is_empty() { order = (try seats_in(v.format)).ok() ?? [] }
-        if sort.is_empty() { sort = list_of(v.kids) }
-    }
+    t.views = views_of(ix, r)
+    if !t.views.is_empty() { item.view_id = t.views[0].id.clone(); if t.views[0].wire == "board" { t.look = .Board } }
     let shows = (try shows_in(r.format)).ok() ?? []
     item.page_order = (try page_order_in(r.format)).ok() ?? []
-
-    for x in sums { item.sums.push((x.0.clone(), x.2.clone())) }
-    for s in order { item.listed.push(s.id.clone()) }
     for p in all { let _ = item.defs.put(p.id.clone(), p.raw.clone()) }
 
-    // The name first, then the columns as the view has them, then any it says nothing about.
-    let props: Vec<(Prop, bool)> = []
-    for p in all { if p.kind == "title" { props.push((p.clone(), true)) } }
-    if props.is_empty() { props.push((Prop { id: "title", name: "Name", kind: "title" }, true)) }
-    let hides = false
-    for s in order {
-        if !s.seen { hides = true }
-        if s.id == props[0].0.id { props[0].0.width = s.width; continue }
-        if props.any({ p => p.0.id == s.id }) { continue }
-        if all.find_index({ p => p.id == s.id }) is .Some(i) { props.push((Prop { width: s.width, ..all[i].clone() }, s.seen)) }
+    // The name first, then the columns in the order of the first view that lists them. What each view shows, and
+    // how, is said by the view alone.
+    let props: Vec<Prop> = []
+    for p in all { if p.kind == "title" { props.push(p.clone()) } }
+    if props.is_empty() { props.push(Prop { id: "title", name: "Name", kind: "title" }) }
+    let order: Vec<str> = []
+    let sort: Vec<str> = []
+    for v in t.views {
+        if order.is_empty() { for x in v.plan().props { order.push(x.id.clone()) } }
+        if sort.is_empty() { sort = v.order.clone() }
     }
-    // Once a view hides something, Notion takes a column it doesn't list as hidden too.
-    for p in all { if !props.any({ q => q.0.id == p.id }) { props.push((p.clone(), !hides && !yes(p.raw, "hideByDefaultInUnconfiguredViews"))) } }
+    for id in order {
+        if props.any({ p => p.id == id }) { continue }
+        if all.find_index({ p => p.id == id }) is .Some(i) { props.push(all[i].clone()) }
+    }
+    for p in all { if !props.any({ q => q.id == p.id }) { props.push(p.clone()) } }
 
-    for (p, seen) in props {
-        let at = t.columns.len()
-        let c = potion.table.Column { name: if p.name != "" { p.name.clone() } else { potion.props.kind_name(p.kind) }, kind: potion.props.kind_of(p.kind), width: if p.width != 0 { p.width } else if at == 0 { 240 } else { 150 }, id: p.id.clone(), wire: p.kind.clone(), locked: !potion.props.writable(p.kind), hidden: !seen && at > 0 }
+    for p in props {
+        let first = t.columns.is_empty()
+        let c = potion.table.Column { name: if p.name != "" { p.name.clone() } else { potion.props.kind_name(p.kind) }, kind: potion.props.kind_of(p.kind), width: if first { 280 } else { 200 }, id: p.id.clone(), wire: p.kind.clone(), locked: !potion.props.writable(p.kind) }
         if c.kind is .Select || p.kind == "multi_select" { c.options = p.options.clone() }
         c.face = face_of(p.raw)
         if p.kind == "rollup" || p.kind == "formula" { c.making = potion.props.recipe(p.raw) }
         if shows.find_index({ x => x.0 == p.id }) is .Some(i) { c.shows = shows[i].1.clone() }
-        if sums.find_index({ x => x.0 == p.id }) is .Some(i) { c.calc = sums[i].1.clone() }
         t.columns.push(move c)
     }
 
@@ -224,9 +189,11 @@ priv fn read_table(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
         else if ix.recs[a].made != ix.recs[b].made { if ix.recs[a].made < ix.recs[b].made { .Less } else { .Greater } }
         else { std.text.cmp(ix.recs[a].id, ix.recs[b].id) }
     })
+    let arts = potion.views.arts(t.views)
     for n in 0..rows.len() {
         let q = ix.recs[rows[n]].clone()
-        let row = potion.table.Row { cells: [], page: if ix.is_note(rows[n]) { note_id(q.id) } else { "" }, id: q.id.clone(), icon: said(q.format, "page_icon") }
+        let row = potion.table.Row { cells: [], page: if ix.is_note(rows[n]) { note_id(q.id) } else { "" }, id: q.id.clone(), made: q.made, icon: said(q.format, "page_icon") }
+        if !arts.is_empty() { row.art = art(ix, q, arts) }
         for _ in 0..t.columns.len() { row.cells.push("") }
         t.rows.push(move row)
         for k in 0..t.columns.len() { fill(ix, mut t, n, k, q) }

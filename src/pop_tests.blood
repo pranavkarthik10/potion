@@ -7,6 +7,11 @@ priv fn begin() -> potion.app.State needs { potion.layout.Metrics, potion.mac.Ma
     s
 }
 
+priv fn seat(s: potion.app.State, name: str) -> u64 { let k = potion.drive.col(s, name); if s.face() is .Some(f) { f.cols.find_index({ c => c.c == k }) ?? 999 } else { 999 } }
+priv fn seen(s: potion.app.State, name: str) -> bool { seat(s, name) != 999 }
+/// What the line under the table says.
+priv fn under(s: potion.app.State, name: str) -> str { let i = seat(s, name); if s.face() is .Some(f) { f.sums[0][i].clone() } else { "" } }
+
 /// Plays steps parted by `;`.
 priv fn play(mut s: potion.app.State, steps: str) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     for one in steps.split("; ") { let bad = potion.drive.step(mut s, one); if bad != "" { return bad } }
@@ -125,12 +130,69 @@ test "columns: made, turned into another type, copied, hidden, moved and deleted
         let k = potion.drive.col(s, "Cost")
         assert potion.props.shown(s.desk.t.columns[k], "480", s.now) == "€480"
         assert play(mut s, "col Tags; line Duplicate property; col Tags 1; line Delete property; col Files; line Hide in view") == ""
-        assert potion.drive.col(s, "Tags 1") == 999 && s.desk.t.columns[potion.drive.col(s, "Files")].hidden
+        assert potion.drive.col(s, "Tags 1") == 999 && !seen(s, "Files")
         assert play(mut s, "add; line Files; sum Progress; line Average") == ""
-        assert !s.desk.t.columns[potion.drive.col(s, "Files")].hidden && s.sums[potion.drive.col(s, "Progress")] == "42.5%"
+        assert seen(s, "Files") && under(s, "Progress") == "42.5%"
         assert play(mut s, "add; line Formula; type prop(\"Cost\") + 1; key Enter; key Escape; save") == ""
         assert says(s, 0, "Formula") == "481"
         assert play(mut s, "add; line Rollup; line Project; line Cost; line Max; key Escape; save") == ""
         assert says(s, 0, "Rollup") == "8450.5"
+    }
+}
+
+test "a table's view says what its columns do, and undo puts it back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        let before = potion.drive.table(s).views[0].clone()
+        assert play(mut s, "drag Cost Tags; wide Cost 90") == "" 
+        assert seat(s, "Cost") + 1 == seat(s, "Tags")
+        let v = potion.drive.table(s).views[0].clone()
+        let t = potion.drive.table(s)
+        let k = potion.drive.col(s, "Cost")
+        assert v.plan().columns(t).any({ c => c.0 == k && c.1 == 90 })
+        // The table itself is as it was: only its view changed.
+        assert play(mut s, "save") == ""
+        let odd: str = ""
+        for x in s.net.out { for o in x.ops { if o.contains("\"schema\"") || !o.contains("table_properties") { odd.push(o) } } }
+        assert odd == ""
+        assert play(mut s, "undo") == ""
+        assert potion.drive.table(s).views[0].plan().columns(t).any({ c => c.0 == k && c.1 == 100 })
+        assert play(mut s, "undo") == ""
+        assert potion.drive.table(s).views[0].format == before.format
+    }
+}
+
+test "a filter hides rows from the table and leaves them in the database" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        let t = potion.drive.table(s)
+        let v = t.views[0].clone()
+        potion.alter.filter(mut v, "f", t.columns[potion.drive.col(s, "Status")], "status_is", [("is_option", "Done")])
+        potion.grid.change_view(mut s, v)
+        s.arrange()
+        assert potion.grid.shown_rows(s) == 1 && potion.grid.row_of(s, 0) == .Some(1)
+        // The editor opens on the row on show, not the one with that number.
+        assert play(mut s, "cell 1 Priority; line High") == ""
+        assert says(s, 1, "Priority") == "High" && says(s, 0, "Priority") == "High" && says(s, 2, "Priority") == ""
+        assert under(s, "Cost").contains("35.5")
+        potion.grid.drop_rows(mut s, 0, 0)
+        assert potion.drive.table(s).rows.len() == 2
+        assert play(mut s, "undo") == "" && potion.drive.table(s).rows.len() == 3
+    }
+}
+
+test "a row dragged into someone's group is theirs" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        let c = potion.drive.col(s, "Who")
+        potion.grid.join_group(mut s, 0, c, "u1", "u2", false)
+        assert raw(s, 0, "Who") == "[[\"‣\",[[\"u\",\"u2\"]]]]"
+        potion.grid.join_group(mut s, 2, c, "", "u2", false)
+        assert says(s, 2, "Who") == "Bo Park"
+        potion.grid.join_group(mut s, 0, c, "u2", "", false)
+        assert says(s, 0, "Who") == ""
+        // Nobody by that id is here, so nothing is written.
+        potion.grid.join_group(mut s, 1, c, "u2", "nobody", false)
+        assert says(s, 1, "Who") == "Bo Park"
     }
 }

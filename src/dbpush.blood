@@ -79,7 +79,7 @@ priv fn meter(f: potion.table.Face) -> str {
 }
 
 /// Each setting of a column that its definition holds, by Notion's name for it.
-priv fn settings(c: potion.table.Column) -> Vec<(str, str)> {
+priv fn traits(c: potion.table.Column) -> Vec<(str, str)> {
     let f = c.face.clone()
     match potion.props.wire(c) {
         "number" | "rollup" | "formula" => [("number_format", said(f.format)), ("number_precision", said(f.places)), ("show_as", meter(f))]
@@ -98,7 +98,7 @@ priv fn define(c: potion.table.Column, raw: str) -> str {
     if w == "select" || w == "multi_select" || w == "status" { new.push(("options", choices(c, raw))) }
     if w == "status" { new.push(("groups", groups(c, raw))) }
     if c.making != "" { let none: Vec<(str, str)> = []; for f in (try fields_in(c.making)).ok() ?? none { new.push(f.clone()) } }
-    for s in settings(c) { if s.1 != "" { new.push(s.clone()) } }
+    for s in traits(c) { if s.1 != "" { new.push(s.clone()) } }
     patched(raw, new)
 }
 
@@ -127,82 +127,6 @@ priv fn name_columns(mut mk: Maker, mut t: potion.table.Table) {
         for o in t.columns[k].options.clone() { if !t.columns[k].face.groups.any({ g => g.has.contains(o.id) }) { t.columns[k].face.groups[0].has.push(o.id.clone()) } }
     }
     if named.len() == 1 { for r in mut t.rows { for k in mut r.rich { if k.col == "" { k.col = named[0].clone() } } } }
-}
-
-// ---- the open view
-
-priv fn seat(c: potion.table.Column) -> str { "{\"property\":${q(c.id)},\"visible\":${!c.hidden},\"width\":${c.width}}" }
-
-/// Column order, widths and what is hidden, as changes to the view that is open.
-priv fn seats(old: potion.notion.Item, was: potion.table.Table, t: potion.table.Table, mut item: potion.notion.Item, mut ops: Vec<str>) {
-    if old.view_id == "" { return }
-    let path = "[\"format\",\"table_properties\"]"
-    let known: Vec<str> = []
-    for c in was.columns { known.push(c.id.clone()) }
-    let ids: Vec<str> = []
-    for c in t.columns { ids.push(c.id.clone()) }
-    let stayed: Vec<str> = []
-    for id in known { if ids.contains(id) { stayed.push(id.clone()) } }
-    let kept: Vec<str> = []
-    for id in ids { if known.contains(id) { kept.push(id.clone()) } }
-    let moved = stayed != kept
-    let differs = moved || stayed.len() != ids.len()
-    for c in t.columns { if was.columns.find_index({ o => o.id == c.id }) is .Some(w) { if was.columns[w].hidden != c.hidden || was.columns[w].width != c.width { differs = true } } }
-    if !differs { return }
-    if item.listed.is_empty() {
-        // The view says nothing yet, and shows everything. From here on it says it all.
-        let all: Vec<str> = []
-        for c in t.columns { all.push(seat(c)) }
-        ops.push(op("collection_view", old.view_id, old.space, path, "set", list(all)))
-        item.listed = move ids
-        return
-    }
-    // Hiding one column hides those the view doesn't list, so they are listed first.
-    for k in 0..t.columns.len() {
-        let c = t.columns[k].clone()
-        if item.listed.contains(c.id) { continue }
-        let after = if k > 0 && item.listed.contains(ids[k - 1]) { ",\"after\":{\"property\":${q(ids[k - 1])}}" } else { "" }
-        ops.push(op("collection_view", old.view_id, old.space, path, "keyedObjectListAfter", "{\"key\":\"property\",\"value\":${seat(c)}$after}"))
-        if after != "" { let at = item.listed.find_index({ x => x == ids[k - 1] }) ?? 0; let _: Option<()> = try item.listed.insert(at + 1, c.id.clone()) } else { item.listed.push(c.id.clone()) }
-    }
-    for c in t.columns {
-        let .Some(w) = was.columns.find_index({ o => o.id == c.id }) else { continue }
-        let o = was.columns[w].clone()
-        if !old.listed.contains(c.id) { continue }
-        let more: str = ""
-        if o.hidden != c.hidden { more.push(",\"visible\":${!c.hidden}") }
-        if o.width != c.width { more.push(",\"width\":${c.width}") }
-        if more != "" { ops.push(op("collection_view", old.view_id, old.space, path, "keyedObjectListUpdate", "{\"key\":\"property\",\"value\":{\"property\":${q(c.id)}$more}}")) }
-    }
-    if !moved { return }
-    // Each column that isn't after the right one is put there. The name is always drawn first, wherever the view has it.
-    for k in 2..ids.len() {
-        let live: Vec<str> = []
-        for x in item.listed { if ids.contains(x) && x != ids[0] { live.push(x.clone()) } }
-        let at = live.find_index({ x => x == ids[k] }) ?? 0
-        if at > 0 && live[at - 1] == ids[k - 1] { continue }
-        ops.push(op("collection_view", old.view_id, old.space, path, "keyedObjectListAfter", "{\"key\":\"property\",\"value\":${seat(t.columns[k])},\"after\":{\"property\":${q(ids[k - 1])}}}"))
-        item.listed.retain({ x => x != ids[k] })
-        let to = item.listed.find_index({ x => x == ids[k - 1] }) ?? 0
-        let _: Option<()> = try item.listed.insert(to + 1, ids[k].clone())
-    }
-}
-
-/// What the line under the table works out. The list is sent whole, with what this app can't show in it as it was.
-priv fn sums(old: potion.notion.Item, was: potion.table.Table, t: potion.table.Table, mut item: potion.notion.Item, mut ops: Vec<str>) {
-    if old.view_id == "" { return }
-    let changed = false
-    for c in t.columns {
-        let had = match was.columns.find_index({ o => o.id == c.id }) { .Some(w) => was.columns[w].calc.clone(), .None => "" }
-        if had == c.calc { continue }
-        changed = true
-        item.sums.retain({ x => x.0 != c.id })
-        if c.calc != "" { item.sums.push((c.id.clone(), "{\"property\":${q(c.id)},\"aggregator\":${q(c.calc)}}")) }
-    }
-    if !changed { return }
-    let all: Vec<str> = []
-    for x in item.sums { all.push(x.1.clone()) }
-    ops.push(op("collection_view", old.view_id, old.space, "[\"query2\",\"aggregations\"]", "set", list(all)))
 }
 
 // ---- everything
@@ -242,8 +166,8 @@ priv fn alter(old: potion.notion.Item, o: potion.table.Column, c: potion.table.C
     }
     if picks == "status" && (c.options != o.options || c.face.groups != o.face.groups) { new.push(("groups", groups(c, raw))) }
     if c.making != "" && c.making != o.making { let none: Vec<(str, str)> = []; for f in (try fields_in(c.making)).ok() ?? none { new.push(f.clone()) } }
-    let before = settings(o)
-    for (k, v) in settings(c) { if !before.any({ b => b.0 == k && b.1 == v }) { new.push((k.clone(), v.clone())) } }
+    let before = traits(o)
+    for (k, v) in traits(c) { if !before.any({ b => b.0 == k && b.1 == v }) { new.push((k.clone(), v.clone())) } }
     if new.is_empty() { return }
     for (k, v) in new { ops.push(schema(old.raw, old.space, "$path,${q(k)}]", "set", if v == "" { "null" } else { v })) }
     let _ = item.defs.put(c.id.clone(), patched(raw, new))
@@ -288,9 +212,9 @@ pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table,
         ops.push(op("collection", db, sp, "[\"deleted_schema\"]", "updateCollectionDeletedPropertySchema", "{\"primitiveOp\":{\"command\":\"update\",\"args\":{${q(o.id)}:$def}}}"))
         ops.push(schema(db, sp, "[\"schema\"]", "update", "{${q(o.id)}:null}"))
     }
-    seats(old, was, t, mut item, mut ops)
-    sums(old, was, t, mut item, mut ops)
-    rows(mut mk, old, was, mut t, who, now, mut ops)
+    rows(mut mk, old, was, mut t, who, now, mut item, mut ops)
+    // What shows, in what order, how wide and with what under it is all in the views.
+    views(mut ops, mut item, was.views, t.views, sp, db)
     if !ops.is_empty() { item.edited = now * 1_000_000 }
     // Said once, when the column was made.
     for c in mut t.columns { c.like = ""; c.making = if c.wire == "rollup" || c.wire == "formula" { potion.props.recipe(item.defs.lookup(c.id) ?? "") } else { "" } }
@@ -299,7 +223,7 @@ pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table,
     Push { ops: move ops, item: move item }
 }
 
-priv fn rows(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, mut t: potion.table.Table, who: str, now: i64, mut ops: Vec<str>) {
+priv fn rows(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, mut t: potion.table.Table, who: str, now: i64, mut item: potion.notion.Item, mut ops: Vec<str>) {
     let sp = old.space.clone()
     let db = old.raw.clone()
     // Where each column was, so that a row's values can be set side by side.
@@ -308,12 +232,12 @@ priv fn rows(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, mu
     let places = Map.new<str, u64>()
     for i in 0..was.rows.len() { let _ = places.put(was.rows[i].id.clone(), i) }
     let left = Map.new<str, bool>()
-    // A row that was deleted and came back may have a place in Notion's order already.
-    let back = false
     for r in 0..t.rows.len() {
         let id = t.rows[r].id.clone()
-        if id == "" || left.contains(id) {
-            t.rows[r].id = mk.uuid()
+        if id == "" || left.contains(id) || (t.rows[r].fresh && !places.contains(id) && !old.gone.contains(id)) {
+            if id == "" || left.contains(id) { t.rows[r].id = mk.uuid() }
+            t.rows[r].fresh = false
+            if t.rows[r].made == 0 { t.rows[r].made = now }
             t.rows[r].page = ""
             let props: Vec<str> = []
             for k in 0..t.columns.len() {
@@ -323,13 +247,14 @@ priv fn rows(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, mu
                 potion.props.start(mut t, r, k)
             }
             let all = list(props)
-            ops.push(create(t.rows[r].id, sp, "page", db, "collection", "{${all[1..all.len() - 1]}}", "", who, now))
+            ops.push(create(t.rows[r].id, sp, "page", db, "collection", "{${all[1..all.len() - 1]}}", "", who, t.rows[r].made))
             let _ = left.put(t.rows[r].id.clone(), true)
             continue
         }
         let _ = left.put(id.clone(), true)
+        t.rows[r].fresh = false
         let at = places.lookup(id)
-        if at is .None { back = true; ops.push(update(id, sp, "{\"alive\":true}")) }
+        if at is .None { ops.push(update(id, sp, "{\"alive\":true}")) }
         if at is .Some(f) { if was.rows[f].cells == t.rows[r].cells && was.rows[f].rich == t.rows[r].rich && was.columns == t.columns { continue } }
         let props: Vec<str> = []
         for k in 0..t.columns.len() {
@@ -345,17 +270,5 @@ priv fn rows(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, mu
         }
         if !props.is_empty() { let all = list(props); ops.push(set_props(id, sp, "{${all[1..all.len() - 1]}}")) }
     }
-    for r in was.rows { if r.id != "" && !left.contains(r.id) { ops.push(update(r.id, sp, "{\"alive\":false}")) } }
-
-    // Their order: what was there as it was, then what is new at the end, needs no saying.
-    let usual: Vec<str> = []
-    for r in was.rows { if left.contains(r.id) { usual.push(r.id.clone()) } }
-    for r in t.rows { if !places.contains(r.id) { usual.push(r.id.clone()) } }
-    let ids: Vec<str> = []
-    for r in t.rows { ids.push(r.id.clone()) }
-    if (ids != usual || back) && old.view_id != "" {
-        let each: Vec<str> = []
-        for id in ids { each.push(q(id)) }
-        ops.push(op("collection_view", old.view_id, sp, "[\"page_sort\"]", "set", list(each)))
-    }
+    for r in was.rows { if r.id != "" && !left.contains(r.id) { ops.push(update(r.id, sp, "{\"alive\":false}")); let _ = item.gone.put(r.id.clone(), potion.notion.Node {}) } }
 }

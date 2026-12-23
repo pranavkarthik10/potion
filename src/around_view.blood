@@ -1,0 +1,250 @@
+/// The part of the view around a page: the tabs, and the panels that open over the window.
+namespace potion.view
+
+
+// ---- tabs
+
+/// The strip along the top, level with the window's buttons.
+priv fn strip(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let left: f32 = if s.side { 8.0 } else { 80.0 }
+    let bg = v.style(ui.Style { bg: .Some(p.ink.side) })
+    v.row("strip", ui.Box { h: .Fixed(potion.strip.HIGH), align: .Center, style: bg, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if !s.side {
+            tool(mut v, p, "show", "sidebar.leading", "Show Sidebar", false, potion.cmd.SIDEBAR)
+            tool(mut v, p, "new", "square.and.pencil", "New page", false, potion.cmd.NEW)
+            gap(mut v, "g0", 10.0)
+        }
+        arrow(mut v, p, "back", "chevron.left", "Back", potion.strip.can_go(s, true), potion.cmd.GO_BACK)
+        arrow(mut v, p, "ahead", "chevron.right", "Forward", potion.strip.can_go(s, false), potion.cmd.GO_AHEAD)
+        gap(mut v, "g1", 8.0)
+        let w = potion.strip.width(s)
+        let start = potion.strip.left(s)
+        let n = s.tabs.all.len()
+        v.stack("tabs", ui.Box { w: .Fixed(std.num.max(w * n.to_f32(), 1.0)), h: .Fill }) { mut v =>
+            for i in 0..n { tab(s, p, mut v, i, i.to_f32() * w, w) }
+            for i in 0..n { tab_marks(s, p, mut v, i, i.to_f32() * w, w) }
+            v.spacer("sp", .Fill, .Fill)
+        }
+        // Places are told from the left of the strip.
+        v.on_input { move ev => ev.x += start; .Send(.Around { m: .Strip { ev: move ev } }) }
+        gap(mut v, "g2", 4.0)
+        tool(mut v, p, "plus", "plus", "New tab", false, potion.cmd.TAB_NEW)
+        // The rest moves the window.
+        v.stack("rest", ui.Box { w: .Fill, h: .Fill }) { mut v => v.spacer("sp", .Fill, .Fill) }
+        v.on_input { move ev => .Send(.Bar { ev: move ev }) }
+    }
+}
+
+priv fn arrow(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, symbol: str, name: str, on: bool, id: i32) {
+    let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(if on { p.ink.hover } else { ui.Color.clear() }) })
+    v.row(key, ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        if on { v.on_click(.Cmd { id }) }
+        v.describe(0, name)
+        v.system_symbol("i", symbol, 20.0, 14.0, 1, ui.IconTint.Color { color: if on { p.ink.soft } else { p.ink.faint.with_alpha(0.6) } })
+    }
+}
+
+priv fn over_tab(s: potion.app.State, i: u64) -> bool {
+    let .Some(x) = s.around.strip_x else { return false }
+    if potion.strip.at(s, x) is .Some((k, _b)) { k == i } else { false }
+}
+
+priv fn tab(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i: u64, x: f32, w: f32) {
+    let on = i == s.tabs.on
+    let over = over_tab(s, i)
+    if on { fill(mut v, x + 2.0, 10.0, w - 4.0, 32.0, p.ink.picked, 7.0) }
+    else if over { fill(mut v, x + 2.0, 10.0, w - 4.0, 32.0, p.ink.hover, 7.0) }
+    let t = s.tabs.all[i].at.clone()
+    let name = if t.id == "" { "New tab" } else if s.lib.index(t.id) is .Some(k) { s.title_of(k) } else { t.name.clone() }
+    let shut = (over || on) && (w > 80.0 || on)
+    write(mut v, name, x + 34.0, 10.0, w - (if shut { 62.0 } else { 42.0 }), 32.0, if on { p.ink.text } else { p.ink.soft }, 13.0, ui.FACE_MEDIUM)
+    if shut && s.around.strip_x is .Some(px) && potion.strip.at(s, px) is .Some((k, true)) && k == i { fill(mut v, x + w - 27.0, 16.0, 20.0, 20.0, p.ink.well, 4.0) }
+}
+
+priv fn tab_marks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i: u64, x: f32, w: f32) {
+    let on = i == s.tabs.on
+    let t = s.tabs.all[i].at.clone()
+    let shut = (over_tab(s, i) || on) && (w > 80.0 || on)
+    if !(shut && w < 70.0) {
+        if t.id == "" { mark(mut v, "plus.square", .Symbol, x + 11.0, 17.0, 18.0, p.ink.soft) }
+        else {
+            let icon = t.icon.clone()
+            if s.lib.index(t.id) is .Some(k) { icon = s.icon_of(k) }
+            glyph(s, p, mut v, icon, t.table, x + 11.0, 17.5, 17.0)
+        }
+    }
+    if shut { mark(mut v, "xmark", .Symbol, x + w - 25.0, 18.0, 16.0, p.ink.soft) }
+}
+
+// ---- panels
+
+/// What opens over the whole window. It has no width of its own, so it can sit first in the row.
+priv fn panels(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    if s.around.quick is .Some(q) { quick(s, p, mut v, q) }
+    if s.around.bin is .Some(q) { bin(s, p, mut v, q) }
+    if s.around.page.card && s.open != "" { page_card(s, p, mut v) }
+}
+
+priv fn quick(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: potion.quick.Panel) {
+    let (x, y) = potion.quick.place(s)
+    let list = potion.quick.list_h(s, q)
+    let w = potion.quick.WIDE
+    v.stack("quick", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+        let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, if p.dark { 0.45 } else { 0.18 })) })
+        v.stack("shade", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), style: shade }) { mut v =>
+            v.on_click(.Around { m: .Shut })
+            v.spacer("sp", .Fill, .Fill)
+        }
+        v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 12.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.28, clip_children: true })
+            v.col("panel", ui.Box { w: .Fixed(w), h: .Fixed(potion.quick.FIELD + list + potion.quick.FOOT + 4.0), style: st }) { mut v =>
+                v.row("top", ui.Box { h: .Fixed(potion.quick.FIELD), align: .Center, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 } }) { mut v =>
+                    v.system_symbol("glass", if q.what == .Move { "arrow.turn.up.right" } else { "magnifyingglass" }, 22.0, 15.5, 1, ui.IconTint.Color { color: p.ink.soft })
+                    let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()), color: .Some(if q.field.value == "" { p.ink.faint } else { p.ink.text }), caret_ink: .Some(p.ink.text), font: ui.Font.sized(17.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
+                    v.text_field("q", if q.what == .Move { "Move page to…" } else { "Search pages…" }, q.field, ui.FieldSpec { h: .Fixed(36.0), style: field }, { move change => .Around { m: .Quick { change: move change } } })
+                }
+                let line = v.style(ui.Style { bg: .Some(p.ink.rule) })
+                v.rect("r1", ui.Box { w: .Fill, h: .Fixed(1.0), style: line })
+                let clip = v.style(ui.Style { clip_children: true })
+                v.stack("list", ui.Box { w: .Fill, h: .Fixed(list), style: clip }) { mut v =>
+                    hits(s, p, mut v, q, list)
+                    v.spacer("sp", .Fill, .Fill)
+                }
+                v.on_input { move ev => .Send(.Around { m: .QuickList { ev: move ev } }) }
+                v.rect("r2", ui.Box { w: .Fill, h: .Fixed(1.0), style: line })
+                v.row("foot", ui.Box { h: .Fixed(potion.quick.FOOT), align: .Center, pad: ui.Insets.xy(14.0, 0.0), gap: 14.0 }) { mut v =>
+                    label(mut v, "a", "↑↓  Select", .Hug, p.ink.soft, 12.0, ui.FACE_REGULAR)
+                    label(mut v, "b", if q.what == .Move { "↵  Move here" } else { "↵  Open" }, .Hug, p.ink.soft, 12.0, ui.FACE_REGULAR)
+                    if q.what == .Open { label(mut v, "c", "⌘↵  Open in new tab", .Hug, p.ink.soft, 12.0, ui.FACE_REGULAR) }
+                    v.spacer("sp", .Fill, .Fixed(1.0))
+                    if q.waiting { label(mut v, "d", "Searching Notion…", .Hug, p.ink.faint, 12.0, ui.FACE_REGULAR) }
+                }
+            }
+        }
+        v.key(.Down, ui.Mods {}, .Around { m: .QuickStep { down: true } })
+        v.key(.Up, ui.Mods {}, .Around { m: .QuickStep { down: false } })
+        v.key(.Enter, ui.Mods {}, .Around { m: .QuickGo { tab: false } })
+        v.key(.Enter, ui.Mods { cmd: true }, .Around { m: .QuickGo { tab: true } })
+        v.key(.Escape, ui.Mods {}, .Around { m: .Shut })
+    }
+}
+
+/// Words with what matched in bold on a tint.
+priv fn lit(p: Pen, mut v: ui.View<potion.app.Msg>, text: str, on: [(u64, u64)], x: f32, y: f32, w: f32, h: f32, color: ui.Color, pt: f32, face: u8) {
+    let at = x
+    let from: u64 = 0
+    for (a, b) in on {
+        if a < from || b > text.len() || !text.is_char_boundary(a) || !text.is_char_boundary(b) { continue }
+        let part: view str = text[from..a]
+        write(mut v, part, at, y, x + w - at, h, color, pt, face)
+        at += v.measure_text(part, ui.Font.sized(pt, face))
+        if at >= x + w - 4.0 { return }
+        let bit: view str = text[a..b]
+        write(mut v, bit, at, y, x + w - at, h, p.ink.text, pt, ui.FACE_SEMIBOLD)
+        at += v.measure_text(bit, ui.Font.sized(pt, ui.FACE_SEMIBOLD))
+        if at >= x + w - 4.0 { return }
+        from = b
+    }
+    write(mut v, text[from..], at, y, x + w - at, h, color, pt, face)
+}
+
+priv fn hits(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: potion.quick.Panel, view: f32) {
+    let w = potion.quick.WIDE
+    if q.hits.is_empty() {
+        let text = if q.field.value.trim() == "" { "Pages you open show up here" } else if q.waiting { "Searching Notion…" } else { "No results" }
+        write_mid(mut v, text, 0.0, 24.0, w, 24.0, p.ink.soft, 14.0, ui.FACE_REGULAR)
+        return
+    }
+    let y = 6.0 - q.scroll
+    for i in 0..q.hits.len() {
+        let h = q.hits[i]
+        let all = h.high()
+        if y + all < 0.0 { y += all; continue }
+        if y > view { break }
+        let top = y
+        if h.head != "" { write(mut v, h.head, 16.0, y + 5.0, 300.0, 22.0, p.ink.soft, 12.0, ui.FACE_MEDIUM); top += potion.quick.HEAD }
+        let tall = all - (top - y)
+        if i == q.pick { fill(mut v, 7.0, top, w - 14.0, tall, p.ink.hover, 7.0) }
+        let font = ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        let nw = std.num.min(v.measure_text(h.at.name, font) + 6.0, w - 150.0)
+        let ny = top + (if h.snip != "" { 5.0 } else { 0.0 })
+        let nh: f32 = if h.snip != "" { 24.0 } else { tall }
+        lit(p, mut v, h.at.name, h.name_on, 44.0, ny, nw + 8.0, nh, p.ink.text, 14.0, ui.FACE_MEDIUM)
+        if h.path != "" { write(mut v, "—  ${h.path}", 44.0 + nw + 6.0, ny, w - 44.0 - nw - 96.0, nh, p.ink.faint, 13.0, ui.FACE_REGULAR) }
+        if h.snip != "" { lit(p, mut v, h.snip, h.snip_on, 44.0, top + 26.0, w - 70.0, 22.0, p.ink.soft, 12.5, ui.FACE_REGULAR) }
+        if i == q.pick { write_right(mut v, "↵", w - 60.0, top, 40.0, tall, p.ink.faint, 14.0, ui.FACE_REGULAR) }
+        y += all
+    }
+    let whole = q.all_h()
+    if whole > view + 1.0 { let bar = std.num.max(view * view / whole, 30.0); fill(mut v, w - 9.0, (view - bar) * q.scroll / (whole - view), 5.0, bar, p.ink.faint.with_alpha(0.45), 2.5) }
+    y = 6.0 - q.scroll
+    for h in q.hits {
+        let all = h.high()
+        if y + all >= 0.0 && y <= view { let top = y + (if h.head != "" { potion.quick.HEAD } else { 0.0 }); glyph(s, p, mut v, h.at.icon, h.at.table, 17.0, top + 9.0, 18.0) }
+        y += all
+    }
+}
+
+// ---- find in page
+
+/// The colour behind something found, stronger for the one picked.
+priv fn found(p: Pen, on: bool) -> ui.Color {
+    ui.Color.from_rgb(if on { if p.dark { 0xb8741a } else { 0xffb545 } } else if p.dark { 0x5c4a1c } else { 0xfff0b3 }, 1.0)
+}
+
+priv fn seek_marks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u64, ln: potion.layout.Line, x: f32, y: f32, h: f32) {
+    let .Some(k) = s.around.seek else { return }
+    for i in 0..k.hits.len() {
+        let t = k.hits[i]
+        if t.a < b { continue }
+        if t.a > b { break }
+        let lo = std.num.max(t.lo, ln.lo)
+        let hi = std.num.min(t.hi, ln.hi)
+        if lo >= hi || hi > s.ed.blocks[b].text.len() { continue }
+        let a = line_x(s, mut v, b, ln, lo)
+        let z = line_x(s, mut v, b, ln, hi)
+        fill(mut v, x + a - 1.0, y + 2.0, z - a + 2.0, h - 4.0, found(p, i == k.at), 3.0)
+    }
+}
+
+/// A line that is only a link is marked whole.
+priv fn seek_atom(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u64, x: f32, y: f32, w: f32, h: f32) {
+    let .Some(k) = s.around.seek else { return }
+    if k.hits.find_index({ t => t.a == b }) is .Some(i) { fill(mut v, x, y, w, h, found(p, i == k.at), 4.0) }
+}
+
+priv fn seek_cell(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, r: u64, c: u64, x: f32, y: f32, w: f32) {
+    let .Some(k) = s.around.seek else { return }
+    if k.hits.find_index({ t => t.a == r && t.lo == c }) is .Some(i) { fill(mut v, x, y, w, potion.grid.LINE, found(p, i == k.at), 0.0) }
+}
+
+priv fn seek(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let .Some(k) = s.around.seek else { return }
+    v.col("seek", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: 8.0, right: 20.0, bottom: 0.0 } }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 9.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: 0.16 })
+        v.row("panel", ui.Box { w: .Fixed(potion.seek.WIDE), h: .Fixed(42.0), align: .Center, style: st, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()), color: .Some(if k.field.value == "" { p.ink.faint } else { p.ink.text }), caret_ink: .Some(p.ink.text), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(8.0, 0.0) })
+            v.text_field("q", "Find in page…", k.field, ui.FieldSpec { h: .Fixed(30.0), style: field }, { move change => .Around { m: .Seek { change: move change } } })
+            if k.field.value != "" { label(mut v, "n", if k.hits.is_empty() { "0 of 0" } else { "${k.at + 1} of ${k.hits.len()}" }, .Hug, p.ink.soft, 12.5, ui.FACE_REGULAR) }
+            gap(mut v, "g", 8.0)
+            small(mut v, p, "up", "chevron.up", "Previous", .SeekStep { ahead: false })
+            small(mut v, p, "down", "chevron.down", "Next", .SeekStep { ahead: true })
+            small(mut v, p, "x", "xmark", "Close", .SeekShut)
+        }
+        if s.around.field == .Seek {
+            v.key(.Enter, ui.Mods {}, .Around { m: .SeekStep { ahead: true } })
+            v.key(.Enter, ui.Mods { shift: true }, .Around { m: .SeekStep { ahead: false } })
+            v.key(.Escape, ui.Mods {}, .Around { m: .SeekShut })
+        }
+    }
+}
+
+/// A small round button of a panel.
+priv fn small(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, symbol: str, name: str, move m: potion.around.Msg) {
+    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover), pressed_bg: .Some(p.ink.well) })
+    v.row(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(.Around { m: move m })
+        v.describe(0, name)
+        v.system_symbol("i", symbol, 18.0, 12.0, 1, ui.IconTint.Color { color: p.ink.soft })
+    }
+}

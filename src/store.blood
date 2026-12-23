@@ -215,6 +215,7 @@ pub fn Library.set_live(mut l: Library, items: [potion.notion.Item]) -> Vec<str>
             changed.push(x.id.clone())
             if x.table is .Some(t) { m.describe_table(t) } else { m.describe(x.blocks) }
         }
+        if x.dead { m.trashed = true }
         m.parent = x.parent.clone()
         m.created = x.made
         m.updated = x.edited
@@ -230,7 +231,7 @@ pub fn Library.set_live(mut l: Library, items: [potion.notion.Item]) -> Vec<str>
     // What isn't in Notion yet, or was just deleted there from here, is only known to us.
     for m in l.notes {
         if !m.notion || next.contains(m.id) { continue }
-        if l.live.lookup(m.id) is .Some(old) { if old.fresh || old.dead { notes.push(m.clone()); let _ = next.put(m.id.clone(), old.clone()) } }
+        if l.live.lookup(m.id) is .Some(old) { if old.fresh || old.dead || old.away { notes.push(m.clone()); let _ = next.put(m.id.clone(), old.clone()) } }
     }
     for m in l.notes { if m.notion && !next.contains(m.id) { changed.push(m.id.clone()) } }
     l.notes = move notes

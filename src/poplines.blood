@@ -53,7 +53,7 @@ fn lines(s: potion.app.State, p: Pop) -> Vec<Line> {
             let now = t.columns[p.c].shows.clone()
             [Line { on: now == "" || now == "show", ..item("show", "Always show", "eye") }, Line { on: now == "hide_if_empty", ..item("hide_if_empty", "Hide when empty", "eye.trianglebadge.exclamationmark") }, Line { on: now == "hide", ..item("hide", "Always hide", "eye.slash") }]
         }
-        .Calc => calculations(potion.props.calcs(t.columns[p.c]), t.columns[p.c].calc)
+        .Calc => calculations(potion.props.calcs(t.columns[p.c]), worked(s, p, t))
         .Relate => {
             let out: Vec<Line> = [Line { look: .Switch, on: p.two, ..item("two", "Show on both databases", "arrow.left.arrow.right") }, head("Databases")]
             let space = if s.lib.live.get_view(p.db) is .Some(x) { x.space.clone() } else { "" }
@@ -106,6 +106,21 @@ priv fn calculations(all: [(str, str, str)], now: str) -> Vec<Line> {
         if under != menu { out.push(head(under)); menu = under.clone() }
         out.push(Line { on: id == now, ..item(id, name, "") })
     }
+    out
+}
+
+/// What the open view works out under a column.
+priv fn worked(s: potion.app.State, p: Pop, t: potion.table.Table) -> str {
+    if potion.base.on_desk(s, p.db) { if s.face() is .Some(f) { if f.view is .Some(_) { return f.plan.sum_of(t.columns[p.c].id) } } }
+    t.columns[p.c].calc.clone()
+}
+
+/// Columns the open view leaves out.
+priv fn unseen(s: potion.app.State, p: Pop, t: potion.table.Table) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !potion.base.on_desk(s, p.db) { return out }
+    let .Some(f) = s.face() else { return out }
+    for c in 1..t.columns.len() { if !f.cols.any({ k => k.c == c }) { out.push(c) } }
     out
 }
 
@@ -201,7 +216,7 @@ priv fn types(s: potion.app.State, p: Pop, t: potion.table.Table, find: str) -> 
     }
     if p.want is .Add {
         let first = true
-        for c in t.columns { if c.hidden && has(c.name, find) { if first { out.push(rule()); out.push(head("Hidden in this view")); first = false }; out.push(Line { note: "Show", ..item("show ${c.id}", c.name, potion.props.symbol(potion.props.wire(c))) }) } }
+        for i in unseen(s, p, t) { let c = t.columns[i]; if has(c.name, find) { if first { out.push(rule()); out.push(head("Hidden in this view")); first = false }; out.push(Line { note: "Show", ..item("show ${c.id}", c.name, potion.props.symbol(potion.props.wire(c))) }) } }
     }
     if out.is_empty() { out.push(Line { look: .Note, name: "No types found" }) }
     out
@@ -236,9 +251,12 @@ priv fn column_lines(s: potion.app.State, p: Pop, t: potion.table.Table) -> Vec<
         out.push(into("shows", "Property visibility", "eye", match c.shows { "hide" => "Always hide", "hide_if_empty" => "Hide when empty", _ => "Always show" }))
     } else {
         if !out.is_empty() { out.push(rule()) }
+        let viewed = if s.face() is .Some(f) { !(f.view is .None) } else { false }
+        if viewed { out.push(item("filter", "Filter…", "line.3.horizontal.decrease")) }
         out.push(item("up", "Sort ascending", "arrow.up"))
         out.push(item("down", "Sort descending", "arrow.down"))
-        if !potion.props.calcs(c).is_empty() { out.push(into("calc", "Calculate", "sum", potion.props.calc_name(c.calc))) }
+        if !potion.props.calcs(c).is_empty() { out.push(into("calc", "Calculate", "sum", potion.props.calc_name(worked(s, p, t)))) }
+        if viewed { out.push(Line { look: .Switch, on: if s.face() is .Some(f) { f.cols.any({ k => k.c == p.c && k.wrap }) } else { false }, ..item("wrap", "Wrap text", "text.append") }) }
         if p.c > 0 { out.push(item("hide", "Hide in view", "eye.slash")) }
         out.push(rule())
         if p.c > 0 { out.push(item("left", "Insert left", "arrow.left.to.line")) }

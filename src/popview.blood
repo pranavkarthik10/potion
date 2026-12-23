@@ -6,7 +6,7 @@ priv fn popover(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, o: 
     v.col("pop", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
         let st = v.style(ui.Style { overlay: true, clip_children: true, bg: .Some(p.ink.card), radius: 10.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.20 })
         v.stack("panel", ui.Box { w: .Fixed(o.w()), h: .Fixed(o.h()), style: st }) { mut v =>
-            if o.want is .Day { calendar(s, p, mut v, o) } else { list(s, p, mut v, o) }
+            if o.want is .Day { days(s, p, mut v, o) } else { list(s, p, mut v, o) }
             v.spacer("sp", .Fill, .Fill)
         }
         v.on_input { move ev => .Send(.Pop { ev: move ev }) }
@@ -89,7 +89,7 @@ priv fn one_line(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, o:
     if l.more != "" && on { mark(mut v, l.more, .Symbol, w - 31.0, y + 6.0, 18.0, p.ink.soft) }
 }
 
-priv fn calendar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, o: potion.pop.Pop) {
+priv fn days(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, o: potion.pop.Pop) {
     let c = o.cal.clone()
     let w = o.w()
     let font = ui.Font.sized(14.0, ui.FACE_REGULAR)

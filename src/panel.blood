@@ -108,8 +108,7 @@ pub fn down(mut s: potion.app.State, ev: ui.InputEvent, clicks: u32) -> bool nee
         .More => { let _ = s.opened.put("panel $db", !s.panel.open) }
         .Add => if potion.base.can(s, db) {
             let foot = y + s.panel.foot() + (if s.panel.more > 0 { LINE } else { 0.0 })
-            let n = if potion.base.of(s, db) is .Some(t) { t.columns.len() } else { 0u64 }
-            potion.pop.adding(mut s, db, n, cx, foot, LINE)
+            potion.pop.adding(mut s, db, "", cx, foot, LINE)
         } else { potion.mac.Mac.beep() }
         .Name(i) => if potion.base.can(s, db) { let p = s.panel.props[i].clone(); potion.pop.column(mut s, db, p.c, cx, y + p.y, LINE) }
         .Value(i) => value(mut s, i, ev.mods.cmd)

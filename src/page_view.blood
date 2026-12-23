@@ -1,0 +1,85 @@
+/// The card with facts about a page, its old versions, and the line with links to it.
+namespace potion.view
+
+priv fn page_card(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let all = potion.page.facts(s)
+    let w: f32 = 320.0
+    v.stack("info", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+        let shade = v.style(ui.Style { overlay: true })
+        v.stack("shade", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), style: shade }) { mut v =>
+            v.on_click(.Around { m: .Page { m: .Shut } })
+            v.spacer("sp", .Fill, .Fill)
+        }
+        v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: s.w - w - 14.0 - potion.around.wide(s), top: potion.strip.HIGH + potion.app.CRUMBS + 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 11.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.2 })
+            v.col("card", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0, style: st, pad: ui.Insets { left: 16.0, top: 13.0, right: 16.0, bottom: 14.0 } }) { mut v =>
+                label(mut v, "t", "Page info", .Fill, p.ink.text, 14.0, ui.FACE_SEMIBOLD)
+                for i in 0..all.len() {
+                    v.row_at("line", i, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                        label(mut v, "a", all[i].0, .Fixed(96.0), p.ink.soft, 13.0, ui.FACE_REGULAR)
+                        label(mut v, "b", all[i].1, .Fill, p.ink.text, 13.0, ui.FACE_REGULAR)
+                    }
+                }
+            }
+        }
+        v.key(.Escape, ui.Mods {}, .Around { m: .Page { m: .Shut } })
+    }
+}
+
+priv fn past_side(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, h: potion.page.Past) {
+    let paper = v.style(ui.Style { bg: .Some(p.ink.paper), color: .Some(p.ink.text) })
+    let edge = v.style(ui.Style { bg: .Some(p.ink.rule) })
+    v.rect("past_edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
+    v.col("past", ui.Box { w: .Fixed(potion.page.WIDE - 1.0), h: .Fill, style: paper }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(potion.strip.HIGH), align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            label(mut v, "t", "Page history", .Fill, p.ink.text, 14.0, ui.FACE_SEMIBOLD)
+            small(mut v, p, "x", "xmark", "Close", .Page { m: .PastShut })
+        }
+        v.scroll("all", ui.Box { w: .Fill, h: .Fill, gap: 2.0, pad: ui.Insets { left: 8.0, top: 2.0, right: 8.0, bottom: 12.0 } }) { mut v =>
+            version(mut v, p, 0, "Current version", "", h.pick == "", "")
+            for i in 0..h.all.len() { version(mut v, p, i + 1, potion.when.full(s.now, h.all[i].at), h.all[i].by, h.pick == h.all[i].stamp, h.all[i].stamp) }
+            let note = if h.failed { "Notion couldn’t be reached." } else if h.loading { "Loading…" } else if h.all.is_empty() { "No older versions yet." } else { "" }
+            if note != "" { v.row("note", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => label(mut v, "t", note, .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR) } }
+        }
+        v.key(.Escape, ui.Mods {}, .Around { m: .Page { m: .PastShut } })
+    }
+}
+
+priv fn version(mut v: ui.View<potion.app.Msg>, p: Pen, i: u64, name: str, by: str, on: bool, stamp: str) {
+    let st = v.style(ui.Style { radius: 7.0, bg: .Some(if on { p.ink.picked } else { ui.Color.clear() }), hover_bg: .Some(if on { p.ink.picked } else { p.ink.hover }) })
+    v.col_at("v", i, ui.Box { w: .Fill, h: .Hug, gap: 1.0, style: st, pad: ui.Insets { left: 9.0, top: 7.0, right: 9.0, bottom: 7.0 } }) { mut v =>
+        v.on_click(.Around { m: .Page { m: .Version { stamp: stamp.clone() } } })
+        v.describe(0, name)
+        label(mut v, "t", name, .Fill, p.ink.text, 13.0, ui.FACE_MEDIUM)
+        if by != "" { label(mut v, "by", by, .Fill, p.ink.soft, 12.0, ui.FACE_REGULAR) }
+    }
+}
+
+/// Where the line under the title is, and how wide.
+priv fn links_at(s: potion.app.State) -> (f32, f32, f32) {
+    let (x, _w) = s.column()
+    let end = if s.lay.tops.len() > 1 { s.lay.tops[1] } else { s.lay.height }
+    (x - 5.0, s.doc_top() + end - potion.page.LINKS - 6.0 - s.scroll, 24.0)
+}
+
+priv fn page_links(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let n = s.around.page.links.len()
+    if n == 0 || s.open == "" || s.is_table() || s.lay.blocks.is_empty() { return }
+    let (x, y, h) = links_at(s)
+    if y < -h || y > s.body_h() { return }
+    let text = if n == 1 { "1 backlink" } else { "$n backlinks" }
+    let top = std.num.max(y, 0.0)
+    let st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(p.ink.hover) })
+    v.col("links", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        // Scrolled partly away, its foot is what still shows.
+        v.col("in", ui.Box { w: .Hug, h: .Fixed(y + h - top), justify: .End }) { mut v =>
+            v.row("b", ui.Box { w: .Hug, h: .Fixed(h), align: .Center, style: st, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                v.on_click(.Around { m: .Page { m: .Links { x: x + s.side_w(), y: y + h + s.top_h() } } })
+                v.describe(0, text)
+                v.system_symbol("i", "arrow.down.left", 16.0, 11.5, 1, ui.IconTint.Color { color: p.ink.soft })
+                gap(mut v, "g", 4.0)
+                label(mut v, "t", text, .Hug, p.ink.soft, 13.0, ui.FACE_REGULAR)
+            }
+        }
+    }
+}

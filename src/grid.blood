@@ -5,9 +5,6 @@ pub const GUT: f32 = 44.0
 pub const HEAD: f32 = 32.0
 pub const LINE: f32 = 32.0
 pub const ADD: f32 = 44.0
-pub const LANE: f32 = 250.0
-pub const LANE_GAP: f32 = 16.0
-pub const LANE_TOP: f32 = 52.0
 pub const PAD: f32 = 10.0
 priv const PASTE_LIMIT: u64 = 20000
 
@@ -20,14 +17,7 @@ priv const M_DELETE: i32 = 6
 priv const M_OPEN: i32 = 7
 priv const M_COPY: i32 = 8
 priv const M_NEW: i32 = 9
-priv const M_NONE: i32 = 10
-priv const M_REMOVE: i32 = 11
 priv const M_CLEAR: i32 = 12
-priv const M_KIND: i32 = 100
-priv const M_OPTION: i32 = 1000
-
-@derive(Copy, Eq)
-pub enum Hit { None, Head(u64), Edge(u64), AddColumn, Gutter(u64), Cell { r: u64, c: u64 }, Open(u64), AddRow, Sum(u64), Card(u64), LaneAdd(u64) }
 
 pub fn kinds() -> Vec<potion.table.ColKind> { [.Text, .Number, .Select, .Check, .Date] }
 
@@ -41,112 +31,80 @@ pub fn kind_symbol(k: potion.table.ColKind) -> str {
 
 // ---- where things are
 
-pub fn width(s: potion.app.State) -> f32 {
-    if s.desk.t.look is .Board { return 20.0 + s.lanes.len().to_f32() * (LANE + LANE_GAP) + 4.0 }
-    let w = GUT + ADD
-    for c in s.desk.t.columns { w += c.wide() }
-    w
+/// Where a database's top left is in the body, as scrolled, and the edge its rows are cut off at.
+pub struct Port { pub x: f32 = 0.0, pub y: f32 = 0.0, pub left: f32 = 0.0, pub w: f32 = 0.0 }
+
+/// `at` is the block a database is at in the page, or empty for the open one.
+pub fn port(s: potion.app.State, at: str) -> Port {
+    if at == "" { return Port { x: GUT - s.sx, y: -s.scroll, left: GUT, w: s.body_w() - GUT } }
+    let .Some(b) = s.ed.blocks.find_index({ k => k.src == at }) else { return Port { y: -100000.0 } }
+    if b >= s.lay.blocks.len() { return Port { y: -100000.0 } }
+    let (cx, _w) = s.column()
+    let left = cx + s.lay.blocks[b].left
+    let top = if s.hub.faces.get_view(at) is .Some(f) { f.top() } else { 0.0 }
+    Port { x: left - (s.hub.slid.lookup(at) ?? 0.0), y: s.doc_top() - s.scroll + s.lay.tops[b] + potion.face.TITLE + top, left, w: s.lay.slots[b].wide }
 }
 
-pub fn height(s: potion.app.State) -> f32 { HEAD + (s.desk.t.rows.len() + 2).to_f32() * LINE + 60.0 }
+pub fn width(s: potion.app.State) -> f32 { if s.hub.faces.get_view("") is .Some(f) { GUT + f.w + (if f.shape is .Table { 0.0 } else { GUT }) } else { 0.0 } }
+pub fn height(s: potion.app.State) -> f32 { if s.hub.faces.get_view("") is .Some(f) { f.h + 60.0 } else { 0.0 } }
 
-/// Left edge of a column, as scrolled.
+/// Left edge of a column on show, in the body.
 pub fn col_x(s: potion.app.State, c: u64) -> f32 {
-    let x = GUT - s.sx
-    for i in 0..c { x += s.desk.t.columns[i].wide() }
+    let x = port(s, s.hub.inner).x
+    if s.face() is .Some(f) { if c < f.cols.len() { return x + f.cols[c].x } }
     x
 }
 
-pub fn row_y(s: potion.app.State, r: u64) -> f32 { HEAD + r.to_f32() * LINE - s.scroll }
+pub fn row_y(s: potion.app.State, r: u64) -> f32 { let y = port(s, s.hub.inner).y; if s.face() is .Some(f) { let (top, _h) = f.row_at(r); y + top } else { y } }
+pub fn row_h(s: potion.app.State, r: u64) -> f32 { if s.face() is .Some(f) { let (_t, h) = f.row_at(r); h } else { LINE } }
+pub fn col_w(s: potion.app.State, c: u64) -> f32 { if s.face() is .Some(f) { if c < f.cols.len() { return f.cols[c].w } }; 0.0 }
 
-pub fn hit(s: potion.app.State, x: f32, y: f32) -> Hit {
+pub fn hit(s: potion.app.State, x: f32, y: f32) -> potion.face.Hit { hit_in(s, s.hub.inner, x, y) }
+
+/// What is under a point of the body, in the open database or one in the page.
+pub fn hit_in(s: potion.app.State, at: str, x: f32, y: f32) -> potion.face.Hit {
     if x < 0.0 || y < 0.0 || s.open == "" { return .None }
-    if s.desk.t.look is .Board {
-        let bx = x + s.sx
-        let by = y + s.scroll
-        for i in 0..s.cards.len() { if s.cards[i].at.contains(bx, by) { return .Card(s.cards[i].row) } }
-        for i in 0..s.lanes.len() {
-            let l = s.lanes[i]
-            if bx >= l.x && bx < l.x + LANE && by >= l.foot && by < l.foot + 32.0 { return .LaneAdd(i) }
-        }
-        return .None
+    let .Some(f) = s.hub.faces.get_view(at) else { return .None }
+    let p = port(s, at)
+    // What is scrolled under the left edge can't be clicked there.
+    let fx = if x < p.left { -1.0 } else { x - p.x }
+    if x > p.left + p.w { return .None }
+    let fy = y - p.y
+    if f.shape is .Table | .Other {
+        let head = if at == "" { y } else { fy }
+        if head >= 0.0 && head < HEAD { return if fx < 0.0 { .None } else { f.head_hit(fx) } }
     }
-    let n = s.desk.t.columns.len()
-    let left = col_x(s, 0)
-    let col: Option<u64> = .None
-    for c in 0..n {
-        let w = s.desk.t.columns[c].wide()
-        if s.desk.t.columns[c].hidden { continue }
-        if y < HEAD && x > left + w - 5.0 && x < left + w + 5.0 && x > GUT { return .Edge(c) }
-        if x >= left && x < left + w && x >= GUT { col = .Some(c); break }
-        left += w
-    }
-    if y < HEAD {
-        return match col { .Some(c) => .Head(c), .None => if x >= left && x < left + ADD { .AddColumn } else { .None } }
-    }
-    let r = ((y - HEAD + s.scroll) / LINE).to_u64()
-    if r == s.desk.t.rows.len() { return .AddRow }
-    if r > s.desk.t.rows.len() { return match col { .Some(c) if r == s.desk.t.rows.len() + 1 => .Sum(c), _ => .None } }
-    if x < GUT { return .Gutter(r) }
-    let .Some(c) = col else { return .None }
-    if c == 0 && x > left + s.desk.t.columns[0].wide() - 30.0 { return .Open(r) }
-    .Cell { r, c }
+    f.hit(fx, fy)
 }
 
-/// The selected cells, as first and last row and column.
+/// The selected cells on show, as first and last row and column.
 pub fn range(s: potion.app.State) -> (u64, u64, u64, u64) {
     let (ar, ac) = s.mark
     let (br, bc) = s.cell
     (std.num.min(ar, br), std.num.max(ar, br), std.num.min(ac, bc), std.num.max(ac, bc))
 }
 
+pub fn shown_rows(s: potion.app.State) -> u64 { if s.face() is .Some(f) { f.rows.len() } else { 0 } }
+pub fn shown_cols(s: potion.app.State) -> u64 { if s.face() is .Some(f) { f.cols.len() } else { 0 } }
+
+/// The table's own row and column for ones on show.
+pub fn row_of(s: potion.app.State, r: u64) -> Option<u64> { if s.face() is .Some(f) { if r < f.rows.len() && f.rows[r] < s.desk.t.rows.len() { return .Some(f.rows[r]) } }; .None }
+pub fn col_of(s: potion.app.State, c: u64) -> Option<u64> { if s.face() is .Some(f) { if c < f.cols.len() && f.cols[c].c < s.desk.t.columns.len() { return .Some(f.cols[c].c) } }; .None }
+
 pub fn keep_inside(mut s: potion.app.State) {
-    let rows = std.num.max(s.desk.t.rows.len(), 1) - 1
-    let cols = std.num.max(s.desk.t.columns.len(), 1) - 1
+    let rows = std.num.max(shown_rows(s), 1) - 1
+    let cols = std.num.max(shown_cols(s), 1) - 1
     let (r, c) = s.cell
     let (mr, mc) = s.mark
     s.cell = (std.num.min(r, rows), std.num.min(c, cols))
     s.mark = (std.num.min(mr, rows), std.num.min(mc, cols))
 }
 
-/// Lays the board out.
-pub fn deal(mut s: potion.app.State) {
-    s.cards.clear()
-    s.lanes.clear()
-    let col = s.desk.t.board_column()
-    let names: Vec<(str, u64)> = []
-    match col {
-        .None => names.push(("", 0))
-        .Some(c) => {
-            if !s.desk.t.lane(c, "").is_empty() { names.push(("", 0)) }
-            for o in s.desk.t.columns[c].options { names.push((o.name.clone(), o.color)) }
-            if names.is_empty() { names.push(("", 0)) }
-        }
-    }
-    for i in 0..names.len() {
-        let (name, color) = names[i].clone()
-        let x = 20.0 + i.to_f32() * (LANE + LANE_GAP)
-        let y = LANE_TOP
-        let rows: Vec<u64> = []
-        if col is .Some(c) { rows = s.desk.t.lane(c, name) } else { for r in 0..s.desk.t.rows.len() { rows.push(r) } }
-        for r in rows {
-            let h = 38.0 + card_fields(s.desk.t, r, col).len().to_f32() * 20.0
-            s.cards.push(potion.app.Card { row: r, at: ui.Rect.new(x, y, LANE, h) })
-            y += h + 8.0
-        }
-        s.lanes.push(potion.app.Lane { name: move name, color, count: rows.len(), x, foot: y })
-    }
-}
+/// The view being shown, as a place in the table's list.
+pub fn view_at(s: potion.app.State) -> Option<u64> { if s.face() is .Some(f) { if f.view is .Some(k) { if k < s.desk.t.views.len() { return .Some(k) } } }; .None }
 
-/// The columns a card shows under its name.
-pub fn card_fields(t: potion.table.Table, r: u64, board: Option<u64>) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for c in 1..t.columns.len() {
-        if board is .Some(b) && b == c { continue }
-        if t.rows[r].cells[c] != "" && out.len() < 4 { out.push(c) }
-    }
-    out
-}
+/// Whether rows can be put where one likes: not when the view sorts them.
+pub fn loose(s: potion.app.State) -> bool { if s.face() is .Some(f) { f.plan.sorts.is_empty() } else { true } }
 
 /// What a cell shows.
 pub fn shown(t: potion.table.Table, r: u64, c: u64) -> str {
@@ -157,19 +115,6 @@ pub fn shown(t: potion.table.Table, r: u64, c: u64) -> str {
         .Check => if cell == "1" { "Yes" } else { "" }
         _ => cell.clone()
     }
-}
-
-/// Works out the line under the table.
-pub fn sum_up(mut s: potion.app.State) {
-    let out: Vec<str> = []
-    for c in 0..s.desk.t.columns.len() {
-        let id = s.desk.t.columns[c].calc.clone()
-        if id == "" || s.desk.t.columns[c].hidden { out.push(""); continue }
-        let cells: Vec<str> = []
-        for r in s.desk.t.rows { cells.push(r.cells[c].clone()) }
-        out.push(potion.props.calc(s.desk.t.columns[c], cells, id, s.now))
-    }
-    s.sums = move out
 }
 
 // ---- changing cells
@@ -244,11 +189,12 @@ priv fn activate(mut s: potion.app.State, r: u64, c: u64) needs { potion.mac.Mac
     }
 }
 
-/// Opens the list or calendar for a cell, under it.
+/// Opens the list or calendar for a cell, under where it is on show.
 priv fn edit_in(mut s: potion.app.State, r: u64, c: u64, typed: str) needs { potion.mac.Mac } {
-    let x = std.num.max(col_x(s, c), GUT)
-    let y = row_y(s, r)
-    potion.pop.cell(mut s, s.open.clone(), r, c, x, y, LINE, typed)
+    let (d, k) = s.cell
+    let x = std.num.max(col_x(s, k), port(s, s.hub.inner).left)
+    let y = row_y(s, d)
+    potion.pop.cell(mut s, s.desk_note(), r, c, x, y, row_h(s, d), typed)
 }
 
 /// Whether a cell opens a list or a calendar rather than being typed in.
@@ -257,30 +203,131 @@ priv fn picked(s: potion.app.State, c: u64) -> bool {
     w == "select" || w == "multi_select" || w == "status" || w == "person" || w == "relation" || w == "date"
 }
 
-priv fn simple(s: potion.app.State) -> bool { if s.lib.live.get_view(s.open) is .Some(x) { x.simple } else { false } }
+/// A table inside a page, which holds only text.
+priv fn simple(s: potion.app.State) -> bool { if s.lib.live.get_view(s.desk_note()) is .Some(x) { x.simple } else { false } }
 
-/// Adds a row, filled in for a lane of the board when there is one.
-priv fn add_row(mut s: potion.app.State, at: u64, lane: str) {
-    s.desk.mark()
-    s.desk.t.add_row(at)
-    if lane != "" { if s.desk.t.board_column() is .Some(b) { s.desk.t.rows[at].cells[b] = lane.clone() } }
-    s.cell = (at, 0)
-    s.mark = (at, 0)
-    if s.desk.t.look is .Grid { begin(mut s, at, 0, "") }
+/// Where a new row goes: at the end of a group, or by a row on show.
+@derive(Copy)
+pub enum Where { End(u64), Before(u64), After(u64) }
+
+/// Adds a row and returns its place in the table. In a view it is filled in to belong where it was made.
+pub fn new_row(mut s: potion.app.State, at: Where, name: str) -> u64 { s.desk.mark(); put_row(mut s, at, name) }
+
+priv fn put_row(mut s: potion.app.State, at: Where, name: str) -> u64 {
+    let k = view_at(s)
+    let group = match at { .End(g) => g, .Before(r) | .After(r) => if s.face() is .Some(f) && r < f.of.len() { f.of[r] } else { 0 } }
+    let by: str = ""
+    let lane: str = ""
+    let part = false
+    let plan = potion.views.Plan {}
+    if s.face() is .Some(f) {
+        plan = f.plan.clone()
+        if f.plan.group is .Some(g) { by = g.prop.clone(); part = g.by == "group" }
+        if group < f.groups.len() { lane = f.groups[group].key.clone() }
+    }
+    let next = match at { .End(_) => Option<u64>.None, .Before(r) => row_of(s, r), .After(r) => row_of(s, r + 1) }
+    let n = s.desk.t.rows.len()
+    if k is .None {
+        // Without views the rows are simply in the order they are kept in.
+        let to = match at { .After(r) => (row_of(s, r) ?? n) + 1, _ => next ?? n }
+        n = std.num.min(to, n)
+        s.desk.t.add_row(n)
+        if lane != "" { if s.desk.t.board_column() is .Some(b) { s.desk.t.rows[n].cells[b] = move lane } }
+        if name != "" { s.desk.t.rows[n].cells[0] = name.trim() }
+        s.cell = (n, 0)
+        s.mark = (n, 0)
+        return n
+    }
+    let before = if next is .Some(r) { s.desk.t.rows[r].id.clone() } else { "" }
+    s.desk.t.add_row(n)
+    let made = s.now.ns / 1_000_000
+    for r in s.desk.t.rows { if r.made >= made { made = r.made + 1 } }
+    s.desk.t.rows[n].id = s.net.maker.uuid()
+    s.desk.t.rows[n].made = made
+    s.desk.t.rows[n].fresh = true
+    if name != "" { s.desk.t.rows[n].cells[0] = name.trim() }
+    if by != "" { if s.desk.t.columns.find_index({ c => c.id == by }) is .Some(c) { join_group(mut s, n, c, "", lane, part) } }
+    potion.alter.prefill(mut s.desk.t, n, plan, potion.views.today(s.now))
+    let id = s.desk.t.rows[n].id.clone()
+    if plan.sorts.is_empty() && !(at is .End(_)) { potion.alter.place(mut s.desk.t, k ?? 0, [id.clone()], before) }
+    s.hub.stay.push(id.clone())
+    s.hub.pick = move id
+    s.cell = (0, 0)
+    s.mark = (0, 0)
+    n
 }
 
-priv fn drop_rows(mut s: potion.app.State, lo: u64, hi: u64) {
+/// Puts a row in a group by changing the cell the view groups by. One with several choices swaps just one.
+pub fn join_group(mut s: potion.app.State, r: u64, c: u64, from: str, to: str, part: bool) {
+    let col = s.desk.t.columns[c].clone()
+    if col.locked { return }
+    if potion.views.what(col) == "file" { return }
+    if potion.views.named(col) {
+        // Someone or a page is moved whole, never as a name.
+        let had = potion.props.things(s.desk.t, r, c)
+        let left = had.filter({ p => let id = potion.views.id_in(p); id != from && id != to })
+        if to != "" { let .Some(p) = potion.views.part_of(s.desk.t, c, to) else { return }; if col.face.one { left.clear() }; left.push(move p) }
+        potion.props.put_things(mut s.desk.t, r, c, left)
+        return
+    }
+    let was = s.desk.t.rows[r].cells[c].clone()
+    let now_is: str = if col.kind is .Check { if to == "true" { "1" } else { "" } }
+        else if potion.views.many(col) {
+            let left = potion.views.parts(was).filter({ x => x != from && x != to })
+            if to != "" { left.push(to.clone()) }
+            let all: str = ""
+            for i in 0..left.len() { if i > 0 { all.push(", ") }; all.push(left[i]) }
+            all
+        }
+        else if part {
+            // Already in that part of the status: which one it is stays.
+            if col.options.any({ o => o.name == was && col.group_of(o) == to }) { return }
+            match col.options.find_index({ o => col.group_of(o) == to }) { .Some(i) => col.options[i].name.clone(), .None => return }
+        }
+        else if col.kind is .Select | .Number || !potion.views.dated(col) { to.clone() } else { return }
+    s.desk.t.rows[r].cells[c] = move now_is
+}
+
+/// Adds a row and starts typing its name.
+priv fn add_row(mut s: potion.app.State, at: Where) needs { potion.layout.Metrics } {
+    let n = new_row(mut s, at, "")
+    s.arrange()
+    show_cell(mut s)
+    begin(mut s, n, 0, "")
+}
+
+/// Deletes rows on show. Rows a filter hides are never among them.
+pub fn drop_rows(mut s: potion.app.State, lo: u64, hi: u64) {
+    let gone: Vec<u64> = []
+    for r in lo..hi + 1 { if row_of(s, r) is .Some(n) { if !gone.contains(n) { gone.push(n) } } }
+    if gone.is_empty() { return }
     s.desk.mark()
-    let r = hi + 1
-    while r > lo { r -= 1; s.desk.t.remove_row(r) }
-    keep_inside(mut s)
+    gone.sort_by({ a, b => if a > b { .Less } else if a < b { .Greater } else { .Equal } })
+    for n in gone { s.desk.t.remove_row(n) }
+}
+
+/// Changes the view being shown. One step of undo.
+pub fn change_view(mut s: potion.app.State, v: potion.views.View) {
+    let .Some(k) = view_at(s) else { return }
+    if s.desk.t.views[k] == v { return }
+    s.desk.mark()
+    s.desk.t.views[k] = v.clone()
 }
 
 // ---- menus
 
-priv fn head_menu(mut s: potion.app.State, c: u64, x: f32, y: f32) needs { potion.mac.Mac, std.sys.Fs } {
+/// The corner a column's menu hangs from, in the body. `at` can be one past the last.
+pub fn head_at(s: potion.app.State, at: u64) -> (f32, f32) {
+    let p = port(s, s.hub.inner)
+    let x = if at < shown_cols(s) { col_x(s, at) } else if at > 0 { col_x(s, at - 1) + col_w(s, at - 1) } else { p.x }
+    (std.num.max(x, p.left), if s.hub.inner == "" { 0.0 } else { p.y })
+}
+
+priv fn head_menu(mut s: potion.app.State, at: u64) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     if s.frozen() { return }
-    if !simple(s) { potion.pop.column(mut s, s.open.clone(), c, x - s.side_w(), 0.0, HEAD); return }
+    let .Some(c) = col_of(s, at) else { return }
+    let (x, y) = head_at(s, at)
+    if !simple(s) { potion.pop.column(mut s, s.desk_note(), c, x, y, HEAD); return }
     let m: str = ""
     potion.cmd.line(mut m, M_RENAME, "", "", "Rename", "pencil")
     m.push("-\n")
@@ -290,14 +337,43 @@ priv fn head_menu(mut s: potion.app.State, c: u64, x: f32, y: f32) needs { potio
     if c > 0 { potion.cmd.line(mut m, M_LEFT, "", "", "Insert Column Before", "") }
     potion.cmd.line(mut m, M_RIGHT, "", "", "Insert Column After", "")
     if c > 0 { m.push("-\n"); potion.cmd.line(mut m, M_DELETE, "", "", "Delete Column", "trash") }
-    let got = potion.mac.Mac.menu(m, x, y)
+    let got = potion.mac.Mac.menu(m, s.side_w() + x, s.top_h() + y + HEAD)
+    head_action(mut s, at, got)
+}
+
+/// Puts a column on show just before another, or last.
+pub fn move_column(mut s: potion.app.State, from: u64, to: u64) {
+    if to == from || to == from + 1 { return }
+    let .Some(c) = col_of(s, from) else { return }
+    if view_at(s) is .Some(k) {
+        let v = s.desk.t.views[k].clone()
+        let id = s.desk.t.columns[c].id.clone()
+        let before = if col_of(s, to) is .Some(b) { s.desk.t.columns[b].id.clone() } else { "" }
+        potion.alter.arrange(s.desk.t, mut v, id, before)
+        change_view(mut s, v)
+    } else {
+        // The name stays first where there is no view to say otherwise.
+        if c == 0 { return }
+        s.desk.mark()
+        potion.props.shift(mut s.desk.t, c, col_of(s, to) ?? s.desk.t.columns.len())
+    }
+    let at = if to > from { to - 1 } else { to }
+    s.cell = (s.cell.0, at)
+    s.mark = s.cell
+}
+
+/// What a column's menu does, by number.
+pub fn head_action(mut s: potion.app.State, at: u64, got: i32) needs { potion.layout.Metrics } {
+    let .Some(c) = col_of(s, at) else { return }
+    let id = s.desk.t.columns[c].id.clone()
+    let v = if view_at(s) is .Some(k) { s.desk.t.views[k].clone() } else { potion.views.View {} }
+    let viewed = !(view_at(s) is .None)
     match got {
-        0 => {}
         M_RENAME => rename_column(mut s, c)
-        M_ASC | M_DESC => { s.desk.mark(); s.desk.t.sort(c, got == M_DESC) }
-        M_LEFT => new_column(mut s, c)
-        M_RIGHT => new_column(mut s, c + 1)
-        M_DELETE => { s.desk.mark(); s.desk.t.remove_column(c); keep_inside(mut s) }
+        M_ASC | M_DESC => if viewed { potion.alter.sort(mut v, id, got == M_DESC); change_view(mut s, v) } else { s.desk.mark(); s.desk.t.sort(c, got == M_DESC) }
+        M_LEFT => new_column(mut s, at)
+        M_RIGHT => new_column(mut s, at + 1)
+        M_DELETE => { s.desk.mark(); s.desk.t.remove_column(c) }
         _ => {}
     }
 }
@@ -306,13 +382,15 @@ priv fn rename_column(mut s: potion.app.State, c: u64) {
     s.edit = .Some(potion.app.Edit { at: .Head(c), f: potion.field.Field.new(s.desk.t.columns[c].name) })
 }
 
-priv fn new_column(mut s: potion.app.State, at: u64) {
+/// Adds a column to a table inside a page, at a place on show.
+priv fn new_column(mut s: potion.app.State, at: u64) needs { potion.layout.Metrics } {
+    let c = if col_of(s, at) is .Some(k) { std.num.max(k, 1) } else { s.desk.t.columns.len() }
     s.desk.mark()
-    s.desk.t.add_column(at, "Column ${s.desk.t.columns.len() + 1}", .Text)
+    s.desk.t.add_column(c, "Column ${s.desk.t.columns.len() + 1}", .Text)
     s.cell = (0, at)
     s.mark = (0, at)
-    keep_inside(mut s)
-    rename_column(mut s, at)
+    s.arrange()
+    rename_column(mut s, c)
 }
 
 priv fn row_menu(mut s: potion.app.State, r: u64, x: f32, y: f32, mut c: ui.Cmds<potion.app.Msg>)
@@ -321,34 +399,38 @@ priv fn row_menu(mut s: potion.app.State, r: u64, x: f32, y: f32, mut c: ui.Cmds
     // A right-click outside the selection is about that row alone.
     if r < lo || r > hi { lo = r; hi = r }
     let many = hi > lo
+    let cards = if s.face() is .Some(f) { !(f.shape is .Table | .Other) } else { false }
     let m: str = ""
     potion.cmd.line(mut m, M_OPEN, "", "", "Open Page", "document")
     m.push("-\n")
-    let board = s.desk.t.look is .Board
-    if !board {
+    if !cards && loose(s) {
         potion.cmd.line(mut m, M_LEFT, "", "", "Insert Row Above", "")
         potion.cmd.line(mut m, M_RIGHT, "", "", "Insert Row Below", "")
     }
     potion.cmd.line(mut m, M_NEW, "", "", "Duplicate", "plus.square.on.square")
-    if !board { m.push("-\n"); potion.cmd.line(mut m, M_COPY, "", "", "Copy", "document.on.document"); potion.cmd.line(mut m, M_CLEAR, "", "", "Clear Cells", "") }
+    if !cards { m.push("-\n"); potion.cmd.line(mut m, M_COPY, "", "", "Copy", "document.on.document"); potion.cmd.line(mut m, M_CLEAR, "", "", "Clear Cells", "") }
     m.push("-\n")
-    potion.cmd.line(mut m, M_DELETE, "", "", if many && !board { "Delete ${hi - lo + 1} Rows" } else { "Delete" }, "trash")
+    potion.cmd.line(mut m, M_DELETE, "", "", if many && !cards { "Delete ${hi - lo + 1} Rows" } else { "Delete" }, "trash")
     match potion.mac.Mac.menu(m, x, y) {
-        M_OPEN => s.open_row(r, mut c)
-        M_LEFT => add_row(mut s, r, "")
-        M_RIGHT => add_row(mut s, r + 1, "")
-        M_NEW => {
-            s.desk.mark()
-            let copy = s.desk.t.rows[r].clone()
-            copy.page = ""
-            copy.id = ""
-            let _ = try s.desk.t.rows.insert(r + 1, move copy)
-        }
+        M_OPEN => if row_of(s, r) is .Some(n) { s.open_row(n, mut c) }
+        M_LEFT => add_row(mut s, .Before(r))
+        M_RIGHT => add_row(mut s, .After(r))
+        M_NEW => duplicate(mut s, r)
         M_COPY => potion.mac.Mac.copy(copied(s))
         M_CLEAR => clear(mut s)
-        M_DELETE => if board { drop_rows(mut s, r, r) } else { drop_rows(mut s, lo, hi) }
+        M_DELETE => if cards { drop_rows(mut s, r, r) } else { drop_rows(mut s, lo, hi) }
         _ => {}
     }
+}
+
+/// Copies a row on show to just under itself.
+pub fn duplicate(mut s: potion.app.State, r: u64) {
+    let .Some(from) = row_of(s, r) else { return }
+    let was = s.desk.t.rows[from].clone()
+    let n = new_row(mut s, .After(r), "")
+    for c in 0..was.cells.len() { if !s.desk.t.columns[c].locked { s.desk.t.rows[n].cells[c] = was.cells[c].clone() } }
+    // Files, people, styles and the like go along.
+    s.desk.t.rows[n].rich = was.rich.clone()
 }
 
 // ---- the pointer
@@ -372,38 +454,39 @@ pub fn down(mut s: potion.app.State, ev: ui.InputEvent, right: bool, clicks: u32
     let at = hit(s, ev.x, ev.y)
     // A click in the cell being typed in moves its caret.
     if s.edit is .Some(e) {
-        if at is .Cell { r, c: col } && (e.at == potion.app.Spot.Cell { r, c: col }) && !right {
+        if at is .Cell { r, c: col } && s.cell == (r, col) && e.at is .Cell { .. } && !right {
             let f = potion.field.Field { text: e.f.text.clone(), anchor: e.f.anchor, caret: e.f.caret }
             if clicks > 1 { f.go(0, false); let n = f.text.len(); f.go(n, true) }
             else { let o = byte_at(f.text, ev.x - col_x(s, col) - PAD, 14.0, ui.FACE_REGULAR); f.go(o, ev.mods.shift) }
             s.edit = .Some(potion.app.Edit { at: e.at, f: move f })
             return
         }
+        commit(mut s)
+        s.arrange()
     }
-    commit(mut s)
+    let p = port(s, s.hub.inner)
     let wx = s.side_w() + ev.x
     let wy = s.top_h() + ev.y
     let locked = s.frozen()
+    let cols = shown_cols(s)
     match at {
-        .Head(k) => if right || locked { head_menu(mut s, k, s.side_w() + std.num.max(col_x(s, k), GUT), s.top_h() + HEAD) } else { s.drag = .Name { c: k, from: ev.x, to: .None } }
-        .Sum(k) => if !locked && !simple(s) { let x = std.num.max(col_x(s, k), GUT); let y = row_y(s, s.desk.t.rows.len() + 1); potion.pop.summing(mut s, s.open.clone(), k, x, y, LINE) }
-        .Edge(k) => s.drag = .Column { c: k, from: ev.x, width: s.desk.t.columns[k].width }
-        .AddColumn => if !locked {
-            let n = s.desk.t.columns.len()
-            if simple(s) { new_column(mut s, n) } else { let x = col_x(s, n); potion.pop.adding(mut s, s.open.clone(), n, x, 0.0, HEAD) }
-        }
-        .AddRow => if !locked { add_row(mut s, s.desk.t.rows.len(), "") }
+        .Head(k) => if right || locked { head_menu(mut s, k) } else { s.drag = .Name { c: k, from: ev.x, to: .None } }
+        .Edge(k) => s.drag = .Column { c: k, from: ev.x, width: col_w(s, k).to_u64(), begun: false }
+        .AddColumn => if !locked { if simple(s) { new_column(mut s, cols) } else { let (x, y) = head_at(s, cols); potion.pop.adding(mut s, s.desk_note(), "", x, y, HEAD) } }
+        .Sum { g, c: k } => if !locked { if col_of(s, k) is .Some(n) { let y = if s.face() is .Some(f) { f.foot(g) } else { 0.0 }; potion.pop.summing(mut s, s.desk_note(), n, std.num.max(col_x(s, k), p.left), p.y + y, LINE) } }
+        .AddRow(g) => if !locked { add_row(mut s, .End(g)) }
         .Gutter(r) => {
-            let last = s.desk.t.columns.len() - 1
+            if cols == 0 { return }
+            let last = cols - 1
             let (lo, hi, a, b) = range(s)
             let whole = a == 0 && b == last && r >= lo && r <= hi
-            if !(right && whole) {
+            if !whole {
                 if !ev.mods.shift { s.mark = (r, 0) } else { let (mr, _mc) = s.mark; s.mark = (mr, 0) }
                 s.cell = (r, last)
             }
-            if right && !locked { row_menu(mut s, r, wx, wy, mut c) }
+            if right { if !locked { row_menu(mut s, r, wx, wy, mut c) } } else if !locked && loose(s) && !ev.mods.shift { s.drag = .Rows { from: r, y: ev.y, moved: false } }
         }
-        .Open(r) => if right { if !locked { row_menu(mut s, r, wx, wy, mut c) } } else { s.open_row(r, mut c) }
+        .Open(r) => if right { if !locked { s.cell = (r, 0); s.mark = (r, 0); row_menu(mut s, r, wx, wy, mut c) } } else if row_of(s, r) is .Some(n) { s.open_row(n, mut c) }
         .Cell { r, c: col } => {
             if right {
                 let (lo, hi, a, b) = range(s)
@@ -414,31 +497,54 @@ pub fn down(mut s: potion.app.State, ev: ui.InputEvent, right: bool, clicks: u32
             s.cell = (r, col)
             if ev.mods.shift { return }
             s.mark = (r, col)
-            let kind = s.desk.t.columns[col].kind
+            let .Some(n) = row_of(s, r) else { return }
+            let .Some(k) = col_of(s, col) else { return }
+            let kind = s.desk.t.columns[k].kind
             let tick = kind is .Check && ev.x < col_x(s, col) + 34.0
-            let wire = potion.props.wire(s.desk.t.columns[col])
-            if ev.mods.cmd && potion.panel.follow(wire, s.desk.t.rows[r].cells[col]) { return }
+            let wire = potion.props.wire(s.desk.t.columns[k])
+            if ev.mods.cmd && potion.panel.follow(wire, s.desk.t.rows[n].cells[k]) { return }
             if locked { return }
-            if tick || (clicks == 2 && !picked(s, col)) { activate(mut s, r, col) } else { s.drag = .Cells }
+            if tick || (clicks == 2 && !picked(s, k)) { activate(mut s, n, k) } else { s.drag = .Cells }
         }
-        .Card(r) => {
+        .Card(i) => {
+            let .Some(f) = s.face() else { return }
+            let r = f.cards[i].row
+            let dx = ev.x - p.x - f.cards[i].at.x
+            let dy = ev.y - p.y - f.cards[i].at.y
             s.cell = (r, 0)
             s.mark = (r, 0)
-            if right { if !locked { row_menu(mut s, r, wx, wy, mut c) } }
-            else {
-                for k in s.cards { if k.row == r { s.drag = .Card { row: r, dx: ev.x + s.sx - k.at.x, dy: ev.y + s.scroll - k.at.y, moved: false }; break } }
-            }
+            if right { if !locked { row_menu(mut s, r, wx, wy, mut c) } } else { s.drag = .Card { row: i, dx, dy, moved: false } }
         }
         .LaneAdd(i) => if !locked {
-            let name = s.lanes[i].name.clone()
-            let at_end = s.desk.t.rows.len()
-            if potion.mac.Mac.ask("New Card", "", "", "Add") is .Some(title) {
-                add_row(mut s, at_end, name)
-                s.desk.t.rows[at_end].cells[0] = title.trim()
-            }
+            let g = if s.face() is .Some(f) { f.lanes[i].group } else { 0 }
+            if potion.mac.Mac.ask("New Page", "", "", "Add") is .Some(title) { let _ = new_row(mut s, .End(g), title) }
         }
+        .Day(i) => if !locked && clicks == 2 {
+            let day = if s.face() is .Some(f) { f.days[i].day } else { 0 }
+            if potion.mac.Mac.ask("New Page", potion.when.pretty(potion.views.iso(day)), "", "Add") is .Some(title) { on_day(mut s, day, title) }
+        }
+        .Fold(g) => { let key = group_key(s, g); let _ = s.hub.shut.put(key.clone(), !(s.hub.shut.lookup(key) ?? false)) }
+        .More(_) => { let had = s.hub.more.lookup(s.hub.inner) ?? 0; let _ = s.hub.more.put(s.hub.inner.clone(), had + 50) }
+        .Unhide(g) => if !locked { let key = if s.face() is .Some(f) { f.hidden[g].key.clone() } else { "" }; potion.tabs.hide_group(mut s, key, false) }
+        .Turn(p) => turn(mut s, p)
         .None => {}
     }
+}
+
+priv fn group_key(s: potion.app.State, g: u64) -> str { "${s.hub.inner} ${if s.face() is .Some(f) && g < f.groups.len() { f.groups[g].key.clone() } else { "" }}" }
+
+/// Goes to another month.
+pub fn turn(mut s: potion.app.State, p: potion.face.Press) {
+    let at = s.hub.inner.clone()
+    let had = s.hub.month.lookup(at) ?? 0
+    let _ = s.hub.month.put(at, match p { .Back => had - 1, .Next => had + 1, _ => 0 })
+}
+
+/// Makes a page on a day of the calendar.
+pub fn on_day(mut s: potion.app.State, day: i64, title: str) {
+    let date = if s.face() is .Some(f) { f.plan.date.clone() } else { "" }
+    let n = new_row(mut s, .End(0), title)
+    if s.desk.t.columns.find_index({ k => k.id == date }) is .Some(c) { if !s.desk.t.columns[c].locked { s.desk.t.rows[n].cells[c] = potion.views.iso(day) } }
 }
 
 pub fn moved(mut s: potion.app.State, ev: ui.InputEvent) {
@@ -446,88 +552,197 @@ pub fn moved(mut s: potion.app.State, ev: ui.InputEvent) {
         .Cells => {
             if ev.y > s.body_h() { s.scroll += 10.0 } else if ev.y < HEAD { s.scroll -= 10.0 }
             s.scroll = potion.app.clamp(s.scroll, s.content_h() - s.body_h())
-            let y = std.num.max(std.num.min(ev.y, s.body_h()), HEAD + 1.0)
-            match hit(s, std.num.max(ev.x, GUT + 1.0), y) {
+            let p = port(s, s.hub.inner)
+            let top = if s.hub.inner == "" { HEAD + 1.0 } else { std.num.max(p.y + HEAD + 1.0, 0.0) }
+            let y = std.num.max(std.num.min(ev.y, s.body_h()), top)
+            match hit(s, std.num.max(ev.x, p.left + 1.0), y) {
                 .Cell { r, c } => s.cell = (r, c)
                 .Open(r) => s.cell = (r, 0)
                 _ => {}
             }
         }
-        .Column { c, from, width: was } => {
+        .Column { c, from, width: was, begun } => {
             // Widths change as you drag; one step of undo covers the whole drag.
-            let w = std.num.max(std.num.min(was.to_f32() + ev.x - from, 900.0), 60.0)
-            if s.frozen() { return }
-            if s.desk.t.columns[c].width == was && w.to_u64() != was { s.desk.mark() }
-            s.desk.t.columns[c].width = w.to_u64()
+            let w = std.num.max(std.num.min(was.to_f32() + ev.x - from, 900.0), 60.0).to_u64()
+            let .Some(k) = col_of(s, c) else { return }
+            if s.frozen() || (!begun && w == was) { return }
+            if begun { s.desk.edits += 1 } else { s.desk.mark(); s.drag = .Column { c, from, width: was, begun: true } }
+            if view_at(s) is .Some(n) {
+                let v = s.desk.t.views[n].clone()
+                potion.alter.width(s.desk.t, mut v, s.desk.t.columns[k].id.clone(), w)
+                s.desk.t.views[n] = move v
+            } else { s.desk.t.columns[k].width = w }
         }
         .Name { c, from, .. } => {
-            if s.frozen() || c == 0 { return }
+            if s.frozen() || (view_at(s) is .None && col_of(s, c) == .Some(0)) { return }
             let to: Option<u64> = .None
             let far = if ev.x > from { ev.x - from } else { from - ev.x }
             if far > 6.0 {
-                let x = col_x(s, 0)
-                for k in 0..s.desk.t.columns.len() { let w = s.desk.t.columns[k].wide(); if !s.desk.t.columns[k].hidden && ev.x > x + w / 2.0 { to = .Some(k + 1) }; x += w }
-                to = .Some(std.num.max(to ?? 1, 1u64))
+                let n: u64 = 0
+                for k in 0..shown_cols(s) { if ev.x > col_x(s, k) + col_w(s, k) / 2.0 { n = k + 1 } }
+                to = .Some(if view_at(s) is .None { std.num.max(n, 1u64) } else { n })
             }
             s.drag = .Name { c, from, to }
         }
         .Card { row, dx, dy, moved: was } => {
             if s.frozen() { return }
             let far = was
-            for k in s.cards { if k.row == row { let gx = ev.x + s.sx - dx - k.at.x; let gy = ev.y + s.scroll - dy - k.at.y; if gx * gx + gy * gy > 25.0 { far = true } } }
+            let p = port(s, s.hub.inner)
+            if s.face() is .Some(f) { if row < f.cards.len() { let gx = ev.x - p.x - dx - f.cards[row].at.x; let gy = ev.y - p.y - dy - f.cards[row].at.y; if gx * gx + gy * gy > 25.0 { far = true } } }
             s.drag = .Card { row, dx, dy, moved: far }
-            s.over_lane = if far { lane_at(s, ev.x) } else { .None }
+            s.over_lane = if far { lane_at(s, ev.x, ev.y) } else { .None }
         }
-        _ => {
-            s.cursor = match hit(s, ev.x, ev.y) {
-                .Edge(_) => .ResizeEW
-                .Head(_) | .Open(_) | .AddRow | .Sum(_) | .AddColumn | .Card(_) | .LaneAdd(_) => .Pointer
-                _ => .Default
-            }
+        .Rows { from, y, moved: was } => {
+            let far = was || ev.y - y > 6.0 || y - ev.y > 6.0
+            s.drag = .Rows { from, y, moved: far }
+            s.over_lane = if far { gap_at(s, ev.y) } else { .None }
         }
+        _ => s.cursor = pointer(hit(s, ev.x, ev.y))
     }
 }
 
-priv fn lane_at(s: potion.app.State, x: f32) -> Option<u64> {
-    let bx = x + s.sx
-    s.lanes.find_index({ l => bx >= l.x - LANE_GAP / 2.0 && bx < l.x + LANE + LANE_GAP / 2.0 })
+pub fn pointer(h: potion.face.Hit) -> ui.PointerCursor { match h { .Edge(_) => .ResizeEW, .None | .Cell { .. } | .Gutter(_) | .Day(_) => .Default, _ => .Pointer } }
+
+/// The lane or day under a point.
+priv fn lane_at(s: potion.app.State, x: f32, y: f32) -> Option<u64> {
+    let .Some(f) = s.face() else { return .None }
+    let p = port(s, s.hub.inner)
+    let gap = potion.face.LANE_GAP / 2.0
+    if f.shape is .Board { return f.lanes.find_index({ l => x - p.x >= l.x - gap && x - p.x < l.x + potion.face.LANE + gap }) }
+    if f.shape is .Calendar { return f.days.find_index({ d => d.at.contains(x - p.x, y - p.y) }) }
+    .None
+}
+
+/// The row on show that dragged rows would land before; one past the last for the end.
+priv fn gap_at(s: potion.app.State, y: f32) -> Option<u64> {
+    let .Some(f) = s.face() else { return .None }
+    let fy = y - port(s, s.hub.inner).y
+    let last: Option<u64> = .None
+    for l in f.lines { if l.kind is .Row(r) { if fy < l.y + l.h / 2.0 { return .Some(r) }; last = .Some(r + 1) } }
+    last
 }
 
 pub fn up(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     // A press on one cell opens what edits it, once it is clear that no others were wanted.
     if s.drag is .Cells {
         let (r, col) = s.cell
-        if s.mark == s.cell && !s.frozen() && r < s.desk.t.rows.len() { if picked(s, col) { s.drag = .None; activate(mut s, r, col) } }
+        if s.mark != s.cell || s.frozen() { return }
+        let .Some(n) = row_of(s, r) else { return }
+        let .Some(k) = col_of(s, col) else { return }
+        if picked(s, k) { s.drag = .None; activate(mut s, n, k) }
         return
     }
     if s.drag is .Name { c: k, to, .. } {
         s.drag = .None
-        match to {
-            .None => head_menu(mut s, k, s.side_w() + std.num.max(col_x(s, k), GUT), s.top_h() + HEAD)
-            .Some(at) => if at != k && at != k + 1 { s.desk.mark(); potion.props.shift(mut s.desk.t, k, at); s.cell = (s.cell.0, if at > k { at - 1 } else { at }); s.mark = s.cell }
-        }
+        match to { .None => head_menu(mut s, k), .Some(at) => move_column(mut s, k, at) }
         return
     }
-    let .Card { row, moved: far, .. } = s.drag else { return }
-    s.drag = .None
+    let was = s.drag
     let over = s.over_lane
+    if !(was is .Card { .. } | .Rows { .. }) { return }
+    s.drag = .None
     s.over_lane = .None
-    if !far { s.open_row(row, mut c); return }
-    let .Some(i) = over else { return }
-    // Drop before the first card whose middle is below the pointer.
-    let before = s.desk.t.rows.len()
-    let y = s.y + s.scroll
-    let last: Option<u64> = .None
-    for k in s.cards {
-        if k.at.x != s.lanes[i].x || k.row == row { continue }
-        if y < k.at.y + k.at.h / 2.0 { before = k.row; last = .None; break }
-        last = .Some(k.row)
+    match was {
+        .Card { row: i, moved: far, .. } => {
+            let r = if s.face() is .Some(f) && i < f.cards.len() { f.cards[i].row } else { return }
+            if !far { if row_of(s, r) is .Some(n) { s.open_row(n, mut c) }; return }
+            if over is .Some(to) { drop_card(mut s, i, to, s.y) }
+        }
+        .Rows { from, moved: far, .. } => {
+            if !far { return }
+            let .Some(to) = over else { return }
+            let (lo, hi, _a, _b) = range(s)
+            if from < lo || from > hi { lo = from; hi = from }
+            move_rows(mut s, lo, hi, to)
+        }
+        _ => {}
     }
-    if last is .Some(r) { before = r + 1 }
+}
+
+/// Puts rows on show before another. A view keeps the order itself; other rows keep their places.
+pub fn move_rows(mut s: potion.app.State, lo: u64, hi: u64, to: u64) {
+    if to >= lo && to <= hi + 1 { return }
+    let before = if row_of(s, to) is .Some(n) { s.desk.t.rows[n].id.clone() } else { "" }
+    // Dropped at the end of a group, they go into the group they were dropped in.
+    let group = if s.face() is .Some(f) { if to > 0 && to <= f.of.len() && to == f.of.len() { f.of[to - 1] } else if to < f.of.len() { f.of[to] } else { 0 } } else { 0 }
+    let ids: Vec<str> = []
+    let real: Vec<u64> = []
+    for r in lo..hi + 1 { if row_of(s, r) is .Some(n) { ids.push(s.desk.t.rows[n].id.clone()); real.push(n) } }
+    let first = if row_of(s, to) is .Some(n) { n } else { s.desk.t.rows.len() }
     s.desk.mark()
-    if s.desk.t.board_column() is .Some(b) { s.desk.t.rows[row].cells[b] = s.lanes[i].name.clone() }
-    s.desk.t.move_row(row, before)
-    deal(mut s)
+    if view_at(s) is .Some(k) {
+        regroup(mut s, lo, hi, group)
+        potion.alter.place(mut s.desk.t, k, ids, before)
+        if lo == hi { s.hub.pick = ids[0].clone() }
+    } else if real.len() == 1 { s.desk.t.move_row(real[0], first) }
+    else if first < real[0] { for i in 0..real.len() { s.desk.t.move_row(real[i], first + i) } }
+    else { for _ in real { s.desk.t.move_row(real[0], first) } }
+}
+
+/// Moves rows on show into a group.
+priv fn regroup(mut s: potion.app.State, lo: u64, hi: u64, to: u64) {
+    let by: str = ""
+    let part = false
+    let keys: Vec<str> = []
+    let key: str = ""
+    if s.face() is .Some(f) {
+        if f.plan.group is .Some(g) { by = g.prop.clone(); part = g.by == "group" }
+        if to >= f.groups.len() { return }
+        key = f.groups[to].key.clone()
+        for r in lo..hi + 1 { keys.push(if r < f.of.len() { f.groups[f.of[r]].key.clone() } else { "" }) }
+    }
+    if by == "" { return }
+    let .Some(c) = s.desk.t.columns.find_index({ k => k.id == by }) else { return }
+    for r in lo..hi + 1 { if keys[r - lo] != key { if row_of(s, r) is .Some(n) { join_group(mut s, n, c, keys[r - lo], key, part) } } }
+}
+
+/// Drops a card in a lane, before the first card whose middle is below `y`, or on a day.
+pub fn drop_card(mut s: potion.app.State, i: u64, to: u64, y: f32) {
+    let .Some(f) = s.face() else { return }
+    let r = f.cards[i].row
+    let .Some(n) = row_of(s, r) else { return }
+    if f.shape is .Calendar {
+        let .Some(c) = s.desk.t.columns.find_index({ k => k.id == f.plan.date }) else { return }
+        if s.desk.t.columns[c].locked || !(s.desk.t.columns[c].kind is .Date) || to >= f.days.len() { s.notice = "This date can only be changed in Notion."; return }
+        // Its time and how long it lasts stay the same.
+        let was = s.desk.t.rows[n].cells[c].clone()
+        let day = potion.views.moved_to(was, f.days[to].day)
+        if was != day { s.desk.mark(); s.desk.t.rows[n].cells[c] = move day }
+        return
+    }
+    if to >= f.lanes.len() { return }
+    let group = f.lanes[to].group
+    let key = f.groups[group].key.clone()
+    let fy = y - port(s, s.hub.inner).y
+    let next: Option<u64> = .None
+    for k in 0..f.cards.len() {
+        if k == i || f.of[f.cards[k].row] != group { continue }
+        if fy < f.cards[k].at.y + f.cards[k].at.h / 2.0 { next = .Some(f.cards[k].row); break }
+    }
+    let after: Option<u64> = .None
+    if next is .None { for k in 0..f.cards.len() { if k != i && f.of[f.cards[k].row] == group { after = .Some(f.cards[k].row) } } }
+    let id = s.desk.t.rows[n].id.clone()
+    let free = f.plan.sorts.is_empty()
+    let viewed = !(f.view is .None)
+    s.desk.mark()
+    if !viewed {
+        if s.desk.t.board_column() is .Some(b) { s.desk.t.rows[n].cells[b] = move key }
+        let before = if next is .Some(d) { row_of(s, d) ?? s.desk.t.rows.len() } else if after is .Some(d) { (row_of(s, d) ?? n) + 1 } else { s.desk.t.rows.len() }
+        s.desk.t.move_row(n, before)
+        return
+    }
+    regroup(mut s, r, r, group)
+    if !free { return }
+    let k = view_at(s) ?? 0
+    // After the last card of the lane is before whatever row comes next in the whole order.
+    let before = if next is .Some(d) { s.desk.t.rows[row_of(s, d) ?? n].id.clone() }
+        else if after is .Some(d) {
+            let last = row_of(s, d) ?? n
+            let all = s.desk.t.views[k].manual(s.desk.t).filter({ x => x != n })
+            match all.find_index({ x => x == last }) { .Some(at) => if at + 1 < all.len() { s.desk.t.rows[all[at + 1]].id.clone() } else { "" }, .None => "" }
+        } else { return }
+    potion.alter.place(mut s.desk.t, k, [id.clone()], before)
+    s.hub.pick = id.clone()
 }
 
 // ---- the keyboard
@@ -535,15 +750,12 @@ pub fn up(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potio
 /// Moves the selected cell, taking the far corner along unless extending.
 priv fn step(mut s: potion.app.State, dr: i64, dc: i64, extend: bool, far: bool) {
     let (r, c) = s.cell
-    let rows = s.desk.t.rows.len().to_i64()
-    let cols = s.desk.t.columns.len().to_i64()
-    if rows == 0 { return }
+    let rows = shown_rows(s).to_i64()
+    let cols = shown_cols(s).to_i64()
+    if rows == 0 || cols == 0 { return }
     let k: i64 = if far { 1000000 } else { 1 }
     let nr = std.num.max(std.num.min(r.to_i64() + dr * k, rows - 1), 0).to_u64()
     let nc = std.num.max(std.num.min(c.to_i64() + dc * k, cols - 1), 0).to_u64()
-    // Hidden columns are stepped over.
-    while nc < s.desk.t.columns.len() - 1 && s.desk.t.columns[nc].hidden && dc >= 0 && !far { nc += 1 }
-    while nc > 0 && s.desk.t.columns[nc].hidden { nc -= 1 }
     s.cell = (nr, nc)
     if !extend { s.mark = (nr, nc) }
     show_cell(mut s)
@@ -552,58 +764,73 @@ priv fn step(mut s: potion.app.State, dr: i64, dc: i64, extend: bool, far: bool)
 /// Scrolls just enough to show the selected cell.
 pub fn show_cell(mut s: potion.app.State) {
     let (r, c) = s.cell
-    if c >= s.desk.t.columns.len() { return }
+    if c >= shown_cols(s) || r >= shown_rows(s) { return }
     let y = row_y(s, r)
-    if y < HEAD { s.scroll += y - HEAD }
-    if y + LINE > s.body_h() - 12.0 { s.scroll += y + LINE - s.body_h() + 12.0 }
+    let h = row_h(s, r)
+    let top = if s.hub.inner == "" { HEAD } else { 8.0 }
+    if y < top { s.scroll += y - top }
+    if y + h > s.body_h() - 12.0 { s.scroll += y + h - s.body_h() + 12.0 }
     let x = col_x(s, c)
-    let w = s.desk.t.columns[c].wide()
-    if x + w > s.body_w() { s.sx += x + w - s.body_w() }
-    if col_x(s, c) < GUT { s.sx -= GUT - col_x(s, c) }
+    let w = col_w(s, c)
+    let p = port(s, s.hub.inner)
+    let by = if x < p.left { x - p.left } else if x + w > p.left + p.w { std.num.min(x + w - p.left - p.w, x - p.left) } else { 0.0 }
+    if by != 0.0 { slide(mut s, s.hub.inner.clone(), by) }
 }
 
-priv fn clear(mut s: potion.app.State) {
-    if s.desk.t.rows.is_empty() { return }
+/// Scrolls a database sideways, as far as it goes.
+pub fn slide(mut s: potion.app.State, at: str, by: f32) {
+    if at == "" { s.sx = potion.app.clamp(s.sx + by, width(s) - s.body_w()); return }
+    let w = if s.hub.faces.get_view(at) is .Some(f) { f.w } else { return }
+    let _ = s.hub.slid.put(at.clone(), potion.app.clamp((s.hub.slid.lookup(at) ?? 0.0) + by, w - port(s, at).w))
+}
+
+pub fn clear(mut s: potion.app.State) {
+    if shown_rows(s) == 0 { return }
     let (lo, hi, a, b) = range(s)
     s.desk.mark()
-    for r in lo..hi + 1 { for c in a..b + 1 { if !s.desk.t.columns[c].locked { s.desk.t.rows[r].cells[c] = "" } } }
+    for r in lo..hi + 1 { for c in a..b + 1 { if row_of(s, r) is .Some(n) { if col_of(s, c) is .Some(k) { if !s.desk.t.columns[k].locked { s.desk.t.rows[n].cells[k] = "" } } } } }
 }
 
 priv fn copied(s: potion.app.State) -> str {
-    if s.desk.t.rows.is_empty() { return "" }
+    if shown_rows(s) == 0 { return "" }
     let (lo, hi, a, b) = range(s)
     let out: str = ""
     for r in lo..hi + 1 {
         if r > lo { out.push("\n") }
-        for c in a..b + 1 { if c > a { out.push("\t") }; out.push(s.desk.t.rows[r].cells[c]) }
+        for c in a..b + 1 { if c > a { out.push("\t") }; if row_of(s, r) is .Some(n) { if col_of(s, c) is .Some(k) { out.push(s.desk.t.rows[n].cells[k]) } } }
     }
     out
 }
 
 /// Fills cells from tab-separated text, adding rows as needed. Says when something did not fit.
-priv fn paste(mut s: potion.app.State, text: str) {
+pub fn paste(mut s: potion.app.State, text: str) needs { potion.layout.Metrics } {
     let (top, _hi, left, _b) = range(s)
     let clean = text.replace("\r\n", "\n")
     let end = if clean.ends_with("\n") { clean.len() - 1 } else { clean.len() }
+    // The rows on show are read off first: what is pasted can change which show, and in what order.
+    let into: Vec<u64> = []
+    for r in top..shown_rows(s) { if row_of(s, r) is .Some(n) { into.push(n) } }
+    let cols: Vec<u64> = []
+    for c in left..shown_cols(s) { if col_of(s, c) is .Some(k) { cols.push(k) } }
+    let group = if s.face() is .Some(f) && !f.of.is_empty() { f.of[f.of.len() - 1] } else { 0 }
     s.desk.mark()
     let bad: u64 = 0
     let from: u64 = 0
-    let r = top
-    let wide = left
-    while from <= end && r - top < PASTE_LIMIT {
+    let r: u64 = 0
+    let wide: u64 = 0
+    while from <= end && r < PASTE_LIMIT {
         let to = std.num.min((try clean.find_from("\n", from)).ok() ?? end, end)
-        if r >= s.desk.t.rows.len() { let n = s.desk.t.rows.len(); s.desk.t.add_row(n) }
+        let n = if r < into.len() { into[r] } else { put_row(mut s, .End(group), "") }
         let a = from
-        let c = left
-        while a <= to && c < s.desk.t.columns.len() {
+        let c: u64 = 0
+        while a <= to && c < cols.len() {
             let z = std.num.min((try clean.find_from("\t", a)).ok() ?? to, to)
-            while c < s.desk.t.columns.len() && s.desk.t.columns[c].hidden { c += 1 }
-            if c >= s.desk.t.columns.len() { break }
-            match fitted(s, c, clean[a..z]) {
-                .Some(_) if s.desk.t.columns[c].locked || !potion.props.typed(potion.props.wire(s.desk.t.columns[c])) => bad += 1
+            let k = cols[c]
+            match fitted(s, k, clean[a..z]) {
+                .Some(_) if s.desk.t.columns[k].locked || !potion.props.typed(potion.props.wire(s.desk.t.columns[k])) => bad += 1
                 .Some(v) => {
-                    know(mut s, c, v)
-                    s.desk.t.rows[r].cells[c] = v.clone()
+                    know(mut s, k, v)
+                    s.desk.t.rows[n].cells[k] = v.clone()
                 }
                 .None => bad += 1
             }
@@ -614,8 +841,10 @@ priv fn paste(mut s: potion.app.State, text: str) {
         r += 1
         from = to + 1
     }
+    s.hub.pick = ""
+    s.arrange()
     s.mark = (top, left)
-    s.cell = (std.num.max(r, 1) - 1, wide)
+    s.cell = (top + std.num.max(r, 1) - 1, left + wide)
     keep_inside(mut s)
     if bad > 0 { s.notice = "$bad pasted ${if bad == 1 { "value didn’t" } else { "values didn’t" }} fit the column and ${if bad == 1 { "was" } else { "were" }} left out." }
 }
@@ -629,13 +858,15 @@ pub fn run(mut s: potion.app.State, id: i32, mut c: ui.Cmds<potion.app.Msg>) nee
         potion.cmd.COPY => potion.mac.Mac.copy(copied(s))
         potion.cmd.CUT => { potion.mac.Mac.copy(copied(s)); clear(mut s) }
         potion.cmd.PASTE => if potion.mac.Mac.paste() is .Some(t) { paste(mut s, t) }
-        potion.cmd.ALL => { s.mark = (0, 0); s.cell = (std.num.max(s.desk.t.rows.len(), 1) - 1, s.desk.t.columns.len() - 1) }
+        potion.cmd.ALL => { s.mark = (0, 0); s.cell = (std.num.max(shown_rows(s), 1) - 1, std.num.max(shown_cols(s), 1) - 1) }
         potion.cmd.GRID => if !(s.desk.t.look is .Grid) { s.desk.mark(); s.desk.t.look = .Grid; s.scroll = 0.0; s.sx = 0.0 }
         potion.cmd.BOARD => if !(s.desk.t.look is .Board) { s.desk.mark(); s.desk.t.look = .Board; s.scroll = 0.0; s.sx = 0.0 }
         potion.cmd.ADD_ROW => {
-            let end = s.desk.t.rows.len()
-            if s.desk.t.look is .Grid { add_row(mut s, end, ""); show_cell(mut s) }
-            else if potion.mac.Mac.ask("New Card", "", "", "Add") is .Some(title) { add_row(mut s, end, ""); s.desk.t.rows[end].cells[0] = title.trim() }
+            let last = if s.face() is .Some(f) { std.num.max(f.groups.len(), 1) - 1 } else { 0 }
+            let typed = if s.face() is .Some(f) { f.shape is .Table | .Other } else { true }
+            // Notion's New button puts the page at the top; here it goes where it can be typed in.
+            if typed { add_row(mut s, .End(last)) }
+            else if potion.mac.Mac.ask("New Page", "", "", "Add") is .Some(title) { let _ = new_row(mut s, .End(0), title) }
         }
         _ => { potion.mac.Mac.beep(); return }
     }
@@ -679,9 +910,11 @@ pub fn shortcut(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potio
 pub fn keyed(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     if shortcut(mut s, ev, mut c) { return }
     if s.edit is .Some(_) { typing(mut s, ev); return }
-    if s.desk.t.look is .Board { return }
-    let (r, col) = s.cell
-    let have = r < s.desk.t.rows.len()
+    if s.face() is .Some(f) { if !(f.shape is .Table | .Other) { return } }
+    let (dr, dc) = s.cell
+    let have = !(row_of(s, dr) is .None) && !(col_of(s, dc) is .None)
+    let r = row_of(s, dr) ?? 0
+    let col = col_of(s, dc) ?? 0
     let locked = s.frozen()
     match ev.kind {
         .Text { text } => {
@@ -731,5 +964,6 @@ priv fn typing(mut s: potion.app.State, ev: ui.InputEvent) needs { potion.layout
     }
 }
 
-/// The row under the pointer.
-pub fn under(s: potion.app.State) -> Option<u64> { match hit(s, s.x, s.y) { .Cell { r, .. } => .Some(r), .Open(r) => .Some(r), .Gutter(r) => .Some(r), _ => .None } }
+/// The row on show under the pointer.
+pub fn under(s: potion.app.State) -> Option<u64> { under_in(s, s.hub.inner) }
+pub fn under_in(s: potion.app.State, at: str) -> Option<u64> { match hit_in(s, at, s.x, s.y) { .Cell { r, .. } => .Some(r), .Open(r) => .Some(r), .Gutter(r) => .Some(r), _ => .None } }

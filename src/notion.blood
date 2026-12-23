@@ -10,14 +10,20 @@ select json_object('t','b','id',id,'ver',cast(coalesce(version,0) as integer),'s
  'kids',case when alive=1 then coalesce(content,'') else '' end,
  'props',case when alive=1 then coalesce(properties,'') else '' end,
  'format',case when alive=1 and json_valid(format) then json_remove(format,'$.copied_from_pointer','$.metadata','$.installation_imprint')||'' else '' end,
- 'coll',coalesce(collection_id,''),'by',coalesce(created_by_id,''),'editor',coalesce(last_edited_by_id,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from block
+ 'coll',coalesce(collection_id,''),'views',coalesce(view_ids,''),'who',coalesce(created_by_id,''),'by',coalesce(last_edited_by_id,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from block
 union all
 select json_object('t','c','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'up',parent_id,'dead',json(case when alive=1 then 'false' else 'true' end),
  'name',coalesce(name,''),'icon',coalesce(icon,''),'schema',coalesce(schema,''),'format',coalesce(format,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from collection
 union all
-select json_object('t','v','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'kind',type,'up',parent_id,'format',coalesce(format,''),'query',coalesce(query2,''),'kids',coalesce(page_sort,'')) from collection_view where alive=1
+select json_object('t','v','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'kind',type,'up',parent_id,'format',coalesce(format,''),'kids',coalesce(page_sort,''),'name',coalesce(name,''),'icon',coalesce(icon,''),'query',coalesce(query2,'')) from collection_view where alive=1
 union all
 select json_object('t','u','id',id,'name',coalesce(name,''),'icon',coalesce(profile_photo,'')) from notion_user
+union all
+select json_object('t','d','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'up',coalesce(parent_id,''),'within',coalesce(parent_table,''),'name',coalesce(context,''),'kids',coalesce(comments,''),
+ 'done',json(case when resolved=1 then 'true' else 'false' end)) from discussion
+union all
+select json_object('t','m','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'up',coalesce(parent_id,''),'within',coalesce(parent_table,''),'name',coalesce(text,''),'who',coalesce(created_by_id,''),
+ 'dead',json(case when alive=1 then 'false' else 'true' end),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from comment
 "
 
 @derive(std.Json)
@@ -35,16 +41,20 @@ pub struct Rec {
     format: str = ""
     icon: str = ""
     coll: str = ""
+    /// A block's views in their order, and a view's filters and sorts.
+    views: str = ""
+    query: str = ""
     name: str = ""
     schema: str = ""
     made: i64 = 0
     edited: i64 = 0
     ver: i64 = 0
     space: str = ""
-    /// Who made and last changed a block, and what a view asks for beyond its looks.
+    /// Who made it, and who changed it last.
+    who: str = ""
     by: str = ""
-    editor: str = ""
-    query: str = ""
+    /// A discussion that was resolved.
+    done: bool = false
 }
 
 /// Records as Notion's servers last gave them.
@@ -105,14 +115,13 @@ pub struct Item {
     pub simple: bool = false
     /// The first row of such a table, when it names the columns.
     pub head: str = ""
-    /// The first view of a database, the columns it lists, and every column's full definition.
-    pub view_id: str = ""
+    /// The columns it lists, by id.
     pub listed: Vec<str> = []
+    /// The first view of a database, and every column's full definition.
+    pub view_id: str = ""
     pub defs: Map<str, str> = Map.new()
     /// The columns in the order a row's own page lists them, as far as it says.
     pub page_order: Vec<str> = []
-    /// What the first view works out under each column, as Notion says it.
-    pub sums: Vec<(str, str)> = []
     /// Some of it is not here yet.
     pub partial: bool = false
     /// One block shows twice, so it can't be told which one an edit is for.
@@ -120,6 +129,8 @@ pub struct Item {
     pub dead: bool = false
     /// Made here, and not yet in Notion.
     pub fresh: bool = false
+    /// Known by name only, and asked for.
+    pub away: bool = false
     pub parent: str = ""
     pub made: i64 = 0
     pub edited: i64 = 0
@@ -128,6 +139,12 @@ pub struct Item {
     pub table: Option<potion.table.Table> = .None
     /// The same for as long as the content is.
     pub print: u64 = 0
+    pub talks: Vec<Talk> = []
+    /// Who made it and who changed it last, by name.
+    pub who: str = ""
+    pub by: str = ""
+    /// Locked in Notion, so that nothing in it changes by accident.
+    pub locked: bool = false
     /// Blocks deleted here, in case Undo brings them back.
     pub gone: Map<str, Node> = Map.new()
 }
@@ -150,6 +167,11 @@ struct Index {
     /// Rows by database, and views by the block that holds them.
     rows: Map<str, Vec<u64>> = Map.new()
     views: Map<str, Vec<u64>> = Map.new()
+    /// The blocks that show each database.
+    shows: Map<str, Vec<u64>> = Map.new()
+    /// Discussions by the block they are on, and comments by id.
+    talks: Map<str, Vec<u64>> = Map.new()
+    remarks: Map<str, u64> = Map.new()
     /// Rows to treat as pages although nothing is in them yet.
     keep: Vec<str> = []
     now: potion.when.Now = potion.when.Now {}
@@ -194,13 +216,15 @@ priv fn rec_in(t: str, v: std.json.Cursor) -> Rec fails { std.json.Bad } {
         r.kids = raw_of(v, "content")?
         r.props = raw_of(v, "properties")?
         r.coll = v.str_or("collection_id", "")?
-        r.by = v.str_or("created_by_id", "")?
-        r.editor = v.str_or("last_edited_by_id", "")?
+        r.views = raw_of(v, "view_ids")?
+        r.who = v.str_or("created_by_id", "")?
+        r.by = v.str_or("last_edited_by_id", "")?
     } else if t == "c" {
         r.name = raw_of(v, "name")?
         r.icon = v.str_or("icon", "")?
         r.schema = raw_of(v, "schema")?
-    } else if t == "v" { r.kids = raw_of(v, "page_sort")?; r.query = raw_of(v, "query2")? }
+    } else if t == "v" { r.kids = raw_of(v, "page_sort")?; r.name = v.str_or("name", "")?; r.icon = v.str_or("icon", "")?; r.query = raw_of(v, "query2")? }
+    else if t == "d" || t == "m" { talk_rec(t, v, mut r)? }
     else { r.name = v.str_or("name", "")?; r.icon = v.str_or("profile_photo", "")? }
     r
 }
@@ -214,7 +238,7 @@ pub fn Over.absorb(mut o: Over, answer: str) -> Vec<str> {
 
 priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.json.Bad } {
     let .Some(all) = std.json.Cursor.new(answer).opt_field("recordMap")? else { return }
-    for (table, t) in [("block", "b"), ("collection", "c"), ("collection_view", "v"), ("notion_user", "u")] {
+    for (table, t) in [("block", "b"), ("collection", "c"), ("collection_view", "v"), ("notion_user", "u"), ("discussion", "d"), ("comment", "m")] {
         let .Some(recs) = all.opt_field(table)? else { continue }
         let each = recs
         while each.next_field()? is .Some(f) {
@@ -236,6 +260,26 @@ priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.
 /// The records of ids that are known, as `(table, id)`, to ask the servers about.
 pub fn Over.table_of(o: Over, id: str) -> str {
     if !(o.at.lookup("c $id") is .None) { "collection" } else if !(o.at.lookup("v $id") is .None) { "collection_view" } else { "block" }
+}
+
+/// What one record says about itself, for a list of search results.
+pub struct Glance { pub note: str = "", pub name: str = "", pub icon: str = "", pub up: str = "", pub space: str = "", pub table: bool = false, pub page: bool = false, pub hide: bool = false, pub edited: i64 = 0 }
+
+pub fn Over.glance(o: Over, id: str) -> Option<Glance> {
+    if o.at.lookup("c $id") is .Some(k) {
+        let r = o.recs[k].clone()
+        return .Some(Glance { note: note_id(id), name: bare(std.json.Cursor.new(r.name)), icon: r.icon.clone(), up: r.up.clone(), space: r.space.clone(), table: true, page: true, edited: r.edited })
+    }
+    let .Some(k) = o.at.lookup("b $id") else { return .None }
+    let r = o.recs[k].clone()
+    let g = Glance { note: note_id(id), name: bare_title(r.props), icon: said(r.format, "page_icon"), up: r.up.clone(), space: r.space.clone(), page: r.kind == "page", hide: r.hide, edited: r.edited }
+    if r.kind == "collection_view" || r.kind == "collection_view_page" {
+        let coll = Index.shown(Index {}, r)
+        g.table = true
+        g.page = true
+        if coll != "" { g.note = note_id(coll); if o.glance(coll) is .Some(c) { if c.name != "" { g.name = c.name.clone() }; if c.icon != "" { g.icon = c.icon.clone() } } }
+    }
+    .Some(move g)
 }
 
 /// One setting out of a block's format.
@@ -301,10 +345,17 @@ priv fn index(text: str, over: Over, mut bad: u64) -> Index {
         }
         else if t == "u" { let _ = ix.users.put(id, i) }
         else if t == "v" && !ix.recs[i].dead { ix.views.push_entry(up, i) }
+        else if t == "d" { ix.talks.push_entry(up, i) }
+        else if t == "m" { let _ = ix.remarks.put(id, i) }
     }
     for i in 0..ix.recs.len() {
         let r = ix.recs[i].clone()
         if r.t == "b" && r.within == "collection" && !r.dead && !r.hide && ix.blocks.lookup(r.id) == .Some(i) { ix.rows.push_entry(r.up.clone(), i) }
+        // Notion keeps a workspace's members in a database of its own, which it never lists.
+        if r.t == "b" && r.within == "collection" && r.hide && said(r.format, "system_block_type") == "person_profile_main" {
+            if ix.colls.lookup(r.up) is .Some(k) { ix.recs[k].hide = true }
+        }
+        if r.t == "b" && (r.kind == "collection_view" || r.kind == "collection_view_page") && !r.dead && ix.blocks.lookup(r.id) == .Some(i) { let of = ix.shown(r); if of != "" { ix.shows.push_entry(of, i) } }
     }
     ix
 }
@@ -325,10 +376,10 @@ priv fn Index.lost(ix: Index, i: u64) -> bool {
 fn Index.is_note(ix: Index, i: u64) -> bool {
     let r = ix.recs[i]
     if r.t == "c" {
-        if ix.lost(i) { return false }
+        if r.hide || (ix.lost(i) && !ix.keep.contains(r.id)) { return false }
         return match ix.blocks.lookup(r.up) { .Some(p) => !ix.recs[p].hide, .None => true }
     }
-    if r.t != "b" || r.hide || !(r.kind == "page" || r.kind == "table") || ix.lost(i) { return false }
+    if r.t != "b" || r.hide || !(r.kind == "page" || r.kind == "table") || (ix.lost(i) && !ix.keep.contains(r.id)) { return false }
     // A row with nothing inside it is only a row.
     !(r.within == "collection" && list_of(r.kids).is_empty() && ix.colls.lookup(r.up) is .Some(_) && !ix.keep.contains(r.id))
 }
@@ -384,10 +435,15 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
         let own = if r.t == "b" { ix.blocks.lookup(r.id) } else if r.t == "c" { ix.colls.lookup(r.id) } else { Option<u64>.None }
         if own != .Some(i) || !ix.is_note(i) { continue }
         let item = Item { id: note_id(r.id), parent: ix.parent(i), made: r.made * 1_000_000, edited: r.edited * 1_000_000, raw: r.id.clone(), space: r.space.clone(), block: ix.block_of(r) }
+        // Only a page opened from the Trash gets this far when it is deleted.
+        item.dead = !ix.keep.is_empty() && ix.keep.contains(r.id) && ix.lost(i)
         item.look.icon = ix.icon(r.id)
         item.look.cover = said(r.format, "page_cover")
         item.look.cover_at = amount(r.format, "page_cover_position")
         item.look.wide = yes(r.format, "page_full_width")
+        item.locked = yes(r.format, "block_locked")
+        if ix.users.lookup(r.who) is .Some(u) { item.who = ix.recs[u].name.clone() }
+        if ix.users.lookup(r.by) is .Some(u) { item.by = ix.recs[u].name.clone() }
         if r.t == "c" { item.table = .Some(read_table(ix, r, mut item)) }
         else if r.kind == "table" { item.simple = true; item.table = .Some(simple_table(ix, r, mut item)) }
         else {
@@ -408,6 +464,7 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
             item.quoting = move p.quoting
             item.partial = p.partial
             item.twice = p.twice
+            if !ix.talks.is_empty() { let ids: Vec<str> = []; for b in item.blocks { ids.push(b.src.clone()) }; item.talks = talks_on(ix, ids) }
         }
         // A database's own time doesn't move when its rows do.
         if r.t == "c" { for k in ix.rows.lookup(r.id) ?? [] { item.edited = std.num.max(item.edited, ix.recs[k].edited * 1_000_000) } }
@@ -423,11 +480,22 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
 }
 
 /// Grid or board is this app's own choice, so it is left out.
-pub fn Item.printed(x: Item) -> u64 { if x.table is .Some(t) { std.hash.xxh64(std.json.encode(potion.table.Table { look: .Grid, ..t.clone() }), 7) } else { potion.doc.print_of(x.blocks, x.links) } }
+pub fn Item.printed(x: Item) -> u64 { if x.table is .Some(t) { std.hash.xxh64(std.json.encode(level(t)), 7) } else { potion.doc.print_of(x.blocks, x.links) } }
+
+/// A table with what is this app's own choice taken out. With views, they say the order of the rows.
+priv fn level(t: potion.table.Table) -> potion.table.Table {
+    let out = potion.table.Table { look: .Grid, ..t.clone() }
+    if t.views.is_empty() { return out }
+    out.rows.sort_by({ a, b => std.text.cmp(a.id, b.id) })
+    for r in mut out.rows { r.made = 0; r.fresh = false }
+    out
+}
 
 /// The same for a database whose content was written the same, whatever Notion works out or fills in by itself.
 pub fn Item.said_print(x: Item) -> u64 {
-    let .Some(t) = x.table.clone() else { return x.print }
+    let .Some(all) = x.table.clone() else { return x.print }
+    let t = level(all)
+    if !t.views.is_empty() { in_order(mut t) }
     let own: Vec<str> = []
     for k in 0..t.columns.len() {
         if !t.columns[k].locked { continue }
@@ -439,7 +507,18 @@ pub fn Item.said_print(x: Item) -> u64 {
         for r in mut t.rows { r.cells[k] = "" }
     }
     for r in mut t.rows { r.page = ""; r.icon = ""; let rich = std.mem.take(mut r.rich); rich.retain({ z => !own.contains(z.col) }); r.rich = move rich }
-    std.hash.xxh64(std.json.encode(potion.table.Table { look: .Grid, ..t.clone() }), 7)
+    std.hash.xxh64(std.json.encode(t), 7)
+}
+
+
+/// Columns by id, for a table whose views say their order.
+priv fn in_order(mut t: potion.table.Table) {
+    let by: Vec<u64> = []
+    for k in 0..t.columns.len() { by.push(k) }
+    by.sort_by({ a, b => std.text.cmp(t.columns[a].id, t.columns[b].id) })
+    let old = std.mem.take(mut t.columns)
+    for k in by { t.columns.push(old[k].clone()) }
+    for r in mut t.rows { let cells = std.mem.take(mut r.cells); for k in by { r.cells.push(cells[k].clone()) }; r.rich.sort_by({ a, b => std.text.cmp(a.col, b.col) }) }
 }
 
 // ---- text
@@ -504,6 +583,8 @@ priv fn pieces_in(ix: Index, c: std.json.Cursor) -> Vec<Piece> fails { std.json.
                 let more = mk.next_elem()?
                 if !(what == "b" || what == "i" || what == "_" || what == "s" || what == "c" || what == "a") {
                     if kept != "" { kept.push(",") }
+                    // Always written the same way, so that it can be looked for.
+                    if what == "m" { if more is .Some(d) { whole = "[\"m\",${std.json.encode(d.as_str()?)}]" } }
                     kept.push(whole)
                     if what == "e" || what == "p" || what == "u" || what == "d" || what == "lm" { token = true }
                 }
@@ -769,6 +850,54 @@ priv fn props_in(schema: str) -> Vec<Prop> fails { std.json.Bad } {
         out.push(move p)
     }
     out
+}
+
+/// Every view of a database: those of the block it was made in, then those of blocks elsewhere that show it.
+priv fn views_of(ix: Index, r: Rec) -> Vec<potion.views.View> {
+    let homes: Vec<u64> = []
+    for b in ix.shows.lookup(r.id) ?? [] { if ix.recs[b].id == r.up { let _ = try homes.insert(0, b) } else { homes.push(b) } }
+    let out: Vec<potion.views.View> = []
+    for h in homes {
+        let home = ix.recs[h].id.clone()
+        let have = ix.views.lookup(home) ?? []
+        let ids = list_of(ix.recs[h].views)
+        let order: Vec<u64> = []
+        for id in ids { if have.find_index({ k => ix.recs[k].id == id }) is .Some(k) { order.push(have[k]) } }
+        if ids.is_empty() { order = have.clone() }
+        for k in order {
+            let v = ix.recs[k].clone()
+            // One block can show views of several databases; each goes with its own.
+            let of = ix.shown(v)
+            if (of != "" && of != r.id) || out.any({ o => o.id == v.id }) { continue }
+            out.push(potion.views.View { id: v.id.clone(), home: home.clone(), wire: v.kind.clone(), name: v.name.clone(), icon: if v.icon != "" { v.icon.clone() } else { said(v.format, "collection_view_icon") }, order: list_of(v.kids), format: potion.tree.tidy(v.format), query: potion.tree.tidy(v.query) })
+        }
+    }
+    out
+}
+
+/// The pictures a row's card can show, for the places the views take them from.
+priv fn art(ix: Index, r: Rec, from: [str]) -> Vec<potion.table.Art> {
+    let out: Vec<potion.table.Art> = []
+    for f in from {
+        let url: str = ""
+        if f == "page_cover" { url = said(r.format, "page_cover") }
+        else if f == "page_content" { url = first_picture(ix, list_of(r.kids), 0) }
+        else if f.starts_with("property:") { for p in pieces(ix, r.props, f[9..].clone()) { if url == "" && p.url != "" { url = p.url.clone() } } }
+        if url != "" { out.push(potion.table.Art { from: f.clone(), url: move url }) }
+    }
+    out
+}
+
+priv fn first_picture(ix: Index, kids: [str], deep: u64) -> str {
+    if deep > 4 { return "" }
+    for id in kids {
+        let .Some(i) = ix.blocks.lookup(id) else { continue }
+        let r = ix.recs[i].clone()
+        if r.dead { continue }
+        if r.kind == "image" { let u = said(r.format, "display_source"); return if u != "" { u } else { words(ix, r.props, "source") } }
+        if r.kind != "page" { let u = first_picture(ix, list_of(r.kids), deep + 1); if u != "" { return u } }
+    }
+    ""
 }
 
 priv fn bare_title(props: str) -> str {

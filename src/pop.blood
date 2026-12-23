@@ -37,6 +37,8 @@ pub struct Pop {
     pub top: f32 = 0.0
     /// The pointer is on the button at the end of the line.
     pub side: bool = false
+    /// For a new column, the id of the one it goes before, or empty for the end.
+    pub before: str = ""
     /// Opened from a row's page rather than a table.
     pub page: bool = false
     pub two: bool = true
@@ -78,19 +80,19 @@ pub fn Pop.line_at(p: Pop, y: f32) -> Option<u64> {
 pub fn cell(mut s: potion.app.State, db: str, r: u64, c: u64, x: f32, y: f32, tall: f32, typed: str) needs { potion.mac.Mac } {
     let .Some(t) = potion.base.of(s, db) else { return }
     let want: Want = match potion.props.wire(t.columns[c]) { "select" | "multi_select" | "status" => .Pick, "person" => .People, "relation" => .Pages, "date" => .Day, _ => return }
-    let p = Pop { want, db: db.clone(), r: .Some(r), row: t.rows[r].id.clone(), c, x, y, tall, page: db != s.open }
+    let p = Pop { want, db: db.clone(), r: .Some(r), row: t.rows[r].id.clone(), c, x, y, tall, page: !potion.base.on_desk(s, db) }
     p.f = potion.field.Field.new(typed)
     begin(mut s, move p)
 }
 
 /// Opens what can be done with a column.
 pub fn column(mut s: potion.app.State, db: str, c: u64, x: f32, y: f32, tall: f32) needs { potion.mac.Mac } {
-    begin(mut s, Pop { want: .Column, db: db.clone(), c, x, y, tall, page: db != s.open })
+    begin(mut s, Pop { want: .Column, db: db.clone(), c, x, y, tall, page: !potion.base.on_desk(s, db) })
 }
 
-/// Opens the types a new column can have. It will go before column `at`.
-pub fn adding(mut s: potion.app.State, db: str, at: u64, x: f32, y: f32, tall: f32) needs { potion.mac.Mac } {
-    begin(mut s, Pop { want: .Add, db: db.clone(), c: at, x, y, tall, page: db != s.open })
+/// Opens the types a new column can have. It will go before the column `before`, or last.
+pub fn adding(mut s: potion.app.State, db: str, before: str, x: f32, y: f32, tall: f32) needs { potion.mac.Mac } {
+    begin(mut s, Pop { want: .Add, db: db.clone(), before: before.clone(), x, y, tall, page: !potion.base.on_desk(s, db) })
 }
 
 pub fn summing(mut s: potion.app.State, db: str, c: u64, x: f32, y: f32, tall: f32) needs { potion.mac.Mac } {
@@ -334,7 +336,7 @@ priv fn take(mut s: potion.app.State, i: u64, side: bool, mut c: ui.Cmds<potion.
         .DateForm => { potion.base.change(mut s, db) { mut t => t.columns[k].face.date = id.clone() }; go(mut s, .Column) }
         .TimeForm => { potion.base.change(mut s, db) { mut t => t.columns[k].face.time = id.clone() }; go(mut s, .Column) }
         .Shows => { potion.base.change(mut s, db) { mut t => t.columns[k].shows = id.clone() }; go(mut s, .Column) }
-        .Calc => { potion.base.change(mut s, db) { mut t => t.columns[k].calc = id.clone() }; s.pop = .None }
+        .Calc => { let col = column_id(s, db, k); s.pop = .None; potion.base.seat(mut s, db, col, .Calc(id.clone())) }
         .Meter => {
             potion.base.change(mut s, db) { mut t => t.columns[k].face.meter = id.clone(); if id != "" && t.columns[k].face.tint == "" { t.columns[k].face.tint = "green" } }
             go(mut s, if id == "" { .Column } else { .Tone })
@@ -350,6 +352,14 @@ priv fn take(mut s: potion.app.State, i: u64, side: bool, mut c: ui.Cmds<potion.
         .Formula => { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.f.insert("prop(\"$id\")"); q.pick = .None; s.pop = .Some(move q) }
         .Day => {}
     }
+}
+
+priv fn column_id(s: potion.app.State, db: str, k: u64) -> str { if potion.base.of(s, db) is .Some(t) && k < t.columns.len() { t.columns[k].id.clone() } else { "" } }
+
+/// Where a column is on show, when its table is on screen.
+priv fn seen_at(s: potion.app.State, db: str, k: u64) -> Option<u64> {
+    if !potion.base.on_desk(s, db) { return .None }
+    if s.face() is .Some(f) { f.cols.find_index({ c => c.c == k }) } else { .None }
 }
 
 priv fn set_two(mut s: potion.app.State, two: bool) { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.two = two; s.pop = .Some(move q) }
@@ -489,10 +499,23 @@ priv fn about(mut s: potion.app.State, id: str, mut c: ui.Cmds<potion.app.Msg>) 
             s.pop = .Some(move q)
             go(mut s, .Formula)
         }
-        "up" | "down" => { let down = id == "down"; s.pop = .None; potion.base.change(mut s, db) { mut t => t.sort(k, down) } }
-        "left" | "right" => { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.c = if id == "left" { k } else { k + 1 }; s.pop = .Some(move q); go(mut s, .Add) }
-        "hide" => { s.pop = .None; potion.base.change(mut s, db) { mut t => t.columns[k].hidden = true } }
-        "copy" => { s.pop = .None; potion.base.change(mut s, db) { mut t => potion.props.copy(mut t, k, new) } }
+        "up" | "down" => { let col = column_id(s, db, k); s.pop = .None; potion.base.seat(mut s, db, col, .Sort(id == "down")) }
+        "filter" => { let x = s.side_w() + p.x; let y = s.top_h() + p.y + p.tall; s.pop = .None; potion.tabs.new_filter(mut s, k, x, y) }
+        "wrap" => {
+            let on = if s.face() is .Some(f) { !f.cols.any({ c => c.c == k && c.wrap }) } else { true }
+            let col = column_id(s, db, k)
+            potion.base.seat(mut s, db, col, .Wrap(on))
+            s.arrange()
+            relist(mut s)
+        }
+        "left" | "right" => { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.before = if id == "left" { column_id(s, db, k) } else if seen_at(s, db, k) is .Some(i) { if potion.grid.col_of(s, i + 1) is .Some(n) { column_id(s, db, n) } else { "" } } else { "" }; s.pop = .Some(move q); go(mut s, .Add) }
+        "hide" => { let col = column_id(s, db, k); s.pop = .None; potion.base.seat(mut s, db, col, .Hide) }
+        "copy" => {
+            let view: Option<u64> = if potion.base.on_desk(s, db) { potion.grid.view_at(s) } else { .None }
+            let next = if seen_at(s, db, k) is .Some(i) { if potion.grid.col_of(s, i + 1) is .Some(n) { column_id(s, db, n) } else { "" } } else { "" }
+            s.pop = .None
+            potion.base.change(mut s, db) { mut t => potion.props.copy(mut t, k, new); if view is .Some(v) { potion.alter.joined(mut t, v, k + 1, next) } }
+        }
         "delete" => {
             let name = if potion.base.of(s, db) is .Some(t) { t.columns[k].name.clone() } else { "" }
             if !potion.mac.Mac.confirm("Delete the property “$name”?", "Its values go from every page in this database. You can undo this.", "Delete") { return }
@@ -504,7 +527,7 @@ priv fn about(mut s: potion.app.State, id: str, mut c: ui.Cmds<potion.app.Msg>) 
 }
 
 /// Makes a column of a type, or turns one into it.
-priv fn take_type(mut s: potion.app.State, id: str) needs { potion.mac.Mac, std.sys.Fs } {
+priv fn take_type(mut s: potion.app.State, id: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let .Some(p) = std.mem.take(mut s.pop) else { return }
     let db = p.db.clone()
     let k = p.c
@@ -512,7 +535,7 @@ priv fn take_type(mut s: potion.app.State, id: str) needs { potion.mac.Mac, std.
     if id.starts_with("show ") {
         let col = id[5..].clone()
         s.pop = .None
-        potion.base.change(mut s, db) { mut t => for c in mut t.columns { if c.id == col { c.hidden = false } } }
+        potion.base.seat(mut s, db, col, .Show)
         return
     }
     p.which = if adds { "add" } else { "turn" }
@@ -529,25 +552,38 @@ priv fn take_type(mut s: potion.app.State, id: str) needs { potion.mac.Mac, std.
     settle_on(mut s, at)
 }
 
-/// Adds a column or changes the type of one, and sets the rest of it. Returns where it is.
+/// Adds a column or changes the type of one, and sets the rest of it. Returns where it is in the table.
 priv fn made(mut s: potion.app.State, adds: bool, wire: str, rest: |mut potion.table.Column|) -> u64 needs { std.sys.Fs } {
     let .Some(p) = s.pop else { return 0 }
     let db = p.db.clone()
     let k = p.c
-    let n = if potion.base.of(s, db) is .Some(t) { t.columns.len() } else { 0u64 }
-    let at = if adds { std.num.max(1u64, std.num.min(k, n)) } else { k }
+    let before = p.before.clone()
     let id = s.net.maker.uuid()[0..4].clone()
+    let view: Option<u64> = if potion.base.on_desk(s, db) { potion.grid.view_at(s) } else { .None }
+    let at = k
+    if adds { if potion.base.of(s, db) is .Some(t) { at = t.columns.len(); if view is .None && before != "" { if t.columns.find_index({ c => c.id == before }) is .Some(i) { at = std.num.max(i, 1u64) } } } }
     potion.base.change(mut s, db) { mut t =>
         if adds { potion.props.add(mut t, at, wire, id) } else { potion.props.retype(mut t, at, wire) }
         if at < t.columns.len() { rest(mut t.columns[at]) }
+        // Where it shows is the view's to say.
+        if adds { if view is .Some(v) { potion.alter.joined(mut t, v, at, before) } }
     }
     at
 }
 
 /// Shows the menu of a column just made, so it can be named.
-priv fn settle_on(mut s: potion.app.State, at: u64) needs { potion.mac.Mac } {
+priv fn settle_on(mut s: potion.app.State, at: u64) needs { potion.layout.Metrics, potion.mac.Mac } {
     let .Some(q) = std.mem.take(mut s.pop) else { return }
-    if q.db == s.open { let x = potion.grid.col_x(s, at); q.x = std.num.max(x, potion.grid.GUT); s.cell = (0, at); s.mark = (0, at); potion.grid.keep_inside(mut s); potion.grid.show_cell(mut s); q.x = std.num.max(potion.grid.col_x(s, at), potion.grid.GUT); q.y = 0.0; q.tall = potion.grid.HEAD }
+    s.arrange()
+    if seen_at(s, q.db, at) is .Some(i) {
+        s.cell = (0, i)
+        s.mark = (0, i)
+        potion.grid.show_cell(mut s)
+        let (x, y) = potion.grid.head_at(s, i)
+        q.x = x
+        q.y = y
+        q.tall = potion.grid.HEAD
+    }
     q.c = at
     s.pop = .Some(move q)
     go(mut s, .Column)
@@ -556,7 +592,7 @@ priv fn settle_on(mut s: potion.app.State, at: u64) needs { potion.mac.Mac } {
 
 priv fn set_field(mut s: potion.app.State, move f: potion.field.Field) { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.f = move f; s.pop = .Some(move q) }
 
-priv fn relate(mut s: potion.app.State, to: str) needs { potion.mac.Mac, std.sys.Fs } {
+priv fn relate(mut s: potion.app.State, to: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let .Some(p) = s.pop else { return }
     let adds = p.which == "add"
     let two = p.two
@@ -567,7 +603,7 @@ priv fn relate(mut s: potion.app.State, to: str) needs { potion.mac.Mac, std.sys
 }
 
 /// Makes a rollup of what was picked on the way: the relation, the column there, and what to do with it.
-priv fn roll(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+priv fn roll(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let .Some(p) = s.pop else { return }
     if p.path.len() < 3 { return }
     let .Some(t) = potion.base.of(s, p.db) else { return }
@@ -581,7 +617,7 @@ priv fn roll(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
 }
 
 /// Gives a computed column what it is worked out from.
-priv fn finish(mut s: potion.app.State, wire: str, making: str) needs { potion.mac.Mac, std.sys.Fs } {
+priv fn finish(mut s: potion.app.State, wire: str, making: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let .Some(p) = s.pop else { return }
     let mode = if p.want is .Formula { if p.path.is_empty() { "change" } else { p.path[0].clone() } } else { p.which.clone() }
     let k = p.c
@@ -591,7 +627,7 @@ priv fn finish(mut s: potion.app.State, wire: str, making: str) needs { potion.m
     settle_on(mut s, at)
 }
 
-priv fn save_formula(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+priv fn save_formula(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let .Some(p) = s.pop else { return }
     let .Some(t) = potion.base.of(s, p.db) else { return }
     let .Some(x) = s.lib.live.get_view(p.db) else { return }

@@ -154,7 +154,8 @@ pub fn value(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t: pot
     let x = x_ + potion.grid.PAD
     let w = w_ - potion.grid.PAD * 2.0 + 2.0
     if w < 8.0 { return }
-    let wire = if k.face.as != "" { k.face.as.clone() } else { potion.props.wire(k) }
+    // The first column names its row, also in a table that isn't in Notion.
+    let wire: str = if c == 0 { "title" } else if k.face.as != "" { k.face.as.clone() } else { potion.props.wire(k) }
     match wire {
         "checkbox" => { tick(p, mut v, text == "1", x, y + (h - 16.0) / 2.0); return }
         "button" => {

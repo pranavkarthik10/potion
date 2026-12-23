@@ -49,14 +49,16 @@ pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>
     let .Some(t) = potion.base.of(s, db) else { return }
     let k = t.columns.find_index({ x => x.id == id }) ?? 0
     if page { for i in 0..s.panel.props.len() { if s.panel.props[i].c == k { let y = potion.panel.top(s) + s.panel.props[i].y + 10.0; let (cx, _w) = s.column(); let _ = potion.panel.down(mut s, ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: cx + 200.0, y, rect: ui.Rect.new(0.0, 0.0, 832.0, 668.0), mods: ui.Mods {}, time_ns: 0 }, 1); break } }; return }
-    s.cell = (0, k)
-    s.mark = (0, k)
+    let at = if s.face() is .Some(f) { f.cols.find_index({ c => c.c == k }) ?? 0 } else { 0u64 }
+    s.cell = (0, at)
+    s.mark = (0, at)
     potion.grid.show_cell(mut s)
-    let x = potion.grid.col_x(s, k)
+    let x = potion.grid.col_x(s, at)
+    if what.starts_with("drag ") { s.drag = .Name { c: 0, from: 0.0, to: .Some(at) } }
     if what.starts_with("cell ") { potion.pop.cell(mut s, db, 0, k, x, potion.grid.HEAD, potion.grid.LINE, "") }
     if what.starts_with("col ") { potion.pop.column(mut s, db, k, x, 0.0, potion.grid.HEAD) }
-    if what.starts_with("sum ") { potion.pop.summing(mut s, db, k, x, potion.grid.row_y(s, 4), potion.grid.LINE) }
-    if what.starts_with("add ") { potion.pop.adding(mut s, db, k, x, 0.0, potion.grid.HEAD) }
+    if what.starts_with("sum ") { let y = if s.face() is .Some(f) { f.foot(0) } else { 0.0 }; potion.pop.summing(mut s, db, k, x, potion.grid.port(s, "").y + y, potion.grid.LINE) }
+    if what.starts_with("add ") { potion.pop.adding(mut s, db, id, x, 0.0, potion.grid.HEAD) }
 }
 
 pub fn begin(mut s: potion.app.State) needs { potion.layout.Metrics, std.sys.Fs } {

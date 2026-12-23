@@ -27,6 +27,8 @@ pub extern service Sys {
     fn pic_next() -> i32 = "rn_pic_next"
     fn pic_take() -> i32 = "rn_pic_take"
     fn trace(label: [u8]) = "rn_trace"
+    fn pdf(html: [u8], path: [u8]) -> i32 = "rn_pdf"
+    fn live(keys: [u8]) = "rn_live"
 }
 
 /// The rows of a query, one a line.
@@ -65,6 +67,10 @@ pub service Mac {
     /// Fetches a picture, no larger than `max`, cut to `crop` times its width. `pic_next` gives it later.
     fn pic(url: str, key: str, max: f32, crop: f32, at: f32)
     fn pic_next() -> Option<Pic>
+    /// Prints a web page to a file. `notion_reply` tells how it went, as `around printed`.
+    fn pdf(html: str, path: str) -> bool
+    /// Which records to hear about when they change, as `key version` lines. `notion_reply` gives the news as `live`.
+    fn live(keys: str)
 }
 
 priv fn result() -> str needs { Sys } {
@@ -114,6 +120,8 @@ pub layer Mac.Live: Mac needs { Sys } {
     fn notion_post(name: str, body: str, tag: str) -> bool { Sys.notion_post(name, body, tag) == 1 }
     fn notion_reply() -> Option<str> { if Sys.notion_reply() == 1 { .Some(result()) } else { .None } }
     fn pic(url: str, key: str, max: f32, crop: f32, at: f32) { Sys.pic(url, key, max, crop, at) }
+    fn pdf(html: str, path: str) -> bool { Sys.pdf(html, path) == 1 }
+    fn live(keys: str) { Sys.live(keys) }
     fn pic_next() -> Option<Pic> {
         if Sys.pic_next() == 0 { return .None }
         let told = result()
@@ -150,5 +158,7 @@ pub layer Mac.Absent: Mac {
     fn notion_post(_name: str, _body: str, _tag: str) -> bool { false }
     fn notion_reply() -> Option<str> { .None }
     fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
+    fn pdf(_html: str, _path: str) -> bool { false }
+    fn live(_keys: str) {}
     fn pic_next() -> Option<Pic> { .None }
 }

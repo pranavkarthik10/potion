@@ -46,22 +46,26 @@ pub fn steps(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.
 }
 
 /// What saving every page just as it was read would send to Notion. It must be nothing.
-pub fn quiet(s: potion.app.State) -> str needs { potion.mac.Mac } {
-    let out: str = ""
+pub fn quiet(s: potion.app.State) needs { potion.mac.Mac } {
+    let (pages, noisy) = loud(s)
+    for n in noisy { potion.mac.Mac.trace("bench WOULD CHANGE $n") }
+    potion.mac.Mac.trace("bench saving $pages untouched pages changes ${noisy.len()}")
+}
+
+/// How many pages there are, and those that saving untouched would change.
+pub fn loud(s: potion.app.State) -> (u64, Vec<str>) {
     let mk = potion.push.Maker {}
     let pages: u64 = 0
-    let noisy: u64 = 0
+    let noisy: Vec<str> = []
     for x in potion.notion.gather(s.net.local, s.net.over, s.net.keep).items {
         let p: potion.push.Push = if x.table is .Some(t) { potion.push.table(mut mk, x, t, "", 9) } else {
             let e = potion.doc.Editor.new(x.blocks.clone(), x.links.clone())
             potion.push.page(mut mk, x, e.blocks, e.links, "", 9)
         }
         pages += 1
-        if !p.ops.is_empty() { noisy += 1; out.push("${x.id}: ${p.ops.len()} edits\n"); potion.mac.Mac.trace("bench WOULD CHANGE ${x.id}: ${p.ops.len()} edits") }
+        if !p.ops.is_empty() { noisy.push("${x.id}: ${p.ops.len()} edits") }
     }
-    potion.mac.Mac.trace("bench saving $pages untouched pages changes $noisy")
-    out.push("saving $pages untouched pages changes $noisy")
-    out
+    (pages, move noisy)
 }
 
 /// Opens every page there is, without drawing.

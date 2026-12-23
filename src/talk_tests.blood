@@ -1,0 +1,118 @@
+/// Comments: what is read, what is sent, and that text edits never lose their place.
+namespace potion.talk_tests
+
+priv fn block(id: str, kind: str, more: str) -> str { "\"$id\":{\"value\":{\"value\":{\"id\":\"$id\",\"version\":2,\"type\":\"$kind\",\"alive\":true,\"space_id\":\"sp\",$more}}}" }
+
+/// A page with a line that is commented on, and another with a comment on the page as a whole.
+pub fn answer() -> str {
+    let a = block("aaaaaaaa-0000-4000-8000-000000000001", "page", "\"parent_id\":\"sp\",\"parent_table\":\"space\",\"properties\":{\"title\":[[\"Plan\"]]},\"content\":[\"aaaaaaaa-0000-4000-8000-000000000002\"],\"discussions\":[\"d2\"]")
+    let b = block("aaaaaaaa-0000-4000-8000-000000000002", "text", "\"parent_id\":\"aaaaaaaa-0000-4000-8000-000000000001\",\"parent_table\":\"block\",\"properties\":{\"title\":[[\"See \"],[\"these words\",[[\"b\"],[\"m\",\"d1\"]]],[\" here\"]]},\"discussions\":[\"d1\"]")
+    "{\"recordMap\":{\"block\":{$a,$b},\"discussion\":{\"d1\":{\"value\":{\"id\":\"d1\",\"version\":2,\"parent_id\":\"aaaaaaaa-0000-4000-8000-000000000002\",\"parent_table\":\"block\",\"context\":[[\"these words\"]],\"resolved\":false,\"comments\":[\"c1\",\"c2\"],\"space_id\":\"sp\"}},\"d2\":{\"value\":{\"id\":\"d2\",\"version\":1,\"parent_id\":\"aaaaaaaa-0000-4000-8000-000000000001\",\"parent_table\":\"block\",\"resolved\":true,\"comments\":[\"c3\"],\"space_id\":\"sp\"}}},\"comment\":{\"c1\":{\"value\":{\"id\":\"c1\",\"version\":1,\"alive\":true,\"parent_id\":\"d1\",\"parent_table\":\"discussion\",\"text\":[[\"Really?\"]],\"created_time\":1000,\"last_edited_time\":1000,\"created_by_id\":\"me\"}},\"c2\":{\"value\":{\"id\":\"c2\",\"version\":1,\"alive\":true,\"parent_id\":\"d1\",\"parent_table\":\"discussion\",\"text\":[[\"Yes \"],[\"‣\",[[\"u\",\"you\"]]]],\"created_time\":2000,\"last_edited_time\":2000,\"created_by_id\":\"you\"}}},\"notion_user\":{\"me\":{\"value\":{\"id\":\"me\",\"version\":1,\"name\":\"Ann\"}},\"you\":{\"value\":{\"id\":\"you\",\"version\":1,\"name\":\"Bo\"}}}}}"
+}
+
+pub const PAGE: str = "naaaaaaaa000040008000000000000001"
+
+pub fn online(root: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.around_tests.begin(root)
+    s.net.user = "me"
+    s.net.spaces = ["sp"]
+    s.signed_in = true
+    let _ = s.net.over.absorb(answer())
+    let _ = potion.sync.fresh_items(mut s)
+    let _ = s.net.loaded.put(PAGE.clone(), s.now.ns)
+    s.list()
+    s.show(PAGE)
+    s
+}
+
+priv fn talk(mut s: potion.app.State, move m: potion.talk.Msg) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.talk.on(mut s, move m, mut c)
+}
+
+priv fn sent(s: potion.app.State) -> str { let out: str = ""; for t in s.net.out { for o in t.ops { out.push(o); out.push("\n") } }; out }
+
+test "discussions are read with their words, authors and order" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/k1")
+        let open = potion.talk.shown(s, false)
+        assert open.len() == 1 && open[0].about == "these words" && open[0].notes.len() == 2
+        assert open[0].notes[0].name == "Ann" && open[0].notes[1].text == "Yes @Bo" && !open[0].notes[1].plain
+        let done = potion.talk.shown(s, true)
+        assert done.len() == 1 && done[0].missing == ["c3"] && done[0].about == ""
+        assert s.ed.talks_at(potion.doc.Pos { b: 1, o: 6 }) == ["d1"] && s.ed.talks_at(potion.doc.Pos { b: 1, o: 1 }).is_empty()
+        // Saving it untouched sends nothing.
+        s.dirty = true
+        assert s.save() && s.net.out.is_empty()
+    }
+}
+
+test "typing inside, styling and undo keep the place of a comment" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/k2")
+        s.ed.go(potion.doc.Pos { b: 1, o: 9 }, false)
+        s.ed.insert(" few")
+        s.ed.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 1, o: 0 }, caret: potion.doc.Pos { b: 1, o: 12 } })
+        s.ed.toggle_style(potion.doc.ITALIC)
+        let said = potion.push.segments(s.ed.blocks[1], s.ed.links)
+        assert said.contains("[\"these fe\"") || said.contains("these few")
+        assert s.ed.talks_at(potion.doc.Pos { b: 1, o: 11 }) == ["d1"] && s.ed.talks_at(potion.doc.Pos { b: 1, o: 16 }) == ["d1"]
+        // Splitting the line in the middle of the words keeps the mark on both halves.
+        s.ed.go(potion.doc.Pos { b: 1, o: 9 }, false)
+        s.ed.newline()
+        assert s.ed.talks_at(potion.doc.Pos { b: 1, o: 6 }) == ["d1"] && s.ed.talks_at(potion.doc.Pos { b: 2, o: 1 }) == ["d1"]
+        for _ in 0..9 { let _ = s.ed.undo_once() }
+        assert potion.push.segments(s.ed.blocks[1], s.ed.links) == "[[\"See \"],[\"these words\",[[\"b\"],[\"m\",\"d1\"]]],[\" here\"]]"
+    }
+}
+
+test "a new comment marks the words, and Undo of older typing leaves the mark" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/k3")
+        s.ed.go(s.ed.end(), false)
+        s.ed.insert(" now")
+        let _ = s.save()
+        s.net.out = []
+        s.ed.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 1, o: 16 }, caret: potion.doc.Pos { b: 1, o: 20 } })
+        potion.around_tests.cmd(mut s, potion.cmd.COMMENT)
+        assert s.around.talk.open && s.around.talk.draft is .Some(d) && d.words == "here"
+        s.around.talk.field.set("Where?")
+        talk(mut s, .Send)
+        let id = s.around.talk.on.clone()
+        assert s.net.out.len() == 1 && s.net.out[0].ops.len() == 3
+        assert sent(s).contains("\"context\":[[\"here\"]]") && sent(s).contains("[\"discussions\"]") && sent(s).contains("\"text\":[[\"Where?\"]]")
+        assert potion.talk.shown(s, false).len() == 2 && potion.talk.shown(s, false)[1].notes[0].name == "Ann"
+        assert potion.push.segments(s.ed.blocks[1], s.ed.links).contains("[\"here\",[[\"m\",\"$id\"]]]")
+        let _ = s.ed.undo_once()
+        assert s.ed.blocks[1].text == "See these words here" && s.ed.talks_at(potion.doc.Pos { b: 1, o: 17 }) == [id.clone()]
+        // The text goes with the next save, mark and all.
+        potion.around_tests.send(mut s, .Tick)
+        let _ = s.save()
+        assert sent(s).contains("replaceTextInBlock")
+    }
+}
+
+test "answering, changing, resolving and deleting" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/k4")
+        talk(mut s, .Pick { id: "d1" })
+        s.around.talk.field.set("Sure")
+        talk(mut s, .Send)
+        assert potion.talk.shown(s, false)[0].notes.len() == 3 && s.net.out[0].ops.len() == 2
+        talk(mut s, .Change { id: "c1" })
+        assert s.around.talk.field.value == "Really?"
+        s.around.talk.field.set("Really now?")
+        talk(mut s, .Send)
+        assert potion.talk.shown(s, false)[0].notes[0].text == "Really now?" && s.net.out[1].ops.len() == 1
+        // Someone else's comment, or one with a mention in it, can't be changed.
+        talk(mut s, .Change { id: "c2" })
+        assert s.around.talk.change == ""
+        talk(mut s, .Resolve { id: "d1", done: true })
+        assert potion.talk.shown(s, false).is_empty() && potion.talk.shown(s, true).len() == 2
+        assert s.net.out[2].ops[0].contains("\"resolved\":true")
+        // Taking a mark off leaves the words and their other styles.
+        s.ed.talk_off("d1")
+        assert potion.push.segments(s.ed.blocks[1], s.ed.links) == "[[\"See \"],[\"these words\",[[\"b\"]]],[\" here\"]]"
+        assert potion.push.unsay("c", "d", "b", "sp", true, 5).len() == 3
+    }
+}

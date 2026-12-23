@@ -1,0 +1,127 @@
+/// The part of the view with the comments beside a page.
+namespace potion.view
+
+priv fn talk_side(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let t = s.around.talk
+    let paper = v.style(ui.Style { bg: .Some(p.ink.paper), color: .Some(p.ink.text) })
+    let edge = v.style(ui.Style { bg: .Some(p.ink.rule) })
+    v.rect("talk_edge", ui.Box { w: .Fixed(1.0), h: .Fill, style: edge })
+    v.col("talk", ui.Box { w: .Fixed(potion.talk.WIDE - 1.0), h: .Fill, style: paper }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(potion.strip.HIGH), align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            label(mut v, "t", "Comments", .Fill, p.ink.text, 14.0, ui.FACE_SEMIBOLD)
+            small(mut v, p, "x", "xmark", "Close", .Talk { m: .Toggle })
+        }
+        v.row("pick", ui.Box { h: .Fixed(34.0), align: .Center, gap: 4.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 6.0 } }) { mut v =>
+            choice(mut v, p, "open", "Open", !t.done, .Talk { m: .Done { on: false } })
+            choice(mut v, p, "done", "Resolved", t.done, .Talk { m: .Done { on: true } })
+        }
+        let all = potion.talk.shown(s, t.done)
+        v.scroll("all", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+            if all.is_empty() { label(mut v, "none", if t.done { "No resolved comments." } else { "No open comments on this page yet." }, .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR) }
+            for i in 0..all.len() { talk_card(s, p, mut v, all[i], i) }
+        }
+        if !t.done && potion.sync.on(s) { talk_write(s, p, mut v) }
+    }
+}
+
+priv fn choice(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, name: str, on: bool, move m: potion.around.Msg) {
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(if on { p.ink.well } else { ui.Color.clear() }), hover_bg: .Some(if on { p.ink.well } else { p.ink.hover }) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: st, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        v.on_click(.Around { m: move m })
+        v.describe(0, name)
+        label(mut v, "t", name, .Hug, if on { p.ink.text } else { p.ink.soft }, 13.0, ui.FACE_MEDIUM)
+    }
+}
+
+/// The words a comment is about, beside Notion's yellow.
+priv fn about(p: Pen, mut v: ui.View<potion.app.Msg>, text: str) {
+    v.row("about", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffd400, 0.75)), radius: 1.5 })
+        v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fixed(17.0), style: bar })
+        let one = text.replace("\n", " ")
+        if one.len() > 90 { one = "${one[..one.floor_char_boundary(88)]}…" }
+        label(mut v, "t", one, .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR)
+    }
+}
+
+priv fn talk_card(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t: potion.notion.Talk, i: u64) {
+    let on = s.around.talk.on == t.id
+    let st = v.style(ui.Style { bg: .Some(p.ink.card), radius: 8.0, border_w: 1.0, border: .Some(if on { p.ink.accent.with_alpha(0.6) } else { p.ink.rule }), hover_border: .Some(if on { p.ink.accent } else { p.ink.faint }) })
+    v.col_at("card", i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: st, pad: ui.Insets { left: 12.0, top: 10.0, right: 10.0, bottom: 10.0 } }) { mut v =>
+        if !t.done { v.on_click(.Around { m: .Talk { m: .Pick { id: t.id.clone() } } }) }
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            if t.about != "" { about(p, mut v, t.about) } else { label(mut v, "on", if s.lib.live.get_view(s.open) is .Some(x) && x.raw == t.block { "On this page" } else { block_words(s, t.block) }, .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR) }
+            if potion.sync.on(s) { small(mut v, p, "ok", if t.done { "arrow.uturn.backward" } else { "checkmark.circle" }, if t.done { "Reopen" } else { "Resolve" }, .Talk { m: .Resolve { id: t.id.clone(), done: !t.done } }) }
+        }
+        for k in 0..t.notes.len() { remark(s, p, mut v, t, k) }
+        if !t.missing.is_empty() { label(mut v, "more", if t.missing.len() == 1 { "Loading a comment…" } else { "Loading ${t.missing.len()} comments…" }, .Fill, p.ink.faint, 13.0, ui.FACE_REGULAR) }
+    }
+}
+
+priv fn block_words(s: potion.app.State, src: str) -> str {
+    let .Some(b) = s.ed.blocks.find_index({ x => x.src == src }) else { return "On a block" }
+    let t = s.ed.blocks[b].text.replace("\n", " ")
+    if t == "" { return "On a block" }
+    if t.len() > 60 { "${t[..t.floor_char_boundary(58)]}…" } else { t }
+}
+
+priv fn remark(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, t: potion.notion.Talk, k: u64) {
+    let n = t.notes[k]
+    let mine = n.who == s.net.user && potion.sync.on(s) && !t.done
+    let name = if n.name != "" { n.name.clone() } else { "Someone" }
+    v.col_at("note", k, ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+        v.row("who", ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center, gap: 6.0 }) { mut v =>
+            let round = v.style(ui.Style { bg: .Some(potion.theme.tag(p.dark, std.hash.xxh64(n.who, 3) % 8).0), radius: 11.0 })
+            v.row("face", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: round }) { mut v => label(mut v, "t", std.text.upper(name[..name.next_grapheme(0)].clone()), .Hug, potion.theme.tag(p.dark, std.hash.xxh64(n.who, 3) % 8).1, 11.0, ui.FACE_SEMIBOLD) }
+            label(mut v, "name", name, .Hug, p.ink.text, 13.0, ui.FACE_SEMIBOLD)
+            label(mut v, "when", "${potion.talk.ago(s.now, n.made)}${if n.edited > n.made + 1_000_000_000 { " · edited" } else { "" }}", .Fill, p.ink.faint, 12.0, ui.FACE_REGULAR)
+            if mine {
+                small(mut v, p, "edit", "pencil", "Edit comment", .Talk { m: .Change { id: n.id.clone() } })
+                small(mut v, p, "drop", "trash", "Delete comment", .Talk { m: .Delete { talk: t.id.clone(), id: n.id.clone() } })
+            }
+        }
+        v.row("said", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 28.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v => label(mut v, "t", n.text, .Fill, if s.around.talk.change == n.id { p.ink.soft } else { p.ink.text }, 13.5, ui.FACE_REGULAR) }
+    }
+}
+
+priv fn talk_write(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let t = s.around.talk
+    let line = v.style(ui.Style { bg: .Some(p.ink.rule) })
+    v.rect("rule", ui.Box { w: .Fill, h: .Fixed(1.0), style: line })
+    v.col("write", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+        if t.draft is .Some(d) { if d.words != "" { about(p, mut v, d.words) } else { label(mut v, "on", block_words(s, d.src), .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR) } }
+        let well = v.style(ui.Style { bg: .Some(p.ink.card), radius: 8.0, border_w: 1.0, border: .Some(if s.around.field == .Talk { p.ink.accent.with_alpha(0.7) } else { p.ink.rule }) })
+        v.row("well", ui.Box { w: .Fill, h: .Fixed(36.0), align: .Center, style: well, pad: ui.Insets { left: 4.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+            let field = v.style(ui.Style { bg: .Some(ui.Color.clear()), border: .Some(ui.Color.clear()), color: .Some(if t.field.value == "" { p.ink.faint } else { p.ink.text }), caret_ink: .Some(p.ink.text), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(6.0, 0.0) })
+            v.text_field("q", if t.change != "" { "Edit comment" } else if t.on != "" { "Reply…" } else { "Add a comment…" }, t.field, ui.FieldSpec { h: .Fixed(30.0), style: field }, { move change => .Around { m: .Talk { m: .Field { change: move change } } } })
+            let ready = t.field.value.trim() != ""
+            let st = v.style(ui.Style { radius: 13.0, bg: .Some(if ready { p.ink.accent } else { p.ink.well }) })
+            v.row("send", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: st }) { mut v =>
+                v.on_click(.Around { m: .Talk { m: .Send } })
+                v.describe(0, "Send")
+                v.system_symbol("i", "arrow.up", 16.0, 12.0, 2, ui.IconTint.Color { color: if ready { p.ink.on_accent } else { p.ink.faint } })
+            }
+        }
+        if s.around.field == .Talk {
+            v.key(.Enter, ui.Mods {}, .Around { m: .Talk { m: .Send } })
+            v.key(.Escape, ui.Mods {}, .Around { m: .Talk { m: .Drop } })
+        }
+    }
+}
+
+/// Notion's yellow under words that are commented on.
+priv fn talk_mark(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, kept: str, x: f32, y: f32, w: f32, h: f32) {
+    if !potion.talk.is_open(s, kept) { return }
+    let on = s.around.talk.open && s.around.talk.on != "" && kept.contains(s.around.talk.on)
+    fill(mut v, x, y + 2.0, w, h - 4.0, ui.Color.from_rgb(0xffd400, if on { 0.34 } else if p.dark { 0.14 } else { 0.16 }), 0.0)
+    fill(mut v, x, y + h - 4.0, w, 2.0, ui.Color.from_rgb(0xffd400, if p.dark { 0.55 } else { 0.8 }), 0.0)
+}
+
+priv fn talk_badges(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    for b in potion.talk.badges(s) {
+        if b.y < -24.0 || b.y > s.body_h() { continue }
+        if s.x >= b.x && s.x < b.x + 40.0 && s.y >= b.y && s.y < b.y + 24.0 { fill(mut v, b.x, b.y, 40.0, 24.0, p.ink.hover, 5.0) }
+        write(mut v, "${b.n}", b.x + 22.0, b.y, 18.0, 24.0, p.ink.soft, 12.5, ui.FACE_REGULAR)
+        mark(mut v, "text.bubble", .Symbol, b.x + 3.0, b.y + 3.0, 18.0, p.ink.soft)
+    }
+}

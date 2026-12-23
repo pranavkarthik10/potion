@@ -1,0 +1,68 @@
+/// How the Trash looks.
+namespace potion.view
+
+priv fn bin(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: potion.bin.Panel) {
+    let list = potion.bin.list_h(s, q)
+    let tall = potion.bin.FIELD + list + potion.bin.FOOT + 4.0
+    let (x, y) = potion.bin.place(s, tall)
+    v.stack("bin", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+        let shade = v.style(ui.Style { overlay: true })
+        v.stack("shade", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), style: shade }) { mut v =>
+            v.on_click(.Around { m: .Shut })
+            v.spacer("sp", .Fill, .Fill)
+        }
+        v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 12.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 32.0, shadow_dy: 10.0, shadow_alpha: 0.24, clip_children: true })
+            v.col("panel", ui.Box { w: .Fixed(potion.bin.WIDE), h: .Fixed(tall), style: st }) { mut v =>
+                v.row("top", ui.Box { h: .Fixed(potion.bin.FIELD), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    let field = v.style(ui.Style { bg: .Some(p.ink.well), border: .Some(p.ink.rule), radius: 7.0, color: .Some(if q.field.value == "" { p.ink.faint } else { p.ink.text }), caret_ink: .Some(p.ink.text), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(9.0, 0.0) })
+                    v.text_field("q", "Search pages in Trash", q.field, ui.FieldSpec { h: .Fixed(30.0), style: field }, { move change => .Around { m: .Bin { m: .Type { change: move change } } } })
+                }
+                let clip = v.style(ui.Style { clip_children: true })
+                v.stack("list", ui.Box { w: .Fill, h: .Fixed(list), style: clip }) { mut v =>
+                    bin_rows(s, p, mut v, q, list)
+                    v.spacer("sp", .Fill, .Fill)
+                }
+                v.on_input { move ev => .Send(.Around { m: .Bin { m: .List { ev: move ev } } }) }
+                let line = v.style(ui.Style { bg: .Some(p.ink.rule) })
+                v.rect("r", ui.Box { w: .Fill, h: .Fixed(1.0), style: line })
+                v.row("foot", ui.Box { h: .Fixed(potion.bin.FOOT), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                    label(mut v, "a", if q.waiting && !q.rows.is_empty() { "Reading Notion’s Trash…" } else if q.failed { "Couldn’t reach Notion. This list may be missing pages." } else { "Notion deletes pages for good after 30 days in Trash." }, .Fill, p.ink.soft, 12.0, ui.FACE_REGULAR)
+                }
+            }
+        }
+        v.key(.Escape, ui.Mods {}, .Around { m: .Shut })
+    }
+}
+
+priv fn bin_rows(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: potion.bin.Panel, view: f32) {
+    let w = potion.bin.WIDE
+    if q.rows.is_empty() {
+        write_mid(mut v, if q.waiting { "Reading Notion’s Trash…" } else if q.field.value.trim() != "" { "No results" } else { "Trash is empty" }, 0.0, 32.0, w, 24.0, p.ink.soft, 14.0, ui.FACE_REGULAR)
+        return
+    }
+    let (a, b) = potion.bin.buttons()
+    let lo = (std.num.max(q.scroll - 6.0, 0.0) / potion.bin.LINE).to_u64()
+    let hi = std.num.min(((q.scroll + view) / potion.bin.LINE).to_u64() + 1, q.rows.len())
+    for i in lo..hi {
+        let r = q.rows[i]
+        let y = 6.0 + i.to_f32() * potion.bin.LINE - q.scroll
+        if q.over is .Some((k, x)) && k == i {
+            fill(mut v, 6.0, y, w - 12.0, potion.bin.LINE, p.ink.hover, 7.0)
+            let on = potion.bin.button(r, x)
+            if on > 0 { fill(mut v, if on == 1 { a } else { b }, y + 9.0, 28.0, 28.0, p.ink.well, 6.0) }
+        }
+        let two = r.hit.path != ""
+        lit(p, mut v, r.hit.at.name, r.hit.name_on, 44.0, y + (if two { 4.0 } else { 0.0 }), w - 128.0, if two { 21.0 } else { potion.bin.LINE }, p.ink.text, 14.0, ui.FACE_MEDIUM)
+        if two { write(mut v, r.hit.path, 44.0, y + 24.0, w - 128.0, 17.0, p.ink.faint, 12.0, ui.FACE_REGULAR) }
+    }
+    let whole = q.all_h()
+    if whole > view + 1.0 { let bar = std.num.max(view * view / whole, 30.0); fill(mut v, w - 8.0, (view - bar) * q.scroll / (whole - view), 5.0, bar, p.ink.faint.with_alpha(0.45), 2.5) }
+    for i in lo..hi {
+        let r = q.rows[i]
+        let y = 6.0 + i.to_f32() * potion.bin.LINE - q.scroll
+        glyph(s, p, mut v, r.hit.at.icon, r.hit.at.table, 17.0, y + 14.0, 18.0)
+        mark(mut v, "arrow.uturn.backward", .Symbol, a + 5.0, y + 14.0, 18.0, p.ink.soft)
+        if r.can_wipe { mark(mut v, "trash", .Symbol, b + 5.0, y + 14.0, 18.0, p.ink.soft) }
+    }
+}

@@ -1,0 +1,313 @@
+/// The databases on screen: the open one, or those drawn inside the open page. One of them at a
+/// time is the one being worked in, and its rows are in `State.desk`.
+namespace potion.app
+
+pub struct Hub {
+    /// The database in the page that is being worked in: the block it is at, and its note.
+    pub inner: str = ""
+    pub note: str = ""
+    pub dirty: bool = false
+    seen: u64 = 0
+    /// Laid out, by the block each is at. The open one is under "".
+    pub faces: Map<str, potion.face.Face> = Map.new()
+    broken: potion.face.Broken = potion.face.Broken {}
+    /// The view last picked at each block. Kept in a file of this app's own.
+    pub tab: Map<str, str> = Map.new()
+    /// How far each is scrolled sideways, how many more rows it shows, and the month it is at.
+    pub slid: Map<str, f32> = Map.new()
+    pub more: Map<str, u64> = Map.new()
+    pub month: Map<str, i64> = Map.new()
+    /// Groups that are closed, as `view group`.
+    pub shut: Map<str, bool> = Map.new()
+    /// Rows made in this view since it was opened, which show whatever its filters say.
+    pub stay: Vec<str> = []
+    /// A row to select once it is laid out.
+    pub pick: str = ""
+    /// The pointer over the open database's name and tabs.
+    pub hx: f32 = -1000.0
+    pub hy: f32 = 0.0
+}
+
+@derive(std.Json)
+struct Tabs { at: Vec<str> = [], view: Vec<str> = [] }
+
+priv fn tabs_file(s: State) -> str { "${s.lib.root}/.views.json" }
+
+pub fn State.wake_tabs(mut s: State) needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(tabs_file(s))
+    let .Some(t) = text else { return }
+    let .Ok(k) = (try std.json.decode<Tabs>(t)) else { return }
+    for i in 0..std.num.min(k.at.len(), k.view.len()) { let _ = s.hub.tab.put(k.at[i].clone(), k.view[i].clone()) }
+}
+
+/// Shows another view of a database, and remembers it.
+pub fn State.pick_tab(mut s: State, home: str, view: str) needs { std.sys.Fs } {
+    s.hub.stay = []
+    let _ = s.hub.tab.put(home.clone(), view.clone())
+    if s.lib.root == "" { return }
+    let k = Tabs {}
+    for h in s.hub.tab.keys() { k.at.push(h.clone()); k.view.push(s.hub.tab.lookup(h) ?? "") }
+    let _ = try std.sys.Fs.write_atomic(tabs_file(s), std.json.encode(k))
+}
+
+/// Whether clicks and keys belong to a database.
+pub fn State.in_desk(s: State) -> bool { s.is_table() || s.hub.inner != "" }
+
+/// The note of the database being worked in.
+pub fn State.desk_note(s: State) -> str { if s.hub.inner != "" { s.hub.note.clone() } else { s.open.clone() } }
+
+/// The block a database's tabs belong to, for the one at a block of the page or the open one.
+pub fn State.home_of(s: State, at: str) -> str {
+    if at != "" { return at.clone() }
+    if s.lib.live.get_view(s.open) is .Some(x) && !x.simple { x.block.id.clone() } else { "" }
+}
+
+pub fn State.face(s: State) -> Option<view potion.face.Face> { s.hub.faces.get_view(s.hub.inner) }
+
+/// Whether the database at a block of the page is one drawn with its views.
+pub fn State.framed(s: State, b: u64) -> bool {
+    if !(s.ed.blocks[b].kind is .Page) || s.ed.blocks[b].src == "" { return false }
+    let .Some(x) = s.lib.live.get_view(s.open) else { return false }
+    let .Some(n) = x.nodes.get_view(s.ed.blocks[b].src) else { return false }
+    if n.wire != "collection_view" { return false }
+    let .Some(d) = s.lib.live.get_view(s.ed.blocks[b].target) else { return false }
+    !d.dead && !d.simple && !(d.table is .None)
+}
+
+priv fn State.ask(s: State, at: str, print: u64, w: f32, simple: bool) -> potion.face.Ask {
+    let home = s.home_of(at)
+    let tab = s.hub.tab.lookup(home) ?? ""
+    let working = s.hub.inner == at
+    let a = potion.face.Ask { home: move home, tab: move tab, w, inset: at != "", more: s.hub.more.lookup(at) ?? 0, month: s.hub.month.lookup(at) ?? 0, frozen: s.frozen(), plain: simple, today: potion.views.today(s.now), now: s.now, me: s.net.user.clone(), stay: if working { s.hub.stay.clone() } else { [] } }
+    for k in s.hub.shut.keys() { if (s.hub.shut.lookup(k) ?? false) && k.starts_with("$at ") { a.shut.push(k[at.len() + 1..].clone()) } }
+    let stay: str = ""
+    for x in a.stay { stay.push(x) }
+    let shut: str = ""
+    for x in a.shut { shut.push(x); shut.push(",") }
+    a.key = "$print ${if working || at == "" { s.desk.edits } else { 0 }} ${a.tab} $w ${a.more} ${a.month} ${a.frozen} ${a.today} $stay $shut"
+    a
+}
+
+/// Has the database being worked in laid out again, though nobody edited it.
+pub fn State.stale_face(mut s: State) {
+    let at = s.hub.inner.clone()
+    let .Some(f) = s.hub.faces.remove(at) else { return }
+    f.key = ""
+    let _ = s.hub.faces.put(at, move f)
+}
+
+/// Lays out the databases on screen that have changed. Tells whether any had.
+pub fn State.reface(mut s: State) -> bool needs { potion.layout.Metrics } {
+    if s.is_table() {
+        let simple = if s.lib.live.get_view(s.open) is .Some(x) { x.simple } else { false }
+        let ask = s.ask("", 0, s.body_w() - potion.grid.GUT * 2.0, simple)
+        if s.hub.faces.get_view("") is .Some(f) && f.key == ask.key { return false }
+        let b = std.mem.take(mut s.hub.broken)
+        let f = potion.face.lay(s.desk.t, ask, mut b)
+        s.hub.broken = move b
+        s.set_face("", move f)
+        return true
+    }
+    let (_x, w) = s.column()
+    let any = false
+    for b in 0..s.ed.blocks.len() {
+        if !s.framed(b) { continue }
+        let at = s.ed.blocks[b].src.clone()
+        let wide = if b < s.lay.slots.len() && s.lay.slots[b].wide > 0.0 { s.lay.slots[b].wide } else { w }
+        let working = s.hub.inner == at
+        let .Some(d) = s.lib.live.get_view(s.ed.blocks[b].target) else { continue }
+        let ask = s.ask(at, if working { 0 } else { d.print }, wide, false)
+        if s.hub.faces.get_view(at) is .Some(f) && f.key == ask.key { continue }
+        let br = s.hub.broken.clone()
+        let f = if working { potion.face.lay(s.desk.t, ask, mut br) } else if d.table is .Some(t) { potion.face.lay(t, ask, mut br) } else { continue }
+        s.hub.broken = move br
+        s.set_face(at, move f)
+        any = true
+    }
+    any
+}
+
+/// Puts a new layout in place. The selection stays on the row it was on, wherever that went.
+priv fn State.set_face(mut s: State, at: str, move f: potion.face.Face) {
+    if at == s.hub.inner {
+        let (r, c) = s.cell
+        let (mr, mc) = s.mark
+        let was: str = ""
+        if s.hub.pick != "" { was = std.mem.take(mut s.hub.pick) }
+        else if s.hub.faces.get_view(at) is .Some(o) && r == mr && r < o.ids.len() { was = o.ids[r].clone() }
+        if was != "" { if f.ids.find_index({ x => x == was }) is .Some(n) { r = n; mr = n } }
+        let rows = std.num.max(f.rows.len(), 1) - 1
+        let cols = std.num.max(f.cols.len(), 1) - 1
+        s.cell = (std.num.min(r, rows), std.num.min(c, cols))
+        s.mark = (std.num.min(mr, rows), std.num.min(mc, cols))
+    }
+    // A timeline opens at today, not at the first of the month.
+    let turned = if s.hub.faces.get_view(at) is .Some(o) { o.when != f.when || o.view != f.view } else { true }
+    if f.shape is .Timeline && turned {
+        let today = potion.views.today(s.now)
+        let x = if f.days.find_index({ d => d.day == today }) is .Some(i) { std.num.max(f.days[i].at.x - potion.face.DAY * 4.0, 0.0) } else { 0.0 }
+        if at == "" { s.sx = x } else { let _ = s.hub.slid.put(at.clone(), x) }
+    }
+    let _ = s.hub.faces.put(at.clone(), move f)
+}
+
+// ---- working in a database inside a page
+
+/// Starts working in the database at a block. What was being worked in is saved first.
+pub fn State.enter(mut s: State, b: u64) -> bool needs { potion.layout.Metrics, std.sys.Fs } {
+    let at = s.ed.blocks[b].src.clone()
+    if s.hub.inner == at { return true }
+    s.leave_inner()
+    if s.hub.dirty { return false }
+    let note = s.ed.blocks[b].target.clone()
+    let .Some(d) = s.lib.live.get_view(note) else { return false }
+    let .Some(t) = d.table else { return false }
+    s.desk = potion.table.Desk { t: t.clone() }
+    s.hub.inner = at.clone()
+    s.hub.note = move note
+    s.hub.seen = s.desk.edits
+    s.hub.stay = []
+    s.cell = (0, 0)
+    s.mark = (0, 0)
+    s.slash = .None
+    let _ = s.hub.faces.remove(at)
+    let _ = s.reface()
+    true
+}
+
+pub fn State.leave_inner(mut s: State) needs { std.sys.Fs } {
+    if s.hub.inner == "" { return }
+    if !(s.edit is .None) { potion.grid.commit(mut s) }
+    s.settle_inner()
+    s.save_inner()
+    if s.hub.dirty { return }
+    let at = std.mem.take(mut s.hub.inner)
+    s.hub.note = ""
+    s.hub.stay = []
+    s.edit = .None
+    s.composing = 0
+    let _ = s.hub.faces.remove(at)
+}
+
+/// Notices edits to the database being worked in.
+pub fn State.settle_inner(mut s: State) {
+    if s.hub.inner == "" || s.desk.edits == s.hub.seen { return }
+    s.hub.seen = s.desk.edits
+    s.hub.dirty = true
+    s.changed_at = s.now.ns
+    if s.lib.index(s.hub.note) is .Some(i) { s.lib.notes[i].updated = s.now.ns; s.lib.notes[i].describe_table(s.desk.t) }
+}
+
+pub fn State.save_inner(mut s: State) needs { std.sys.Fs } {
+    if !s.hub.dirty { return }
+    if s.lib.index(s.hub.note) is .Some(i) { potion.sync.save(mut s, i) }
+    s.hub.dirty = false
+}
+
+/// Takes in what changed in Notion to the database being worked in.
+pub fn State.renew_inner(mut s: State) {
+    if s.hub.inner == "" { return }
+    let .Some(d) = s.lib.live.get_view(s.hub.note) else { s.hub.inner = ""; s.hub.note = ""; return }
+    if d.table is .Some(t) { s.desk = potion.table.Desk { t: t.clone(), edits: s.desk.edits + 1 }; s.hub.seen = s.desk.edits }
+}
+
+/// The databases drawn in the open page.
+pub fn State.framed_notes(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.open == "" || s.is_table() { return out }
+    for b in 0..s.ed.blocks.len() { if s.framed(b) { out.push(s.ed.blocks[b].target.clone()) } }
+    out
+}
+
+/// The database in the page under a point of the body.
+pub fn State.over_frame(s: State, x: f32, y: f32) -> Option<u64> {
+    if s.is_table() || s.open == "" { return .None }
+    let (cx, _w) = s.column()
+    let py = y + s.scroll - s.doc_top()
+    if py < 0.0 || py > s.lay.height { return .None }
+    let b = potion.layout.block_at(s.lay, x - cx, py)
+    if b >= s.ed.blocks.len() || !s.framed(b) || py >= s.lay.tops[b] + s.lay.blocks[b].h { return .None }
+    let left = cx + s.lay.blocks[b].left
+    if x < left - potion.grid.GUT || x > left + s.lay.slots[b].wide + 8.0 { .None } else { .Some(b) }
+}
+
+/// Height of a database drawn in the page.
+pub fn State.frame_h(s: State, at: str) -> f32 {
+    let .Some(f) = s.hub.faces.get_view(at) else { return 120.0 }
+    potion.face.TITLE + f.top() + f.h + 14.0
+}
+
+/// Height of the open database's name, its tabs, and the note under them.
+pub fn State.db_head(s: State) -> f32 { NAME_H + 6.0 + (if s.hub.faces.get_view("") is .Some(f) && !f.bar.is_empty() { f.top() } else { 0.0 }) }
+pub const NAME_H: f32 = 66.0
+
+/// The button of the open database's bar under the pointer.
+pub fn State.on_bar(s: State, x: f32, y: f32) -> Option<potion.face.Press> {
+    let .Some(f) = s.hub.faces.get_view("") else { return .None }
+    if y < NAME_H || y >= NAME_H + potion.face.BAR { return .None }
+    f.pressed(x - potion.grid.GUT)
+}
+
+/// Presses a button of the bar, with its menu under it.
+pub fn State.press_bar(mut s: State, k: potion.face.Press, right: bool, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let x: f32 = 0.0
+    if s.face() is .Some(f) { for b in f.bar { if b.what == k { x = b.x } } }
+    let p = potion.grid.port(s, s.hub.inner)
+    let (left, y) = if s.hub.inner == "" { (potion.grid.GUT, BAR + s.banner_h() + NAME_H + potion.face.BAR - 4.0) } else { (p.left, s.top_h() + p.y - (if s.face() is .Some(f) { f.top() } else { 0.0 }) + potion.face.BAR - 4.0) }
+    potion.tabs.press(mut s, k, right, s.side_w() + left + x, y, mut c)
+    s.arrange()
+    s.focus_body(mut c)
+}
+
+/// A click on a database in the page, or on what is around it. True when the database took it.
+pub fn State.frame_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u32, mut c: ui.Cmds<Msg>) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(b) = s.over_frame(ev.x, ev.y) else { s.leave_inner(); return false }
+    let at = s.ed.blocks[b].src.clone()
+    let p = potion.grid.port(s, at)
+    let bar = if s.hub.faces.get_view(at) is .Some(f) { p.y - f.top() } else { p.y }
+    if ev.y < bar {
+        // Its name opens it on its own.
+        let to = s.ed.blocks[b].target.clone()
+        s.leave_inner()
+        if !right { s.show(to); s.focus_body(mut c) }
+        return true
+    }
+    if !s.enter(b) { return true }
+    if ev.y < bar + potion.face.BAR {
+        let hit: Option<potion.face.Press> = if s.face() is .Some(f) { f.pressed(ev.x - p.left) } else { .None }
+        if hit is .Some(k) { s.press_bar(k, right, mut c) }
+        return true
+    }
+    if ev.y >= p.y { potion.grid.down(mut s, ev, right, clicks, mut c) }
+    true
+}
+
+pub fn State.frame_cursor(s: State, b: u64, x: f32, y: f32) -> ui.PointerCursor {
+    let at = s.ed.blocks[b].src.clone()
+    let p = potion.grid.port(s, at)
+    let .Some(f) = s.hub.faces.get_view(at) else { return .Default }
+    if y < p.y - f.top() { return .Pointer }
+    if y < p.y { return if y < p.y - f.top() + potion.face.BAR && !(f.pressed(x - p.left) is .None) { .Pointer } else { .Default } }
+    potion.grid.pointer(potion.grid.hit_in(s, at, x, y))
+}
+
+/// Asks for the pictures on the cards and beside the rows on show.
+pub fn State.want_art(mut s: State) needs { potion.mac.Mac } {
+    let icons: Vec<(str, str, str)> = []
+    let cards: Vec<(str, str, str)> = []
+    for at in s.hub.faces.keys() {
+        let .Some(f) = s.hub.faces.get_view(at) else { continue }
+        let note = if at == "" { s.open.clone() } else { match s.ed.blocks.find_index({ b => b.src == at }) { .Some(b) => s.ed.blocks[b].target.clone(), .None => continue } }
+        let .Some(x) = s.lib.live.get_view(note) else { continue }
+        let .Some(t) = x.table else { continue }
+        for id in f.ids {
+            if icons.len() + cards.len() > 300 { break }
+            let .Some(r) = t.rows.find_index({ k => k.id == id }) else { continue }
+            if t.rows[r].icon.contains("/") || t.rows[r].icon.contains(":") { icons.push((t.rows[r].icon.clone(), id.clone(), x.space.clone())) }
+            if f.shape is .Gallery | .Board { let u = potion.face.picture(f, t, r); if u != "" { cards.push((move u, id.clone(), x.space.clone())) } }
+        }
+        for b in f.bar { if b.icon.contains("/") || b.icon.contains(":") { icons.push((b.icon.clone(), x.block.id.clone(), x.space.clone())) } }
+    }
+    for (url, id, space) in icons { s.ask_pic(url, id, space, 64.0, 0.0, 0.0) }
+    for (url, id, space) in cards { s.ask_pic(url, id, space, 640.0, 0.0, 0.0) }
+}

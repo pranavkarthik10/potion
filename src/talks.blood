@@ -1,0 +1,115 @@
+/// Comments as Notion keeps them: a discussion hangs from a block, and holds comments in order.
+namespace potion.notion
+
+pub struct Remark {
+    pub id: str = ""
+    pub who: str = ""
+    pub name: str = ""
+    pub text: str = ""
+    /// Only words, so it can be written back after an edit here.
+    pub plain: bool = true
+    pub made: i64 = 0
+    pub edited: i64 = 0
+}
+
+pub struct Talk {
+    pub id: str = ""
+    pub block: str = ""
+    pub space: str = ""
+    /// The words it is about, or empty when it is about the whole block or page.
+    pub about: str = ""
+    pub done: bool = false
+    pub notes: Vec<Remark> = []
+    /// Comments that are listed but not here yet.
+    pub missing: Vec<str> = []
+}
+
+/// What the servers say about a discussion or a comment, in the fields a record has for it.
+priv fn talk_rec(t: str, v: std.json.Cursor, mut r: Rec) fails { std.json.Bad } {
+    r.who = v.str_or("created_by_id", "")?
+    if t == "d" {
+        r.dead = false
+        r.done = v.bool_or("resolved", false)?
+        r.name = raw_of(v, "context")?
+        r.kids = raw_of(v, "comments")?
+    } else { r.name = raw_of(v, "text")? }
+}
+
+/// The discussions on some blocks, in the order of the blocks and then by age.
+priv fn talks_on(ix: Index, ids: [str]) -> Vec<Talk> {
+    let out: Vec<Talk> = []
+    if ix.talks.is_empty() { return out }
+    for id in ids {
+        let mine: Vec<Talk> = []
+        for i in ix.talks.lookup(id) ?? [] {
+            let r = ix.recs[i].clone()
+            let t = Talk { id: r.id.clone(), block: id.clone(), space: r.space.clone(), done: r.done }
+            for p in raw_pieces(ix, r.name) { t.about.push(p.text) }
+            for c in list_of(r.kids) {
+                let .Some(k) = ix.remarks.lookup(c) else { t.missing.push(c.clone()); continue }
+                let m = ix.recs[k].clone()
+                if m.dead { continue }
+                let n = Remark { id: m.id.clone(), who: m.who.clone(), made: m.made * 1_000_000, edited: m.edited * 1_000_000 }
+                n.name = if ix.users.lookup(m.who) is .Some(u) { ix.recs[u].name.clone() } else { "" }
+                for p in raw_pieces(ix, m.name) { if p.extra != "" || p.url != "" || p.marks != 0 { n.plain = false }; n.text.push(p.text) }
+                t.notes.push(move n)
+            }
+            if !t.notes.is_empty() || !t.missing.is_empty() { mine.push(move t) }
+        }
+        mine.sort_by({ a, b => let x = if a.notes.is_empty() { 0 } else { a.notes[0].made }; let y = if b.notes.is_empty() { 0 } else { b.notes[0].made }; if x < y { .Less } else if x > y { .Greater } else { std.text.cmp(a.id, b.id) } })
+        for t in mine { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn raw_pieces(ix: Index, json: str) -> Vec<Piece> {
+    if json == "" { return [] }
+    let got: Option<Vec<Piece>> = try pieces_in(ix, std.json.Cursor.new(json))
+    got ?? []
+}
+
+/// The discussions of a page, worked out again after a change here.
+pub fn talks_of(text: str, over: Over, x: Item) -> Vec<Talk> {
+    let bad: u64 = 0
+    let ix = index(text, over, mut bad)
+    let ids: Vec<str> = []
+    for b in x.blocks { ids.push(b.src.clone()) }
+    talks_on(ix, ids)
+}
+
+// ---- changes made here, before Notion has answered
+
+priv fn Over.put(mut o: Over, move r: Rec) {
+    let key = "${r.t} ${r.id}"
+    if o.at.lookup(key) is .Some(i) { o.recs[i] = move r } else { let _ = o.at.put(move key, o.recs.len()); o.recs.push(move r) }
+}
+
+/// A record as it is now, from the servers or else from the Notion app.
+priv fn Over.now(o: Over, text: str, t: str, id: str) -> Option<Rec> {
+    if o.at.lookup("$t $id") is .Some(i) { return .Some(o.recs[i].clone()) }
+    let bad: u64 = 0
+    let ix = index(text, o, mut bad)
+    let at = if t == "d" { let k: Option<u64> = .None; for i in 0..ix.recs.len() { if ix.recs[i].t == "d" && ix.recs[i].id == id { k = .Some(i) } }; k } else { ix.remarks.lookup(id) }
+    if at is .Some(i) { .Some(ix.recs[i].clone()) } else { .None }
+}
+
+pub fn Over.add_talk(mut o: Over, id: str, block: str, space: str, about: str) {
+    o.put(Rec { t: "d", id: id.clone(), up: block.clone(), within: "block", space: space.clone(), name: about.clone(), kids: "[]" })
+}
+
+pub fn Over.add_remark(mut o: Over, text: str, talk: str, id: str, words: str, who: str, now: i64) {
+    o.put(Rec { t: "m", id: id.clone(), up: talk.clone(), within: "discussion", name: words.clone(), who: who.clone(), made: now, edited: now })
+    if o.now(text, "d", talk) is .Some(d) { let r = d.clone(); let kids = list_of(r.kids); kids.push(id.clone()); r.kids = std.json.encode(kids); o.put(move r) }
+}
+
+pub fn Over.set_remark(mut o: Over, text: str, id: str, words: str, now: i64) {
+    if o.now(text, "m", id) is .Some(m) { let r = m.clone(); r.name = words.clone(); r.edited = now; o.put(move r) }
+}
+
+pub fn Over.drop_remark(mut o: Over, text: str, id: str) {
+    if o.now(text, "m", id) is .Some(m) { let r = m.clone(); r.dead = true; o.put(move r) }
+}
+
+pub fn Over.set_done(mut o: Over, text: str, talk: str, done: bool) {
+    if o.now(text, "d", talk) is .Some(d) { let r = d.clone(); r.done = done; o.put(move r) }
+}
