@@ -320,7 +320,7 @@ pub fn page(mut mk: Maker, old: potion.notion.Item, blocks: [potion.doc.Block], 
         let speaks = open && (!b.kind.is_atom() || b.kind is .Math) && !b.kind.is_hold()
         if was[i] == .Back {
             let had = old.gone.lookup(b.src) ?? potion.notion.Node {}
-            if had.inside { ops.push(remove(had.up, b.src, sp)) }
+            if had.inside || had.away { ops.push(remove(had.up, b.src, sp)) }
             let _ = item.gone.remove(b.src)
             ops.push(update(b.src, sp, "{\"alive\":true,\"parent_id\":${q(ups[i])},\"parent_table\":\"block\"${if open && !(b.kind is .Page) { ",\"type\":${q(wire)}" } else { "" }}}"))
             if had.was is .Some(o) { reset(mut ops, b, o, sp) }
@@ -409,6 +409,56 @@ pub fn page(mut mk: Maker, old: potion.notion.Item, blocks: [potion.doc.Block], 
     }
     item.blocks = move new
     item.links = links.to_vec()
+    item.print = item.printed()
+    Push { ops: move ops, item: move item }
+}
+
+/// Adds what changed about the page's icon, cover and font to a push of the page.
+pub fn dress(mut p: Push, now_is: potion.notion.Looks, now: i64) {
+    let was = p.item.look.clone()
+    if was == now_is { return }
+    let sp = p.item.space.clone()
+    let raw = p.item.raw.clone()
+    let ops: Vec<str> = [op("block", raw, sp, "[\"format\"]", "update", object(differ(.Some(looks(was)), looks(now_is))))]
+    if p.ops.is_empty() { ops.push(update(raw, sp, "{\"last_edited_time\":$now}")) }
+    for o in ops { p.ops.push(o.clone()) }
+    p.item.look = now_is.clone()
+    p.item.edited = now * 1_000_000
+    p.item.print = p.item.printed()
+}
+
+priv fn looks(k: potion.notion.Looks) -> Vec<(str, str)> {
+    [
+        ("page_icon", if k.icon == "" { "null" } else { q(k.icon) }), ("page_cover", if k.cover == "" { "null" } else { q(k.cover) })
+        ("page_cover_position", if k.cover == "" { "null" } else { number(k.cover_at) }), ("page_font", if k.font == "" { "null" } else { q(k.font) })
+        ("page_small_text", if k.small { "true" } else { "null" }), ("page_full_width", if k.wide { "true" } else { "null" })
+    ]
+}
+
+pub fn sized(id: str, space: str, size: str) -> str { set_props(id, space, "{\"size\":[[${q(size)}]]}") }
+
+/// Moves blocks to the end of another page. `all` is them and everything in them.
+pub fn give(old: potion.notion.Item, to: str, roots: [str], all: [str], now: i64) -> Push {
+    let sp = old.space.clone()
+    let item = old.clone()
+    let ops: Vec<str> = []
+    for id in roots {
+        let node = old.nodes.lookup(id) ?? potion.notion.Node {}
+        ops.push(remove(node.up, id, sp))
+        ops.push(update(id, sp, "{\"parent_id\":${q(to)},\"parent_table\":\"block\"}"))
+        ops.push(op("block", to, sp, "[\"content\"]", "insertChildrenAfter", "{\"ids\":[${q(id)}]}"))
+    }
+    if !ops.is_empty() { ops.push(update(old.raw, sp, "{\"last_edited_time\":$now}")); ops.push(update(to, sp, "{\"last_edited_time\":$now}")) }
+    // Kept in mind, so that Undo can fetch them back.
+    for b in old.blocks {
+        if !all.any({ k => k == b.src }) { continue }
+        let node = old.nodes.lookup(b.src) ?? potion.notion.Node {}
+        node.was = .Some(b.clone())
+        if roots.any({ k => k == b.src }) { node.up = to.clone(); node.away = true } else { node.inside = true }
+        let _ = item.nodes.remove(b.src)
+        let _ = item.gone.put(b.src.clone(), move node)
+    }
+    item.blocks = old.blocks.filter({ b => !all.any({ k => k == b.src }) })
     item.print = item.printed()
     Push { ops: move ops, item: move item }
 }
@@ -632,6 +682,36 @@ pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table,
     item.table = .Some(move t)
     item.print = item.printed()
     Push { ops: move ops, item: move item }
+}
+
+/// A plain table with nothing in it, for the page `up`.
+pub fn begin_simple(mut mk: Maker, up: potion.notion.Item, rows: u64, cols: u64, who: str, now: i64) -> Push {
+    let sp = up.space.clone()
+    let x = blank(mut mk, sp, up.raw, "block", up.id)
+    x.blocks = []
+    x.fresh = false
+    x.simple = true
+    let t = potion.table.Table { title: "Table" }
+    let order: Vec<str> = []
+    for c in 0..cols {
+        let id = mk.uuid()[0..4].clone()
+        order.push(q(id))
+        x.listed.push(id.clone())
+        t.columns.push(potion.table.Column { name: "Column ${c + 1}", kind: .Text, width: if c == 0 { 240 } else { 180 }, id: move id, wire: "text" })
+    }
+    let ops: Vec<str> = [create(x.raw, sp, "table", up.raw, "block", "{}", ",\"format\":{\"table_block_column_order\":${list(order)}}", who, now)]
+    let after: str = ""
+    for _ in 0..rows {
+        let id = mk.uuid()
+        ops.push(create(id, sp, "table_row", x.raw, "block", "{}", "", who, now))
+        ops.push(insert(x.raw, id, sp, after))
+        after = id.clone()
+        t.rows.push(potion.table.Row { cells: Vec.filled<str>(cols, ""), id: move id })
+    }
+    t.settle()
+    x.table = .Some(move t)
+    x.print = x.printed()
+    Push { ops: move ops, item: move x }
 }
 
 /// A plain table inside a page, whose rows are blocks and whose first row may name the columns.

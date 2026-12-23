@@ -1,0 +1,251 @@
+/// The panel that asks for one thing: an emoji, a page, a language, an address or a formula.
+namespace potion.app
+
+pub struct Picker {
+    /// The command it was opened for, and the block it is about. 0 is the page.
+    pub what: i32
+    pub on: u64 = 0
+    pub f: potion.field.Field = potion.field.Field.new("")
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub pick: u64 = 0
+    pub scroll: f32 = 0.0
+    /// What there is to pick from, and where each is. An `id` of -1 is only a heading.
+    pub found: Vec<potion.cmd.Slash> = []
+    pub spots: Vec<(f32, f32)> = []
+    pub tall: f32 = 0.0
+}
+
+pub const PICK_W: f32 = 352.0
+pub const PICK_TOP: f32 = 46.0
+pub const PICK_LINE: f32 = 34.0
+pub const PICK_CELL: f32 = 34.0
+pub const PICK_FOOT: f32 = 38.0
+priv const ACROSS: u64 = 10
+priv const SHOWN: f32 = 272.0
+
+/// Whether it shows emoji, a list, or only a line to type in.
+pub fn Picker.faces(p: Picker) -> bool { p.what == potion.cmd.ICON || p.what == potion.cmd.EMOJI || p.what == potion.cmd.CALLOUT }
+pub fn Picker.lists(p: Picker) -> bool { p.faces() || p.what == potion.cmd.PAGE_LINK || p.what == potion.cmd.MOVE_TO || p.what == potion.cmd.LANGUAGE }
+pub fn Picker.sums(p: Picker) -> bool { p.what == potion.cmd.MATH || p.what == potion.cmd.SUM }
+
+/// Height of the part that scrolls.
+pub fn Picker.view_h(p: Picker) -> f32 { if p.lists() { std.num.min(std.num.max(p.tall, 40.0), SHOWN) } else if p.sums() { 52.0 } else { 0.0 } }
+pub fn Picker.height(p: Picker) -> f32 { PICK_TOP + p.view_h() + (if p.what == potion.cmd.ICON { PICK_FOOT } else if p.lists() || p.sums() { 8.0 } else { 0.0 }) }
+
+pub fn Picker.hint(p: Picker) -> str {
+    match p.what {
+        potion.cmd.ICON | potion.cmd.EMOJI | potion.cmd.CALLOUT => "Search emoji…"
+        potion.cmd.PAGE_LINK => "Link to a page…"
+        potion.cmd.MOVE_TO => "Move to a page…"
+        potion.cmd.LANGUAGE => "Search languages…"
+        potion.cmd.MATH | potion.cmd.SUM => "E = mc^2"
+        potion.cmd.IMAGE_LINK | potion.cmd.COVER_LINK => "Paste the address of a picture…"
+        _ => "Paste an address…"
+    }
+}
+
+/// Opens the panel under a block, or under the page's icon.
+pub fn State.ask(mut s: State, what: i32, on: u64, text: str) {
+    s.slash = .None
+    s.grip = .None
+    let p = Picker { what, on, f: potion.field.Field.new(text) }
+    p.f.anchor = 0
+    s.fill_picker(mut p)
+    let (cx, _w) = s.column()
+    let x = cx + (if on < s.lay.slots.len() { s.lay.slots[on].left } else { 0.0 })
+    let y = if on == 0 { s.doc_top() - s.scroll - (if what == potion.cmd.ICON { 8.0 } else { 0.0 }) } else { s.top_of(on) + (if on < s.lay.blocks.len() && !s.lay.blocks[on].hidden { s.lay.blocks[on].h } else { 34.0 }) + 2.0 }
+    if on > 0 && on == s.ed.sel.caret.b && !s.ed.blocks[on].kind.is_atom() { let r = s.lay.blocks[on]; if r.lines.len() > 0 { let ln = r.lines[potion.layout.line_of(r, std.num.min(s.ed.sel.caret.o, s.ed.blocks[on].text.len()))]; y = s.top_of(on) + ln.y + r.l.line + 4.0 } }
+    let tall = p.height()
+    if y + tall > s.body_h() - 8.0 { y = std.num.max(s.body_h() - 8.0 - tall, 8.0) }
+    p.x = std.num.max(std.num.min(x, s.body_w() - PICK_W - 12.0), 8.0)
+    p.y = std.num.max(y, 8.0)
+    s.picker = .Some(move p)
+}
+
+/// Works out what matches what was typed, and where it goes.
+pub fn State.fill_picker(s: State, mut p: Picker) {
+    p.found = []
+    p.spots = []
+    p.pick = 0
+    p.scroll = 0.0
+    p.tall = 0.0
+    let q = std.text.lower(p.f.text.trim())
+    if p.faces() { fill_faces(mut p, q); return }
+    if !p.lists() { return }
+    p.found = if p.what == potion.cmd.LANGUAGE { tongues(q) } else { s.pages_like(q, 30) }
+    for i in 0..p.found.len() { p.spots.push((6.0, i.to_f32() * PICK_LINE)) }
+    p.tall = p.found.len().to_f32() * PICK_LINE
+}
+
+priv fn tongues(q: str) -> Vec<potion.cmd.Slash> {
+    let out: Vec<potion.cmd.Slash> = []
+    for l in potion.cmd.LANGUAGES { if std.text.lower(l).contains(q) { out.push(potion.cmd.Slash { id: potion.cmd.LANGUAGE, name: l.clone(), hint: "", symbol: "", to: if l == "Plain Text" { "" } else { std.text.lower(l).replace(" ", "-") } }) } }
+    out
+}
+
+priv fn fill_faces(mut p: Picker, q: str) {
+    let all: view str = potion.emojis.ALL
+    let from: u64 = 0
+    let x: u64 = 0
+    let y: f32 = 0.0
+    let group: str = ""
+    while from < all.len() {
+        let to = (try all.find_from("\n", from)).ok() ?? all.len()
+        let line = all[from..to]
+        from = to + 1
+        let gap = (try line.find(" ")).ok() ?? 0
+        if line.starts_with("= ") { group = line[2..].clone(); continue }
+        if q != "" && !std.text.lower(line[gap + 1..]).contains(q) { continue }
+        if group != "" && q == "" {
+            if x > 0 { y += PICK_CELL; x = 0 }
+            p.found.push(potion.cmd.Slash { id: -1, name: std.mem.take(mut group), hint: "", symbol: "" })
+            p.spots.push((10.0, y))
+            y += 26.0
+        }
+        p.found.push(potion.cmd.Slash { id: potion.cmd.EMOJI, name: line[..gap].clone(), hint: line[gap + 1..].clone(), symbol: "" })
+        p.spots.push((6.0 + x.to_f32() * PICK_CELL, y))
+        x += 1
+        if x == ACROSS { x = 0; y += PICK_CELL }
+    }
+    p.tall = y + (if x > 0 { PICK_CELL } else { 0.0 })
+    if !p.found.is_empty() && p.found[0].id < 0 { p.pick = 1 }
+}
+
+/// What is at a point of the part that scrolls.
+priv fn Picker.at(p: Picker, x: f32, y: f32) -> Option<u64> {
+    let py = y - PICK_TOP + p.scroll
+    if y < PICK_TOP || y >= PICK_TOP + p.view_h() { return .None }
+    let (w, h) = if p.faces() { (PICK_CELL, PICK_CELL) } else { (PICK_W, PICK_LINE) }
+    for i in 0..p.found.len() { let (sx, sy) = p.spots[i]; if p.found[i].id >= 0 && x >= sx && x < sx + w && py >= sy && py < sy + h { return .Some(i) } }
+    .None
+}
+
+/// The next thing that can be picked, going a number of places or a row at a time.
+priv fn Picker.step(mut p: Picker, by: i64, row: bool) {
+    let n = p.found.len()
+    if n == 0 { return }
+    let i = p.pick
+    let (x, y) = p.spots[p.pick]
+    loop {
+        if by < 0 && i == 0 { break }
+        if by > 0 && i + 1 >= n { break }
+        i = if by < 0 { i - 1 } else { i + 1 }
+        if p.found[i].id < 0 { continue }
+        let (sx, sy) = p.spots[i]
+        // A row up or down lands in the same place across, or the last before it.
+        if !row || (sy != y && (sx == x || (by < 0 && sx < x) || i + 1 == n || p.spots[i + 1].1 != sy)) { p.pick = i; break }
+    }
+    let top = p.spots[p.pick].1
+    let h = if p.faces() { PICK_CELL } else { PICK_LINE }
+    if top < p.scroll { p.scroll = if p.faces() && top < 30.0 { 0.0 } else { top } }
+    if top + h > p.scroll + p.view_h() { p.scroll = top + h - p.view_h() }
+}
+
+/// The pointer on the panel.
+pub fn State.picker_input(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.picker.clone() else { return }
+    s.cursor = if ev.y < PICK_TOP { .Text } else { .Default }
+    match ev.kind {
+        .Move => if p.at(ev.x, ev.y) is .Some(i) { p.pick = i; s.picker = .Some(move p) }
+        .Wheel { dy, .. } => { p.scroll = clamp(p.scroll + dy, p.tall - p.view_h()); s.picker = .Some(move p) }
+        .Down { .. } => {
+            if p.what == potion.cmd.ICON && ev.y > p.height() - PICK_FOOT {
+                let k = (std.num.max(ev.x - 8.0, 0.0) / 84.0).to_u64()
+                if k == 0 { s.pick_any(p) }
+                else if k == 1 { let got = potion.mac.Mac.pick(true, false); s.picker = .None; s.take_look(got, "icon") }
+                else if k == 2 { let on = p.on; s.ask(ICON_LINK, on, "") }
+                else { s.picker = .None; s.ed.dress({ mut k => k.icon = "" }) }
+            }
+            else if p.at(ev.x, ev.y) is .Some(i) { p.pick = i; s.picker = .Some(move p); s.picked(mut c) }
+            else if !p.lists() && ev.x > PICK_W - 66.0 && ev.y < PICK_TOP { s.picked(mut c) }
+            s.focus_body(mut c)
+        }
+        _ => {}
+    }
+}
+
+/// An icon by its address, which isn't a command of its own.
+priv const ICON_LINK: i32 = 1360
+
+pub fn State.pick_any(mut s: State, p: Picker) {
+    if p.found.is_empty() { return }
+    let i = (s.now.ns / 1_000).to_u64() % p.found.len()
+    while p.found[i].id < 0 { i += 1 }
+    let face = p.found[i].name.clone()
+    s.ed.dress({ mut k => k.icon = face.clone() })
+}
+
+pub fn State.picker_key(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.picker.clone() else { return }
+    if p.lists() { if ev.kind is .Key { key, .. } {
+        match key {
+            .Left if p.faces() => { p.step(-1, false); s.picker = .Some(move p); return }
+            .Right if p.faces() => { p.step(1, false); s.picker = .Some(move p); return }
+            .Up => { p.step(-1, p.faces()); s.picker = .Some(move p); return }
+            .Down => { p.step(1, p.faces()); s.picker = .Some(move p); return }
+            _ => {}
+        }
+    } }
+    let was = p.f.text.clone()
+    match type_in(mut p.f, ev) {
+        .Out => { s.picker = .None; return }
+        .Done => { s.picker = .Some(move p); s.picked(mut c); return }
+        .Used => { if p.f.text != was { s.fill_picker(mut p) } }
+        _ => {}
+    }
+    s.picker = .Some(move p)
+}
+
+/// Uses what was picked or typed, and closes the panel.
+pub fn State.picked(mut s: State, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = std.mem.take(mut s.picker) else { return }
+    let b = p.on
+    let text = p.f.text.trim().clone()
+    if p.lists() {
+        if p.pick >= p.found.len() || p.found[p.pick].id < 0 { return }
+        let got = p.found[p.pick].clone()
+        match p.what {
+            potion.cmd.ICON => s.ed.dress({ mut k => k.icon = got.name.clone() })
+            potion.cmd.CALLOUT => if b < s.ed.blocks.len() { s.ed.alter(b, { mut bl => bl.icon = got.name.clone() }) }
+            potion.cmd.EMOJI => s.ed.insert(got.name)
+            potion.cmd.LANGUAGE => if b < s.ed.blocks.len() { s.ed.alter(b, { mut bl => bl.target = got.to.clone() }) }
+            potion.cmd.PAGE_LINK => { let id = if s.lib.live.get_view(got.to) is .Some(x) { x.block.id.clone() } else { "" }; s.ed.insert_atom(potion.doc.Block { kind: .Page, target: got.to.clone(), at: move id }) }
+            potion.cmd.MOVE_TO => { let (a, z) = s.moving; s.move_to(a, z, got.to) }
+            _ => {}
+        }
+        s.arrange()
+        return
+    }
+    match p.what {
+        potion.cmd.MATH => if b < s.ed.blocks.len() && s.ed.blocks[b].kind is .Math && s.ed.blocks[b].target != text { s.ed.alter(b, { mut bl => bl.target = text.clone() }) }
+        potion.cmd.SUM => {
+            let lo = s.ed.sel.lo()
+            let hi = s.ed.sel.hi()
+            if lo.b != hi.b { return }
+            s.ed.remember(.None)
+            if text == "" { s.ed.cut_range(lo, hi); s.ed.settle() } else { s.ed.put_token(lo.b, lo.o, hi.o, potion.doc.sum_of(text), "") }
+        }
+        _ => {
+            if text == "" { return }
+            let url = if text.contains("://") { text.clone() } else { "https://$text" }
+            if !is_address(url) { potion.mac.Mac.beep(); s.complain("That isn’t a web address: $text"); return }
+            match p.what {
+                potion.cmd.BOOKMARK => s.put_art("bookmark", url)
+                potion.cmd.EMBED => s.put_art("embed", url)
+                potion.cmd.IMAGE_LINK => s.put_art("image", url)
+                potion.cmd.COVER_LINK => { s.ed.dress({ mut k => k.cover = url.clone(); k.cover_at = 0.5 }); s.pics_due = true }
+                ICON_LINK => { s.ed.dress({ mut k => k.icon = url.clone() }); s.pics_due = true }
+                potion.cmd.EDIT => {
+                    let .Some(m) = s.ed.blocks[b].art.clone() else { return }
+                    let a = potion.doc.Art { kind: m.kind.clone(), url: url.clone(), note: m.note.clone(), w: m.w, ratio: m.ratio, fill: m.fill, align: m.align.clone() }
+                    s.ed.alter(b, { mut bl => bl.art = .Some(a.clone()); bl.target = "$url\x01" })
+                    if m.kind == "bookmark" { s.settle(); if s.save() { s.net.marks.push((s.open.clone(), s.ed.blocks[b].src.clone(), url.clone())) } }
+                }
+                _ => {}
+            }
+        }
+    }
+    s.arrange()
+    s.focus_body(mut c)
+}

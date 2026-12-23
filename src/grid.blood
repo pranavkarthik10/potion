@@ -182,6 +182,7 @@ pub fn store(mut s: potion.app.State, at: potion.app.Spot, text: str) {
                 .None => s.notice = if kind is .Date { "“$text” isn’t a date Potion understands. Try 2026-12-22, 12/22 or tomorrow." } else { "“$text” isn’t a number." }
             }
         }
+        _ => {}
     }
 }
 

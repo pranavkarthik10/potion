@@ -6,26 +6,26 @@ namespace potion.view
 
 priv const TICK: str = "\u{2713}"
 
-priv struct Pen { ink: potion.theme.Ink, dark: bool }
+pub struct Pen { ink: potion.theme.Ink, dark: bool }
 
 /// Containers take no more paint once they have a child, so what comes later gets one of its own on top.
-priv fn rect(mut v: ui.View<potion.app.Msg>, r: ui.PaintRect) {
+pub fn rect(mut v: ui.View<potion.app.Msg>, r: ui.PaintRect) {
     if v.paint_rect(r) { return }
     let n = std.hash.xxh64("${r.at.x} ${r.at.y} ${r.at.w} ${r.at.h} ${r.border_w}", 1)
     v.stack_at("over", n, ui.Box { w: .Fill, h: .Fill }) { mut v => let _ = v.paint_rect(r); v.spacer("sp", .Fill, .Fill) }
 }
 
-priv fn words(mut v: ui.View<potion.app.Msg>, text: str, t: ui.PaintText) {
+pub fn words(mut v: ui.View<potion.app.Msg>, text: str, t: ui.PaintText) {
     if v.paint_text(text, t) { return }
     let n = std.hash.xxh64("${t.at.x} ${t.at.y} $text", 2)
     v.stack_at("text", n, ui.Box { w: .Fill, h: .Fill }) { mut v => let _ = v.paint_text(text, t); v.spacer("sp", .Fill, .Fill) }
 }
 
-priv fn fill(mut v: ui.View<potion.app.Msg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, radius: f32) {
+pub fn fill(mut v: ui.View<potion.app.Msg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, radius: f32) {
     rect(mut v, ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: color, radius })
 }
 
-priv fn outline(mut v: ui.View<potion.app.Msg>, x: f32, y: f32, w: f32, h: f32, bg: ui.Color, line: ui.Color, thick: f32, radius: f32) {
+pub fn outline(mut v: ui.View<potion.app.Msg>, x: f32, y: f32, w: f32, h: f32, bg: ui.Color, line: ui.Color, thick: f32, radius: f32) {
     rect(mut v, ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: bg, radius, border_w: thick, border_color: line })
 }
 
@@ -35,7 +35,7 @@ priv fn middle(x: f32, y: f32, w: f32, h: f32, pt: f32) -> ui.Rect {
     ui.Rect.new(x, y + (h - line) / 2.0 - pt * 0.17, w, line + 4.0)
 }
 
-priv fn write(mut v: ui.View<potion.app.Msg>, text: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color, pt: f32, face: u8) {
+pub fn write(mut v: ui.View<potion.app.Msg>, text: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color, pt: f32, face: u8) {
     if text == "" || w < 1.0 { return }
     let font = ui.Font.sized(pt, face)
     if !potion.emoji.any(text) {
@@ -76,31 +76,31 @@ priv fn at_point(mut v: ui.View<potion.app.Msg>, x: f32, y: f32, w: f32, h: f32,
 }
 
 /// An emoji or a system symbol.
-priv fn mark(mut v: ui.View<potion.app.Msg>, name: str, kind: ui.IconKind, x: f32, y: f32, size: f32, color: ui.Color) {
+pub fn mark(mut v: ui.View<potion.app.Msg>, name: str, kind: ui.IconKind, x: f32, y: f32, size: f32, color: ui.Color) {
     let spec = if kind is .Emoji { ui.IconSpec { kind, tint: .Native { alpha: 1.0 } } } else { ui.IconSpec { kind, weight: 1, pt_size: size * 0.72, tint: .Color { color } } }
     at_point(mut v, x, y, size, size) { mut v => v.icon("i", name, ui.Size { w: size, h: size }, spec) }
 }
 
-priv fn picture(mut v: ui.View<potion.app.Msg>, pic: potion.app.Pic, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+pub fn picture(mut v: ui.View<potion.app.Msg>, pic: potion.app.Pic, x: f32, y: f32, w: f32, h: f32, radius: f32) {
     let st = v.style(ui.Style { radius })
     let id = pic.id
     at_point(mut v, x, y, w, h) { mut v => v.image_styled("i", ui.Size { w, h }, id, st) }
 }
 
 /// The icon beside a page's name, or a plain page or grid when it has none.
-priv fn glyph(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, icon: str, table: bool, x: f32, y: f32, size: f32) {
+pub fn glyph(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, icon: str, table: bool, x: f32, y: f32, size: f32) {
     if icon.contains("/") || icon.contains(":") {
         if s.pics.get_view(icon) is .Some(pic) { picture(mut v, pic, x, y, size, size, if size > 40.0 { 6.0 } else { 3.0 }); return }
     } else if icon != "" { mark(mut v, icon, .Emoji, x, y, size, p.ink.text); return }
     mark(mut v, if table { "tablecells" } else { "doc.text" }, .Symbol, x - 1.0, y - 1.0, size + 2.0, p.ink.soft)
 }
 
-priv fn write_right(mut v: ui.View<potion.app.Msg>, text: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color, pt: f32, face: u8) {
+pub fn write_right(mut v: ui.View<potion.app.Msg>, text: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color, pt: f32, face: u8) {
     if text == "" || w < 1.0 { return }
     words(mut v, text, ui.PaintText { at: middle(x, y, w, h, pt), color, font: ui.Font.aligned(pt, face, .Right) })
 }
 
-priv fn write_mid(mut v: ui.View<potion.app.Msg>, text: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color, pt: f32, face: u8) {
+pub fn write_mid(mut v: ui.View<potion.app.Msg>, text: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color, pt: f32, face: u8) {
     if text == "" || w < 1.0 { return }
     words(mut v, text, ui.PaintText { at: middle(x, y, w, h, pt), color, font: ui.Font.aligned(pt, face, .Center) })
 }
@@ -119,6 +119,8 @@ pub fn draw(s: potion.app.State, mut v: ui.View<potion.app.Msg>) {
                 // Beside the text and not inside it, or the text would take its clicks.
                 if s.slash is .Some(open) { slash(s, p, mut v, open) }
                 if s.shows_tools() { tools(s, p, mut v) }
+                if s.outlined && s.drag is .None { outline_list(s, p, mut v) }
+                if s.picker is .Some(k) { asks(s, p, mut v, k) }
             }
         }
     }
@@ -126,7 +128,7 @@ pub fn draw(s: potion.app.State, mut v: ui.View<potion.app.Msg>) {
 
 // ---- small parts
 
-priv fn tool(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, symbol: str, name: str, on: bool, id: i32) {
+pub fn tool(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, symbol: str, name: str, on: bool, id: i32) {
     let st = v.style(ui.Style { radius: 7.0, bg: if on { .Some(p.ink.picked) } else { .Some(ui.Color.clear()) }, hover_bg: .Some(if on { p.ink.picked } else { p.ink.hover }), pressed_bg: .Some(p.ink.well) })
     v.row(key, ui.Box { w: .Fixed(34.0), h: .Fixed(30.0), align: .Center, justify: .Center, style: st }) { mut v =>
         v.system_symbol("i", symbol, 20.0, 15.0, 1, ui.IconTint.Color { color: if on { p.ink.text } else { p.ink.soft } })
@@ -135,9 +137,9 @@ priv fn tool(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, symbol: str, name
     v.describe(0, name)
 }
 
-priv fn gap(mut v: ui.View<potion.app.Msg>, key: str, w: f32) { v.spacer(key, .Fixed(w), .Fixed(1.0)) }
+pub fn gap(mut v: ui.View<potion.app.Msg>, key: str, w: f32) { v.spacer(key, .Fixed(w), .Fixed(1.0)) }
 
-priv fn label(mut v: ui.View<potion.app.Msg>, key: str, text: str, w: ui.Sizing, color: ui.Color, pt: f32, face: u8) {
+pub fn label(mut v: ui.View<potion.app.Msg>, key: str, text: str, w: ui.Sizing, color: ui.Color, pt: f32, face: u8) {
     let st = v.style(ui.Style { color: .Some(color), font: ui.Font.sized(pt, face) })
     v.text_box(key, text, w, .Hug, st)
 }
@@ -357,7 +359,7 @@ priv fn tools(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     let (x, y) = s.tools_at()
     v.col("tools", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
         let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 9.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: 0.16 })
-        v.row("panel", ui.Box { w: .Fixed(potion.app.TOOLS_W), h: .Fixed(38.0), align: .Center, style: st, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+        v.row("panel", ui.Box { w: .Fixed(s.tools_w()), h: .Fixed(38.0), align: .Center, style: st, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
             let one = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover), pressed_bg: .Some(p.ink.well) })
             v.row("style", ui.Box { w: .Fixed(118.0), h: .Fixed(30.0), align: .Center, style: one, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 label(mut v, "t", potion.cmd.kind_name(k), .Fill, p.ink.text, 13.5, ui.FACE_MEDIUM)
@@ -372,6 +374,10 @@ priv fn tools(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
             tool(mut v, p, "c", "chevron.left.forwardslash.chevron.right", "Code", s.ed.has_style(potion.doc.CODE), potion.cmd.MONO)
             tool(mut v, p, "todo", "checklist", "To-do list", k is .Todo, potion.cmd.TODO)
             tool(mut v, p, "link", "link", "Link", false, potion.cmd.LINK)
+            if s.is_notion() {
+                tool(mut v, p, "sum", "function", "Equation", false, potion.cmd.SUM)
+                tool(mut v, p, "ink", "paintpalette", "Color", false, potion.cmd.INK_MENU)
+            }
         }
     }
 }
@@ -434,14 +440,17 @@ priv fn page(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
         let y = off - 14.0 - potion.app.ICON
         if icon != "" && y + potion.app.ICON > 0.0 { glyph(s, p, mut v, icon, s.lib.notes[i].table, cx - 2.0, y, potion.app.ICON) }
     }
+    page_adds(s, p, mut v, off)
+    synced(s, p, mut v, cx, off)
     boxes(s, p, mut v, cx, off)
     for b in 0..s.lay.blocks.len() {
         let top = off + s.lay.tops[b]
-        if s.lay.blocks[b].hidden || top > view || top + s.lay.blocks[b].h < 0.0 { continue }
+        if s.lay.blocks[b].hidden || top > view || top + s.lay.blocks[b].h + 30.0 < 0.0 { continue }
         block(s, p, mut v, b, cx, top)
     }
     let live = s.typing && s.focused && !s.frozen()
-    if live && s.blink && s.ed.sel.empty() && !s.ed.blocks[s.ed.sel.caret.b].kind.is_atom() { caret(s, p, mut v, cx, off) }
+    if live && s.blink && s.ed.sel.empty() && s.edit is .None && s.picker is .None && !s.ed.blocks[s.ed.sel.caret.b].kind.is_atom() { caret(s, p, mut v, cx, off) }
+    handles(s, p, mut v)
     scroll_bar(s, p, mut v)
 }
 
@@ -494,7 +503,7 @@ priv fn part(s: potion.app.State, mut v: ui.View<potion.app.Msg>, b: u64, f: pot
     v.measure_text(s.ed.blocks[b].text[f.lo..o], ui.Font.sized(pt, face))
 }
 
-priv fn line_x(s: potion.app.State, mut v: ui.View<potion.app.Msg>, b: u64, ln: potion.layout.Line, o: u64) -> f32 {
+pub fn line_x(s: potion.app.State, mut v: ui.View<potion.app.Msg>, b: u64, ln: potion.layout.Line, o: u64) -> f32 {
     let x: f32 = 0.0
     for k in ln.from..ln.to {
         let f = s.lay.blocks[b].frags[k]
@@ -531,7 +540,7 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
     let folds = s.is_fold(b)
     if folds { mark(mut v, if s.is_open(b) { "arrowtriangle.down.fill" } else { "arrowtriangle.right.fill" }, .Symbol, x - 25.0, top + l.above + (l.line - 16.0) / 2.0, 16.0, p.ink.text) }
     match bl.kind {
-        .Code => fill(mut v, edge, top + 4.0, right - edge, pl.h - 8.0, p.ink.code, 8.0)
+        .Code => { fill(mut v, edge, top + 4.0, right - edge, pl.h - 8.0, p.ink.code, 8.0); code_head(s, p, mut v, b, edge, right, top) }
         .Bullet => { let deep = s.ed.nested(b); write_mid(mut v, if deep % 3 == 1 { "◦" } else if deep % 3 == 2 { "▪" } else { "•" }, edge + 1.0, top + l.above, 20.0, l.line, p.ink.text, 18.0, ui.FACE_BOLD) }
         .Number => write_right(mut v, "${s.ed.number_of(b)}.", edge - 16.0, top + l.above, 36.0, l.line, p.ink.text, l.pt, ui.FACE_REGULAR)
         .Todo => {
@@ -544,6 +553,9 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
             fill(mut v, x, top + pl.h / 2.0, cw, 1.0, p.ink.rule, 0.0)
             return
         }
+        .Math => { math(s, p, mut v, b, x, top, cw, caught || (s.typing && s.ed.sel.empty() && s.ed.sel.caret.b == b)); return }
+        .Toc => { contents(s, p, mut v, b, x, top, cw, caught || (s.typing && s.ed.sel.empty() && s.ed.sel.caret.b == b)); return }
+        .Crumb => { crumb_line(s, p, mut v, b, x, top, cw, caught || (s.typing && s.ed.sel.empty() && s.ed.sel.caret.b == b)); return }
         .Media => { media(s, p, mut v, b, x, top, cw, caught || (s.typing && s.ed.sel.empty() && s.ed.sel.caret.b == b)); return }
         .Page => {
             let on = caught || (s.typing && s.ed.sel.empty() && s.ed.sel.caret.b == b)
@@ -588,15 +600,17 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
             }
             if f.link != 0 && !to_page { shade = shade.with_alpha(0.72) }
             if (f.marks & potion.doc.CODE) != 0 { fill(mut v, fx - 2.0, y + 2.0, f.w + 4.0, l.line - 4.0, p.ink.well, 4.0); if shade == color { shade = p.ink.mono } }
+            if bl.kind is .Code && s.hues.contains(bl.rev) { code_run(s, p, mut v, b, f, fx, y, l.line, pt, face); continue }
             if to_page && face == ui.FACE_REGULAR { face = ui.FACE_MEDIUM }
             write(mut v, t, fx, y, f.w + 6.0, l.line, shade, pt, face)
             // The system has no bold italic by this name, so thicken the italic.
-            if face == potion.layout.FACE_BOLD_ITALIC || face == potion.layout.FACE_SERIF + 4 { write(mut v, t, fx + 0.45, y, f.w + 6.0, l.line, shade, pt, face) }
+            if face == potion.layout.FACE_BOLD_ITALIC { write(mut v, t, fx + 0.45, y, f.w + 6.0, l.line, shade, pt, face) }
             if (f.marks & potion.doc.STRIKE) == 0 && to_page { fill(mut v, fx, y + l.line - 3.0, f.w, 1.0, p.ink.rule, 0.0) }
             else if (f.marks & potion.doc.UNDERLINE) != 0 || f.link != 0 { fill(mut v, fx, y + l.line / 2.0 + pt * 0.48, f.w, 1.0, shade.with_alpha(if f.link != 0 { 0.35 } else { 0.9 }), 0.0) }
             if (f.marks & potion.doc.STRIKE) != 0 { fill(mut v, fx, y + l.line / 2.0 + 0.5, f.w, 1.2, shade, 0.0) }
         }
     }
+    if folds && bl.open && s.ed.tail(b) == b + 1 { bare_toggle(s, p, mut v, b, x, top + pl.h, cw) }
     if bl.text == "" {
         let hint = match bl.kind {
             .Title => "New page"
@@ -606,6 +620,8 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
             .Todo => "To-do"
             .Bullet => "List"
             .Toggle => "Toggle"
+            .Quote => "Empty quote"
+            .Callout => "Type something…"
             .Number => "List"
             .Body => if s.typing && s.ed.sel.empty() && s.ed.sel.caret.b == b && sl.wide > 280.0 { "Write, or press ‘/’ for commands…" } else { "" }
             _ => ""
@@ -627,17 +643,21 @@ priv fn media(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
     let bl = s.ed.blocks[b]
     let h = s.lay.blocks[b].h
     let cut = (try bl.target.find("\x01")).ok() ?? bl.target.len()
-    let m = bl.art ?? potion.doc.Art { kind: "file", name: bl.target[std.num.min(cut + 1, bl.target.len())..].clone() }
+    let m = if bl.art is .Some(_) { s.art_of(b) } else { potion.doc.Art { kind: "file", name: bl.target[std.num.min(cut + 1, bl.target.len())..].clone() } }
+    let shown = s.shown_url(b)
+    let writes = s.edit is .Some(e) && e.at == (potion.app.Spot.Caption { b })
+    if shown == "" && bl.art is .Some(_) && bl.src != "" && !s.net.files.any({ u => u.block == bl.src }) { hollow(p, mut v, m.kind, x, top, cw, h, on || s.zone(s.x, s.y) == (potion.app.Zone.Empty(b))); return }
     if on { fill(mut v, x - 4.0, top, cw + 8.0, h, p.ink.select, 4.0) }
     if m.kind == "image" {
         let (w, tall) = potion.shape.picture(m, cw)
-        let px = x + (cw - w) / 2.0
-        if s.pics.get_view(m.url) is .Some(pic) { picture(mut v, pic, px, top + 6.0, w, tall, 3.0) }
+        let px = if m.align == "left" { x } else if m.align == "right" { x + cw - w } else { x + (cw - w) / 2.0 }
+        if s.pics.get_view(shown) is .Some(pic) { picture(mut v, pic, px, top + 6.0, w, tall, 3.0) }
         else {
             fill(mut v, px, top + 6.0, w, tall, p.ink.code, 3.0)
             mark(mut v, "photo", .Symbol, px + w / 2.0 - 14.0, top + 6.0 + tall / 2.0 - 14.0, 28.0, p.ink.faint)
         }
-        write(mut v, m.note, px, top + tall + 9.0, w, 24.0, p.ink.soft, 13.5, ui.FACE_REGULAR)
+        if s.previews.contains(bl.src) { let at = std.num.max(px + 8.0, 0.0); fill(mut v, at, top + 14.0, 78.0, 22.0, ui.Color.from_rgb(0x1a1a1a, 0.65), 5.0); write_mid(mut v, "Uploading…", at, top + 14.0, 78.0, 22.0, ui.Color.from_rgb(0xffffff, 0.95), 11.5, ui.FACE_REGULAR) }
+        if m.note != "" || writes { caption(s, p, mut v, b, m.note, px, top + tall + 9.0, w) }
         return
     }
     if m.kind == "bookmark" {
@@ -655,19 +675,23 @@ priv fn media(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
         let lx = x + 14.0
         if s.pics.get_view(m.icon) is .Some(pic) { picture(mut v, pic, lx, top + 83.0, 16.0, 16.0, 2.0); lx += 22.0 }
         write(mut v, m.url, lx, top + 82.0, room - (lx - x - 14.0), 18.0, p.ink.text, 12.0, ui.FACE_REGULAR)
+        if m.note != "" || writes { caption(s, p, mut v, b, m.note, x, top + 114.0, cw) }
         return
     }
     let symbol = match m.kind { "video" => "play.rectangle", "audio" => "waveform", "pdf" => "doc.richtext", "maps" => "map", "button" => "cursorarrow.click", "embed" => "rectangle.on.rectangle", "file" => "paperclip", _ => "arrow.up.forward.app" }
-    if !on { fill(mut v, x, top + 3.0, cw, h - 6.0, p.ink.code, 6.0) }
-    mark(mut v, symbol, .Symbol, x + 10.0, top + h / 2.0 - 11.0, 22.0, p.ink.soft)
-    write(mut v, m.name, x + 40.0, top, cw - 50.0, h, p.ink.text, 14.0, ui.FACE_REGULAR)
+    let own = if m.note != "" || writes { h - 26.0 } else { h }
+    if !on { fill(mut v, x, top + 3.0, cw, own - 6.0, p.ink.code, 6.0) }
+    mark(mut v, symbol, .Symbol, x + 10.0, top + own / 2.0 - 11.0, 22.0, p.ink.soft)
+    write(mut v, if m.url == "" && shown == "" { "Uploading ${m.name}…" } else if m.name == "" { m.url } else { m.name }, x + 40.0, top, cw - 50.0, own, p.ink.text, 14.0, ui.FACE_REGULAR)
+    if m.note != "" || writes { caption(s, p, mut v, b, m.note, x, top + own - 2.0, cw) }
 }
 
 /// A database or table in the middle of a page. Editing it opens it.
 priv fn inset(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u64, n: potion.shape.Inset, x: f32, top: f32, w: f32, on: bool) {
     let to = s.ed.blocks[b].target.clone()
     let .Some(d) = s.lib.live.get_view(to) else { return }
-    let .Some(t) = d.table else { return }
+    let .Some(t) = s.grid_of(to) else { return }
+    let _ = d
     let line = potion.grid.LINE
     let y0 = top + n.first()
     let foot = y0 + n.shown.to_f32() * line
@@ -698,7 +722,17 @@ priv fn inset(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
         cx += room
         if n.simple || c + 1 < t.columns.len() { fill(mut v, cx - 1.0, y0 - (if n.headed { potion.grid.HEAD } else { 0.0 }), 1.0, foot - y0 + (if n.headed { potion.grid.HEAD } else { 0.0 }), rule, 0.0) }
     }
-    if n.simple { return }
+    if n.simple {
+        let z = s.zone(s.x, s.y)
+        if z == (potion.app.Zone.MoreRows(b)) || (over && !s.frozen()) { write_mid(mut v, "+", x, foot - 2.0, end, 16.0, p.ink.faint, 14.0, ui.FACE_REGULAR) }
+        if z == (potion.app.Zone.MoreColumns(b)) { fill(mut v, x + end + 3.0, y0 - (if n.headed { potion.grid.HEAD } else { 0.0 }), 12.0, foot - y0 + (if n.headed { potion.grid.HEAD } else { 0.0 }), p.ink.hover, 3.0); write_mid(mut v, "+", x + end + 1.0, (y0 + foot) / 2.0 - 10.0, 16.0, 20.0, p.ink.soft, 14.0, ui.FACE_REGULAR) }
+        if s.edit is .Some(e) && e.at is .In { b: at, r, c } && at == b {
+            let q = s.cell_rect(b, r, c)
+            outline(mut v, q.x - 1.0, q.y - 1.0, q.w + 1.0, q.h + 1.0, p.ink.paper, p.ink.accent, 2.0, 2.0)
+            field(s, p, mut v, e.f, q.x + 10.0, q.y, q.w - 18.0, q.h, ui.Font.sized(14.0, ui.FACE_REGULAR), "", false)
+        }
+        return
+    }
     write(mut v, if n.of > n.shown { "${n.of - n.shown} more" } else { "Open to edit" }, x + 10.0, foot, 240.0, line, p.ink.soft, 13.0, ui.FACE_REGULAR)
     let title = if t.title.trim() != "" { t.title.clone() } else { "Untitled" }
     let icon = s.lib.index(to) is .Some(k) && s.icon_of(k) != ""
@@ -710,6 +744,7 @@ priv fn slash(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, open:
     let (cx, _w) = s.column()
     let b = open.from.b
     let pl = s.lay.blocks[b]
+    if open.found.is_empty() { return }
     let ln = pl.lines[potion.layout.line_of(pl, open.from.o)]
     let x = cx + pl.x + line_x(s, mut v, b, ln, open.from.o) - 8.0
     let under = s.doc_top() - s.scroll + s.lay.tops[b] + ln.y + 26.0
@@ -724,7 +759,9 @@ priv fn slash(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, open:
                 let on = i == open.pick
                 let row = v.style(ui.Style { radius: 7.0, bg: .Some(if on { p.ink.picked } else { ui.Color.clear() }), hover_bg: .Some(if on { p.ink.picked } else { p.ink.hover }) })
                 v.row_at("item", i, ui.Box { w: .Fill, h: .Fixed(40.0), align: .Center, style: row, pad: ui.Insets.xy(8.0, 0.0), gap: 8.0 }) { mut v =>
-                    v.system_symbol("i", open.found[i].symbol, 24.0, 15.0, 1, ui.IconTint.Color { color: if on { p.ink.text } else { p.ink.soft } })
+                    let sym = open.found[i].symbol.clone()
+                    if sym.starts_with("ink:") || potion.emoji.any(sym) { v.stack("i", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v => sign(p, mut v, sym, 2.0, 2.0, 20.0); v.spacer("sp", .Fill, .Fill) } }
+                    else { v.system_symbol("i", sym, 24.0, 15.0, 1, ui.IconTint.Color { color: if on { p.ink.text } else { p.ink.soft } }) }
                     v.col("t", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                         label(mut v, "a", open.found[i].name, .Fill, p.ink.text, 13.0, ui.FACE_MEDIUM)
                         label(mut v, "b", open.found[i].hint, .Fill, p.ink.soft, 11.0, ui.FACE_REGULAR)
@@ -740,7 +777,7 @@ priv fn slash(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, open:
 // ---- databases
 
 /// A line of text being edited, with its caret and selection, scrolled so the caret shows.
-priv fn field(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f: potion.field.Field, x: f32, y: f32, w: f32, h: f32, font: ui.Font, hint: str, right: bool) {
+pub fn field(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, f: potion.field.Field, x: f32, y: f32, w: f32, h: f32, font: ui.Font, hint: str, right: bool) {
     let at = v.measure_text(f.text[0..f.caret], font)
     let all = v.measure_text(f.text, font)
     let shift = if at > w - 4.0 { w - 4.0 - at } else if right && all < w { w - all - 2.0 } else { 0.0 }
@@ -879,7 +916,7 @@ priv fn pill(p: Pen, mut v: ui.View<potion.app.Msg>, name: str, color: u64, x: f
     write(mut v, name, x + 8.0, y, w - 12.0, 21.0, fg, 13.5, ui.FACE_REGULAR)
 }
 
-priv fn cell(p: Pen, mut v: ui.View<potion.app.Msg>, t: potion.table.Table, r: u64, c: u64, x: f32, y: f32, w: f32, h: f32) {
+pub fn cell(p: Pen, mut v: ui.View<potion.app.Msg>, t: potion.table.Table, r: u64, c: u64, x: f32, y: f32, w: f32, h: f32) {
     let text = t.rows[r].cells[c].clone()
     let pad = potion.grid.PAD
     match t.columns[c].kind {

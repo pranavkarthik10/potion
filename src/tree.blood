@@ -866,17 +866,73 @@ pub fn Editor.dress(mut e: Editor, change: |mut potion.notion.Looks|) {
     e.edits += 1
 }
 
-/// A file that has finished uploading, wherever its block is, in undo too.
-pub fn Editor.fill_art(mut e: Editor, src: str, url: str) {
-    for b in mut e.blocks { b.fill(src, url) }
-    for s in mut e.undo { for b in mut s.blocks { b.fill(src, url) } }
-    for s in mut e.redo { for b in mut s.blocks { b.fill(src, url) } }
-    for i in 0..e.blocks.len() { if e.blocks[i].src == src { e.touch(i) } }
+/// A file that has finished uploading. Where its block was waiting for it, in undo too, it is filled in;
+/// a block that showed something else is changed like any other edit.
+pub fn Editor.give_art(mut e: Editor, src: str, art: Art) {
+    let .Some(i) = e.blocks.find_index({ b => b.src == src }) else { e.fill_all(src, art); return }
+    if e.blocks[i].art is .Some(had) && had.url != "" {
+        e.remember(.None)
+        // What was said about the old one stays.
+        e.blocks[i].art = .Some(Art { note: had.note.clone(), align: had.align.clone(), ..art.clone() })
+        e.blocks[i].target = "${art.url}\x01${art.name}"
+    } else { e.fill_all(src, art) }
+    e.touch(i)
+    e.edits += 1
 }
 
-priv fn Block.fill(mut b: Block, src: str, url: str) {
+priv fn Editor.fill_all(mut e: Editor, src: str, art: Art) {
+    for b in mut e.blocks { b.fill(src, art) }
+    for s in mut e.undo { for b in mut s.blocks { b.fill(src, art) } }
+    for s in mut e.redo { for b in mut s.blocks { b.fill(src, art) } }
+}
+
+priv fn Block.fill(mut b: Block, src: str, art: Art) {
     if b.src != src { return }
-    if b.art is .Some(a) { b.art = .Some(Art { url: url.clone(), ..a.clone() }) }
+    if b.art is .Some(a) && a.url == "" { b.art = .Some(Art { url: art.url.clone(), name: art.name.clone(), kind: art.kind.clone(), ..a.clone() }); b.target = "${art.url}\x01${art.name}" }
+}
+
+/// What Notion found out about pictures and bookmarks, which is not an edit. False when more than that
+/// is different in `now`.
+pub fn Editor.take_arts(mut e: Editor, now: [Block], links: [str], look: potion.notion.Looks) -> bool {
+    if e.look != look || print_of(bare(e.blocks), e.links) != print_of(bare(now), links) { return false }
+    for b in now {
+        if b.art is .None { continue }
+        for x in mut e.blocks { x.renew(b) }
+        for s in mut e.undo { for x in mut s.blocks { x.renew(b) } }
+        for s in mut e.redo { for x in mut s.blocks { x.renew(b) } }
+    }
+    for i in 0..e.blocks.len() { if e.blocks[i].kind is .Media { e.touch(i) } }
+    true
+}
+
+/// The same address is the same picture or page, so what is newly known of it is true of older versions too.
+priv fn Block.renew(mut b: Block, from: Block) {
+    if b.src != from.src { return }
+    if b.art is .Some(a) { if from.art is .Some(f) { if a.url == f.url && a.kind == f.kind {
+        b.art = .Some(Art { name: f.name.clone(), about: f.about.clone(), icon: f.icon.clone(), cover: f.cover.clone(), ratio: if a.ratio > 0.01 { a.ratio } else { f.ratio }, w: if a.w > 0.0 { a.w } else { f.w }, ..a.clone() })
+        b.target = from.target.clone()
+    } } }
+}
+
+/// Blocks without what is only known of a picture or bookmark by looking it up.
+priv fn bare(blocks: [Block]) -> Vec<Block> {
+    let out = blocks.to_vec()
+    for b in mut out { if b.art is .Some(a) { b.target = ""; b.art = .Some(Art { kind: a.kind.clone(), url: a.url.clone(), note: a.note.clone(), fill: a.fill, align: a.align.clone() }) } }
+    out
+}
+
+/// A picture uploaded for the page itself.
+pub fn Editor.wear(mut e: Editor, what: str, url: str) {
+    e.dress({ mut k => if what == "cover" { k.cover = url.clone(); k.cover_at = 0.5 } else { k.icon = url.clone() } })
+}
+
+/// Puts blocks from outside before `to`, at `deep`. 
+pub fn Editor.drop_in(mut e: Editor, move blocks: Vec<Block>, to: u64, deep: u64) {
+    e.remember(.None)
+    let k = to
+    for b in move blocks { b.indent += deep; e.place(k, move b); e.touch(k); k += 1 }
+    e.sel = Sel.at(Pos { b: to, o: 0 })
+    e.settle()
 }
 
 /// Types in a plain table. `was` is the table before anyone typed in it, so that Undo can go back to it.

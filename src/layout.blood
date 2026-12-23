@@ -282,6 +282,8 @@ priv fn flow(mut lay: Layout, e: potion.doc.Editor, from: u64, end: u64, top: f3
                 y = flow(mut lay, e, i + 1, next, y) + BOX + BOX_GAP
             } else {
                 if !k.is_hold() { y += lay.blocks[i].h }
+                // Room to say that an open toggle is empty.
+                if e.blocks[i].folds() && e.blocks[i].open && next == i + 1 { y += 30.0 }
                 y = flow(mut lay, e, i + 1, next, y)
             }
         }

@@ -45,6 +45,12 @@ pub struct Net {
     /// Rows opened as pages.
     pub keep: Vec<str> = []
     pub quit_at: i64 = 0
+    /// Files on their way, and bookmarks Notion has yet to look up: page, block, address.
+    pub files: Vec<Upload> = []
+    pub marks: Vec<(str, str, str)> = []
+    sent: u64 = 0
+    /// Everyone who can be mentioned, by id.
+    pub people: Vec<(str, str)> = []
 }
 
 priv const SECOND: i64 = 1_000_000_000
@@ -95,6 +101,7 @@ pub fn save(mut s: potion.app.State, i: u64) needs { std.sys.Fs } {
     let ops: Vec<str> = []
     if x.fresh { ops = potion.push.begin(x, user, now) }
     let p = if x.table is .None { potion.push.page(mut s.net.maker, x, s.ed.blocks, s.ed.links, user, now) } else { potion.push.table(mut s.net.maker, x, s.desk.t, user, now) }
+    if x.table is .None && id == s.open { potion.push.dress(mut p, s.ed.look, now) }
     for o in p.ops { ops.push(o.clone()) }
     let next = p.item.clone()
     next.fresh = false
@@ -106,7 +113,9 @@ pub fn save(mut s: potion.app.State, i: u64) needs { std.sys.Fs } {
     let _ = s.net.hoped.put(id.clone(), next.print)
     s.lib.notes[i].seen_at = 1
     s.lib.put_live(move next)
+    let page = x.table is .None && id == s.open
     send(mut s, id, space, move ops)
+    if page { save_grids(mut s, now) }
 }
 
 priv fn post(name: str, body: str, tag: str) -> bool needs { potion.mac.Mac } { potion.mac.Mac.notion_post(name, body, tag) }
@@ -120,6 +129,8 @@ pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
         s.net.busy = post("saveTransactionsFanout", potion.push.envelope(t.request, t.id, t.space, t.ops), "save")
     }
     if s.net.busy || !s.net.out.is_empty() { return }
+    pump_marks(mut s)
+    pump_files(mut s)
     if !s.net.touched.is_empty() && !s.net.syncing && now >= s.net.sync_at {
         let each: Vec<str> = []
         for (table, id, space) in s.net.touched { each.push("{\"pointer\":{\"table\":${q(table)},\"id\":${q(id)},\"spaceId\":${q(space)}},\"version\":-1}") }
@@ -302,6 +313,9 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.mac.Mac, std.sy
         s.net.stale = true
         find_pages(s)
     } else if tag == "save" { saved(mut s, code, body) }
+    else if tag.starts_with("upload ") { told_where(mut s, count(tag[7..]), code, body) }
+    else if tag.starts_with("put ") { told_done(mut s, count(tag[4..]), code) }
+    else if tag.starts_with("mark ") { let at = (try tag.find_from(" ", 5)).ok() ?? tag.len(); if good && at < tag.len() { let b = tag[5..at].clone(); let sp = tag[at + 1..].clone(); marked(mut s, b, sp) } }
     else if tag == "sync" {
         s.net.syncing = false
         if !good { s.net.sync_at = s.now.ns + 3 * SECOND; return }
@@ -338,6 +352,8 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.mac.Mac, std.sy
     }
 }
 
+priv fn count(t: str) -> u64 { ((try std.num.parse_f64(t)).ok() ?? 0.0).to_u64() }
+
 priv fn settled(s: potion.app.State) -> bool {
     let items = potion.notion.gather(s.net.local, s.net.over, s.net.keep).items
     for x in items { if s.net.hoped.lookup(x.id) is .Some(p) { if p != x.print { return false } } }
@@ -346,12 +362,14 @@ priv fn settled(s: potion.app.State) -> bool {
 
 /// Whether the notes can be brought up to date without getting in the way of an edit.
 pub fn calm(s: potion.app.State) -> bool {
-    s.net.stale && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.dirty && s.edit is .None && s.slash is .None && s.composing == 0 && s.drag == potion.app.Drag.None
+    s.net.stale && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.dirty && s.edit is .None && s.slash is .None && s.picker is .None && s.composing == 0 && s.drag == potion.app.Drag.None
 }
 
 pub fn fresh_items(mut s: potion.app.State) -> Vec<str> {
     s.net.stale = false
-    let changed = s.lib.set_live(potion.notion.gather(s.net.local, s.net.over, s.net.keep).items)
+    let all = potion.notion.gather(s.net.local, s.net.over, s.net.keep)
+    s.net.people = all.people.clone()
+    let changed = s.lib.set_live(all.items)
     for m in mut s.lib.notes { if m.notion { if s.lib.live.lookup(m.id) is .Some(x) { m.pinned = s.net.stars.contains(x.block.id) } } }
     changed
 }

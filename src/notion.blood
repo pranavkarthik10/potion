@@ -52,6 +52,8 @@ pub struct Node {
     pub wire: str = ""
     /// Deleted along with the block around it, which still lists it.
     pub inside: bool = false
+    /// Moved to another page, which lists it now.
+    pub away: bool = false
     /// What it was when it was deleted.
     pub was: Option<potion.doc.Block> = .None
 }
@@ -114,6 +116,8 @@ pub struct Haul {
     pub left: u64 = 0
     /// Rows that could not be understood at all.
     pub bad: u64 = 0
+    /// Everyone this Mac knows of in Notion, by id.
+    pub people: Vec<(str, str)> = []
 }
 
 struct Index {
@@ -346,6 +350,8 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
     let h = Haul {}
     let ix = index(text, over, mut h.bad)
     ix.keep = keep.to_vec()
+    for id in ix.users.keys() { if ix.users.lookup(id) is .Some(i) { if ix.recs[i].name.trim() != "" { h.people.push((id.clone(), ix.recs[i].name.clone())) } } }
+    h.people.sort_by({ a, b => std.text.cmp(a.1, b.1) })
     for i in 0..ix.recs.len() {
         let r = ix.recs[i].clone()
         let own = if r.t == "b" { ix.blocks.lookup(r.id) } else if r.t == "c" { ix.colls.lookup(r.id) } else { Option<u64>.None }
@@ -382,7 +388,7 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
 }
 
 /// Grid or board is this app's own choice, so it is left out.
-pub fn Item.printed(x: Item) -> u64 { if x.table is .Some(t) { std.hash.xxh64(std.json.encode(potion.table.Table { look: .Grid, ..t.clone() }), 7) } else { std.hash.xxh64("${potion.doc.print_of(x.blocks, x.links)} ${x.look.icon} ${x.look.cover} ${x.look.cover_at} ${x.look.wide} ${x.look.small} ${x.look.font}", 7) } }
+pub fn Item.printed(x: Item) -> u64 { if x.table is .Some(t) { std.hash.xxh64(std.json.encode(potion.table.Table { look: .Grid, ..t.clone() }), 7) } else { std.hash.xxh64("${potion.doc.print_of(x.blocks, x.links)} ${x.look.icon} ${x.look.cover} ${if x.look.cover == "" { 0.0 } else { x.look.cover_at }} ${x.look.wide} ${x.look.small} ${x.look.font}", 7) } }
 
 // ---- text
 
@@ -391,7 +397,7 @@ pub fn Item.printed(x: Item) -> u64 { if x.table is .Some(t) { std.hash.xxh64(st
 struct Piece { text: str, marks: u8 = 0, url: str = "", extra: str = "" }
 
 /// The 32 hex digits that end a Notion address, as an id with its dashes.
-priv fn id_in(url: str) -> str {
+pub fn id_in(url: str) -> str {
     let end = (try url.find("?")).ok() ?? (try url.find("#")).ok() ?? url.len()
     let hex: str = ""
     let i = end

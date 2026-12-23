@@ -141,8 +141,8 @@ pub fn fonts(mut r: ui.app.Runner<ui.app.Main, potion.app.Msg>) needs { ui.Windo
     r.font(potion.layout.FACE_ITALIC, ".AppleSystemUIFontItalic", 0)
     r.font(potion.layout.FACE_BOLD_ITALIC, ".AppleSystemUIFontItalic", 0)
     // In the order `potion.layout` counts them.
-    let serif: [str; 5] = [".NewYork-Regular", ".NewYork-Semibold", ".NewYork-Bold", ".NewYork-RegularItalic", ".NewYork-RegularItalic"]
-    let fixed: [str; 5] = [".SFNSMono-Regular", ".SFNSMono-Semibold", ".SFNSMono-Bold", ".SFNSMono-RegularItalic", ".SFNSMono-BoldItalic"]
+    let serif: [str; 5] = ["Georgia", "Georgia-Bold", "Georgia-Bold", "Georgia-Italic", "Georgia-BoldItalic"]
+    let fixed: [str; 5] = ["Menlo-Regular", "Menlo-Bold", "Menlo-Bold", "Menlo-Italic", "Menlo-BoldItalic"]
     for i in 0..5u8 {
         r.font(potion.layout.FACE_SERIF + i, serif[i.to_u64()], 0)
         r.font(potion.layout.FACE_FIXED + i, fixed[i.to_u64()], 0)

@@ -732,7 +732,7 @@ pub fn print_of(blocks: [Block], links: [str]) -> u64 {
         // A callout whose own words are gone is read back as only a holder.
         let kind = if b.kind is .Callout && b.text == "" && i + 1 < blocks.len() && blocks[i + 1].indent > b.indent { Kind.Box } else { b.kind }
         out.push("\x02$kind ${b.indent} ${b.done} ${b.src} ${b.target} ${b.at} ${b.tone} ${b.icon} ${b.fold} ${b.share}\x02${b.text}")
-        if b.art is .Some(a) { out.push("\x02${a.kind} ${a.url} ${a.note} ${a.about} ${a.w} ${a.ratio} ${a.fill} ${a.align}") }
+        if b.art is .Some(a) { out.push("\x02${a.kind} ${a.url} ${a.name} ${a.note} ${a.about} ${a.icon} ${a.cover} ${a.w} ${a.ratio} ${a.fill} ${a.align}") }
         // Neighbours that look alike are one run, however they came to be.
         let last: str = ""
         let len: u64 = 0
