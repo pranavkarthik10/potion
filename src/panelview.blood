@@ -1,0 +1,46 @@
+/// Draws the properties at the top of a row's page.
+namespace potion.view
+
+priv fn panel(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, cx: f32, cw: f32) {
+    if !s.panel.is_on() || s.lay.blocks.is_empty() { return }
+    let .Some(d) = s.lib.live.get_view(s.panel.db) else { return }
+    let .Some(t) = d.table else { return }
+    let r = s.panel.r
+    let top = potion.panel.top(s)
+    if r >= t.rows.len() || top > s.body_h() || top + s.panel.h < 0.0 { return }
+    let over = potion.panel.hit(s, s.x, s.y)
+    let name = potion.panel.NAME
+    let line = potion.panel.LINE
+    let foot = top + 4.0
+    for i in 0..s.panel.props.len() {
+        let k = s.panel.props[i].clone()
+        let y = top + k.y
+        foot = y + k.h
+        if y > s.body_h() || foot < 0.0 || k.c >= t.columns.len() { continue }
+        let c: view potion.table.Column = t.columns[k.c]
+        let x = cx + name
+        if over == potion.panel.Hit.Name(i) { fill(mut v, cx - 6.0, y + 2.0, name - 4.0, line - 4.0, p.ink.hover, 5.0) }
+        let _ = line_in(mut v, c.name, cx + 22.0, y, name - 36.0, line, p.ink.soft, 14.0, ui.FACE_REGULAR)
+        if editing(s, .Prop(k.c)) {
+            outline(mut v, x, y + 1.0, cw - name, line - 2.0, p.ink.paper, p.ink.accent, 2.0, 5.0)
+            if s.edit is .Some(e) { field(s, p, mut v, e.f, x + potion.grid.PAD, y, cw - name - 20.0, line, ui.Font.sized(14.0, ui.FACE_REGULAR), "", false) }
+        } else {
+            if over == potion.panel.Hit.Value(i) { fill(mut v, x, y + 2.0, cw - name, k.h - 4.0, p.ink.hover, 5.0) }
+            if t.rows[r].cells[k.c] == "" && potion.props.wire(c) != "checkbox" && c.wire != "button" { write(mut v, "Empty", x + potion.grid.PAD, y, 100.0, line, p.ink.faint, 14.0, ui.FACE_REGULAR) }
+            else if k.words.len() > 1 { for n in 0..k.words.len() { write(mut v, k.words[n], x + potion.grid.PAD, y + 6.0 + n.to_f32() * 21.0, cw - name - 12.0, 21.0, p.ink.text, 14.0, ui.FACE_REGULAR) } }
+            else { value(s, p, mut v, t, r, k.c, x, y, cw - name, line, true) }
+        }
+        mark(mut v, potion.props.symbol(potion.props.wire(c)), .Symbol, cx - 1.0, y + (line - 17.0) / 2.0, 17.0, p.ink.soft)
+    }
+    if s.panel.more > 0 {
+        if over is .More { fill(mut v, cx - 6.0, foot + 2.0, 190.0, line - 4.0, p.ink.hover, 5.0) }
+        let n = s.panel.more
+        write(mut v, if s.panel.open { "Hide $n ${if n == 1 { "property" } else { "properties" }}" } else { "$n more ${if n == 1 { "property" } else { "properties" }}" }, cx + 22.0, foot, 180.0, line, p.ink.soft, 14.0, ui.FACE_REGULAR)
+        mark(mut v, if s.panel.open { "chevron.up" } else { "chevron.down" }, .Symbol, cx - 1.0, foot + 8.5, 17.0, p.ink.soft)
+        foot += line
+    }
+    if over is .Add { fill(mut v, cx - 6.0, foot + 2.0, 190.0, line - 4.0, p.ink.hover, 5.0) }
+    write(mut v, "Add a property", cx + 22.0, foot, 180.0, line, p.ink.soft, 14.0, ui.FACE_REGULAR)
+    mark(mut v, "plus", .Symbol, cx - 1.0, foot + 8.5, 17.0, p.ink.soft)
+    fill(mut v, cx, foot + line + 10.0, cw, 1.0, p.ink.rule, 0.0)
+}

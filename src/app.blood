@@ -30,6 +30,7 @@ pub enum Msg {
     FindKey { down: bool }
     ClearFind
     Menu { ev: ui.InputEvent }
+    Pop { ev: ui.InputEvent }
     Cmd { id: i32 }
     Dismiss
     Tick
@@ -50,6 +51,8 @@ pub enum Drag {
     Thumb { grab: f32 }
     Cells
     Column { c: u64, from: f32, width: u64 }
+    /// A column's name, pressed and perhaps on its way to just before column `to`.
+    Name { c: u64, from: f32, to: Option<u64> }
     Card { row: u64, dx: f32, dy: f32, moved: bool }
 }
 
@@ -64,7 +67,7 @@ pub fn Slash.from_row(m: Slash) -> u64 {
 }
 
 @derive(Copy, Eq)
-pub enum Spot { Title, Head(u64), Cell { r: u64, c: u64 } }
+pub enum Spot { Title, Head(u64), Cell { r: u64, c: u64 }, Prop(u64) }
 
 pub struct Edit { pub at: Spot, pub f: potion.field.Field }
 
@@ -136,6 +139,15 @@ pub struct State {
     pub cards: Vec<Card> = []
     pub lanes: Vec<Lane> = []
     pub over_lane: Option<u64> = .None
+    /// What the line under the table says for each column.
+    pub sums: Vec<str> = []
+
+    /// The list or calendar that is open over the page, and a row's properties at the top of its page.
+    pub pop: Option<potion.pop.Pop> = .None
+    pub panel: potion.panel.Panel = potion.panel.Panel {}
+    /// Changes made to a database that isn't the open page, for Undo.
+    pub past: Vec<potion.base.Past> = []
+    pub ahead: Vec<potion.base.Past> = []
 }
 
 priv fn first() -> (u64, u64) { (0, 0) }
@@ -326,21 +338,29 @@ pub fn clamp(x: f32, hi: f32) -> f32 { std.num.max(std.num.min(x, hi), 0.0) }
 pub fn State.arrange(mut s: State) needs { potion.layout.Metrics } {
     if s.open == "" { return }
     if s.is_table() {
-        if s.desk.t.look is .Board { potion.grid.deal(mut s) }
+        if s.desk.t.look is .Board { potion.grid.deal(mut s) } else { potion.grid.sum_up(mut s) }
         s.sx = clamp(s.sx, potion.grid.width(s) - s.body_w())
     } else {
         let (_x, w) = s.column()
         let insets = Map.new<str, potion.shape.Inset>()
         for b in 0..s.ed.blocks.len() { if s.inset(b) is .Some(n) { let _ = insets.put(s.ed.blocks[b].src.clone(), n) } }
         let x = s.lib.live.get_view(s.open)
-        potion.layout.update_in(mut s.lay, s.ed, w, potion.shape.slots(s.ed, x, s.opened, insets, w))
+        potion.panel.arrange(mut s, w)
+        potion.layout.update_in(mut s.lay, s.ed, w, s.slots(x, insets, w))
         // The caret is never left inside a closed toggle.
         if s.lay.blocks[s.ed.sel.caret.b].hidden {
             if x is .Some(item) { for f in potion.shape.folds_around(item, s.ed.blocks[s.ed.sel.caret.b].src) { let _ = s.opened.put(f.clone(), true) } }
-            potion.layout.update_in(mut s.lay, s.ed, w, potion.shape.slots(s.ed, x, s.opened, insets, w))
+            potion.layout.update_in(mut s.lay, s.ed, w, s.slots(x, insets, w))
         }
     }
     s.scroll = clamp(s.scroll, s.content_h() - s.body_h())
+}
+
+/// Where the blocks go, with room under the name for a row's properties.
+priv fn State.slots(s: State, x: Option<view potion.notion.Item>, insets: Map<str, potion.shape.Inset>, w: f32) -> Vec<potion.layout.Slot> {
+    let out = potion.shape.slots(s.ed, x, s.opened, insets, w)
+    if s.panel.is_on() && !out.is_empty() { out[0].below += s.panel.h }
+    out
 }
 
 /// Scrolls just enough to show the caret.
@@ -407,6 +427,7 @@ pub fn State.leave(mut s: State) needs { std.sys.Fs } {
         if m.seen_at == 0 && !s.dirty && m.words.trim() == "" && m.links.is_empty() { let _ = s.lib.live.remove(m.id); let _ = try s.lib.notes.remove(i) }
     }
     s.slash = .None
+    s.pop = .None
     s.composing = 0
     s.drag = .None
     s.edit = .None
@@ -420,7 +441,10 @@ priv fn State.finish_edit_quietly(mut s: State) needs { std.sys.Fs } {
 
 pub fn State.show(mut s: State, id: str) needs { potion.layout.Metrics, std.sys.Fs } {
     if id == s.open { return }
+    potion.pop.close(mut s)
     s.leave()
+    s.past.clear()
+    s.ahead.clear()
     // A note that would not save stays open, so its text is not lost.
     if s.dirty { s.list(); return }
     s.open = ""
@@ -652,6 +676,9 @@ priv fn State.follow_notion(mut s: State) needs { potion.mac.Mac, std.sys.Fs } {
 priv fn State.catch_up(mut s: State) needs { potion.layout.Metrics, std.sys.Fs } {
     if !potion.sync.calm(s) { return }
     let changed = potion.sync.fresh_items(mut s)
+    // An older version of a table that has changed since would undo what others did too.
+    s.past.retain({ p => !changed.contains(p.db) })
+    s.ahead.retain({ p => !changed.contains(p.db) })
     if changed.contains(s.open) {
         // Keep the reader's place while the words change around it.
         let id = s.open.clone()
@@ -670,6 +697,7 @@ priv fn State.catch_up(mut s: State) needs { potion.layout.Metrics, std.sys.Fs }
         }
         else { s.show_first() }
     }
+    potion.pop.relist(mut s)
     s.list()
     // Colours, icons and columns can change where the words don't.
     s.arrange()
@@ -816,7 +844,8 @@ priv fn State.note_command(mut s: State, id: i32, on: str) needs { potion.layout
     }
 }
 
-pub fn State.undo(mut s: State, back: bool) needs { potion.mac.Mac } {
+pub fn State.undo(mut s: State, back: bool) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if !s.is_table() && potion.base.undo(mut s, back) { s.arrange(); return }
     let did = if s.is_table() { if back { s.desk.undo_once() } else { s.desk.redo_once() } } else { if back { s.ed.undo_once() } else { s.ed.redo_once() } }
     if !did { potion.mac.Mac.beep() }
     potion.grid.keep_inside(mut s)
@@ -843,6 +872,8 @@ priv fn State.edit_link(mut s: State) needs { potion.mac.Mac } {
 pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
     needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     s.goal = .None
+    if potion.pop.command(mut s, id) { return }
+    if !s.is_table() && s.edit is .Some(_) { if potion.grid.edit_command(mut s, id) { return }; potion.grid.commit(mut s) }
     match id {
         potion.cmd.NEW => s.make(false, mut c)
         potion.cmd.NEW_TABLE => s.make(true, mut c)
@@ -1190,6 +1221,8 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
         }
     }
     if s.is_table() { potion.grid.down(mut s, ev, right, clicks, mut c); return }
+    if !right && potion.panel.down(mut s, ev, clicks) { return }
+    potion.grid.commit(mut s)
     s.end_composing()
     if right {
         if s.on_page(ev.x, ev.y) is .None {
@@ -1272,6 +1305,7 @@ priv fn State.body_move(mut s: State, ev: ui.InputEvent) needs { potion.layout.M
         _ => {}
     }
     if s.is_table() { potion.grid.moved(mut s, ev); return }
+    if !(potion.panel.hit(s, ev.x, ev.y) is .None) { s.cursor = .Pointer; return }
     let hand = !(s.on_tick(ev.x, ev.y) is .None) || !(s.on_fold(ev.x, ev.y) is .None) || !(s.on_page(ev.x, ev.y) is .None) || s.on_link(ev.x, ev.y) != ""
     s.cursor = if hand { .Pointer } else if s.open == "" || ev.x > s.body_w() - 14.0 { .Default } else { .Text }
 }
@@ -1289,7 +1323,8 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
         .Blur => {
             s.typing = false
             s.slash = .None
-            if s.is_table() { potion.grid.commit(mut s) }
+            potion.pop.close(mut s)
+            potion.grid.commit(mut s)
             return
         }
         .Cancel => { s.drag = .None; s.over_lane = .None; return }
@@ -1298,6 +1333,17 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
     }
     if s.open == "" { return }
     s.blink = true
+    if s.pop is .Some(_) {
+        match ev.kind {
+            // A click beside it only closes it.
+            .Down { .. } => potion.pop.close(mut s)
+            .Up { .. } => s.drag = .None
+            .Key { key, .. } if key is .Char { .. } && ev.mods.cmd => { potion.grid.shortcut(mut s, ev, mut c) }
+            _ => potion.pop.keyed(mut s, ev, mut c)
+        }
+        s.arrange()
+        return
+    }
     let edits = s.ed.edits
     match ev.kind {
         .Down { button, clicks } => { s.body_down(ev, !(button is .Left), clicks, mut c); s.arrange(); return }
@@ -1318,7 +1364,7 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
         }
         _ => {}
     }
-    if s.is_table() { potion.grid.keyed(mut s, ev, mut c); s.arrange(); return }
+    if s.is_table() || s.edit is .Some(_) { potion.grid.keyed(mut s, ev, mut c); s.arrange(); return }
     match ev.kind {
         .Text { text } => {
             if s.frozen() { potion.mac.Mac.beep(); return }
@@ -1463,6 +1509,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
     needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     s.now = potion.when.now()
     s.net.over.now = s.now
+    if s.pop is .Some(_) && m is .Cmd { .. } | .Open { .. } { potion.pop.close(mut s) }
     match move m {
         .Started => {
             s.hear_notion()
@@ -1483,10 +1530,11 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             s.arrange()
             s.list()
         }
-        .Side { ev } => { s.sidebar(ev, mut c); if !(ev.kind is .Move) { s.arrange() } }
+        .Pop { ev } => { potion.pop.pointed(mut s, ev, mut c); if !(ev.kind is .Move | .Leave) { s.arrange() } }
+        .Side { ev } => { if ev.kind is .Down { .. } { potion.pop.close(mut s) }; s.sidebar(ev, mut c); if !(ev.kind is .Move) { s.arrange() } }
         .Body { ev } => { s.body(ev, mut c) }
         .Bar { ev } => { s.toolbar(ev, mut c) }
-        .Head { ev } => { s.head(ev, mut c); s.arrange() }
+        .Head { ev } => { if ev.kind is .Down { .. } { potion.pop.close(mut s) }; s.head(ev, mut c); s.arrange() }
         .Open { id } => { s.show(id); s.focus_body(mut c) }
         .Find { change } => {
             s.finding = true

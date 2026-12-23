@@ -27,7 +27,7 @@ priv const M_KIND: i32 = 100
 priv const M_OPTION: i32 = 1000
 
 @derive(Copy, Eq)
-pub enum Hit { None, Head(u64), Edge(u64), AddColumn, Gutter(u64), Cell { r: u64, c: u64 }, Open(u64), AddRow, Card(u64), LaneAdd(u64) }
+pub enum Hit { None, Head(u64), Edge(u64), AddColumn, Gutter(u64), Cell { r: u64, c: u64 }, Open(u64), AddRow, Sum(u64), Card(u64), LaneAdd(u64) }
 
 pub fn kinds() -> Vec<potion.table.ColKind> { [.Text, .Number, .Select, .Check, .Date] }
 
@@ -48,7 +48,7 @@ pub fn width(s: potion.app.State) -> f32 {
     w
 }
 
-pub fn height(s: potion.app.State) -> f32 { HEAD + (s.desk.t.rows.len() + 1).to_f32() * LINE + 60.0 }
+pub fn height(s: potion.app.State) -> f32 { HEAD + (s.desk.t.rows.len() + 2).to_f32() * LINE + 60.0 }
 
 /// Left edge of a column, as scrolled.
 pub fn col_x(s: potion.app.State, c: u64) -> f32 {
@@ -76,6 +76,7 @@ pub fn hit(s: potion.app.State, x: f32, y: f32) -> Hit {
     let col: Option<u64> = .None
     for c in 0..n {
         let w = s.desk.t.columns[c].wide()
+        if s.desk.t.columns[c].hidden { continue }
         if y < HEAD && x > left + w - 5.0 && x < left + w + 5.0 && x > GUT { return .Edge(c) }
         if x >= left && x < left + w && x >= GUT { col = .Some(c); break }
         left += w
@@ -85,7 +86,7 @@ pub fn hit(s: potion.app.State, x: f32, y: f32) -> Hit {
     }
     let r = ((y - HEAD + s.scroll) / LINE).to_u64()
     if r == s.desk.t.rows.len() { return .AddRow }
-    if r > s.desk.t.rows.len() { return .None }
+    if r > s.desk.t.rows.len() { return match col { .Some(c) if r == s.desk.t.rows.len() + 1 => .Sum(c), _ => .None } }
     if x < GUT { return .Gutter(r) }
     let .Some(c) = col else { return .None }
     if c == 0 && x > left + s.desk.t.columns[0].wide() - 30.0 { return .Open(r) }
@@ -158,11 +159,25 @@ pub fn shown(t: potion.table.Table, r: u64, c: u64) -> str {
     }
 }
 
+/// Works out the line under the table.
+pub fn sum_up(mut s: potion.app.State) {
+    let out: Vec<str> = []
+    for c in 0..s.desk.t.columns.len() {
+        let id = s.desk.t.columns[c].calc.clone()
+        if id == "" || s.desk.t.columns[c].hidden { out.push(""); continue }
+        let cells: Vec<str> = []
+        for r in s.desk.t.rows { cells.push(r.cells[c].clone()) }
+        out.push(potion.props.calc(s.desk.t.columns[c], cells, id, s.now))
+    }
+    s.sums = move out
+}
+
 // ---- changing cells
 
 /// Stores typed text where it was typed.
-pub fn store(mut s: potion.app.State, at: potion.app.Spot, text: str) {
+pub fn store(mut s: potion.app.State, at: potion.app.Spot, text: str) needs { std.sys.Fs } {
     match at {
+        .Prop(c) => potion.panel.store(mut s, c, text)
         .Title => if text.trim() != s.desk.t.title { s.desk.mark(); s.desk.t.title = text.trim() }
         .Head(c) => {
             let name = text.trim()
@@ -171,17 +186,35 @@ pub fn store(mut s: potion.app.State, at: potion.app.Spot, text: str) {
         .Cell { r, c } => {
             if r >= s.desk.t.rows.len() || c >= s.desk.t.columns.len() { return }
             let kind = s.desk.t.columns[c].kind
-            if s.desk.t.columns[c].locked { return }
+            if s.desk.t.columns[c].locked || !potion.props.typed(potion.props.wire(s.desk.t.columns[c])) { return }
             // Money is kept as typed digits; only show it with commas.
-            match potion.table.convert(kind, text, s.now) {
+            match fitted(s, c, text) {
                 .Some(v) => if v != s.desk.t.rows[r].cells[c] {
                     s.desk.mark()
-                    if kind is .Select { s.desk.t.ensure_option(c, v) }
+                    know(mut s, c, v)
                     s.desk.t.rows[r].cells[c] = v.clone()
                 }
                 .None => s.notice = if kind is .Date { "“$text” isn’t a date Potion understands. Try 2026-12-22, 12/22 or tomorrow." } else { "“$text” isn’t a number." }
             }
         }
+    }
+}
+
+/// Typed text as a column keeps it, or nothing when it doesn't fit.
+priv fn fitted(s: potion.app.State, c: u64, text: str) -> Option<str> {
+    let k: view potion.table.Column = s.desk.t.columns[c]
+    if k.kind is .Number { return potion.props.number_in(text) }
+    if k.kind is .Date { if text.trim() == "" { return .Some("") }; let cell = potion.props.Moment.of(text.trim()); if (try std.time.parse_date(cell.day)) is .Ok(_) { return .Some(cell.cell()) }; return potion.pop.read_day(text, s.now) }
+    if potion.props.wire(k) == "multi_select" { let all: Vec<str> = []; for x in text.split(",") { let one = x.trim(); if one != "" && !all.contains(one) { all.push(move one) } }; return .Some(potion.props.joined(all)) }
+    potion.table.convert(k.kind, text, s.now)
+}
+
+/// Makes choices for names a column doesn't have yet.
+priv fn know(mut s: potion.app.State, c: u64, cell: str) {
+    match potion.props.wire(s.desk.t.columns[c]) {
+        "multi_select" => for one in potion.props.list(cell) { potion.props.add_choice(mut s.desk.t, c, one) }
+        "select" | "status" => potion.props.add_choice(mut s.desk.t, c, cell)
+        _ => {}
     }
 }
 
@@ -197,73 +230,34 @@ priv fn begin(mut s: potion.app.State, r: u64, c: u64, text: str) {
     s.edit = .Some(potion.app.Edit { at: .Cell { r, c }, f: potion.field.Field.new(text) })
 }
 
-/// Where a menu for a cell goes, in the window.
-priv fn place(s: potion.app.State, r: u64, c: u64) -> (f32, f32) {
-    (s.side_w() + std.num.max(col_x(s, c), GUT), s.top_h() + row_y(s, r) + LINE)
-}
-
 /// Opens whatever edits this cell: typing, a list of choices, a calendar, or just a tick.
 priv fn activate(mut s: potion.app.State, r: u64, c: u64) needs { potion.mac.Mac } {
     let had = s.desk.t.rows[r].cells[c].clone()
-    if s.desk.t.columns[c].locked { potion.mac.Mac.beep(); s.notice = "“${s.desk.t.columns[c].name}” can only be changed in Notion."; return }
+    let wire = potion.props.wire(s.desk.t.columns[c])
+    if wire == "file" { s.notice = "Files can be added in Notion."; return }
+    if wire == "multi_select" || wire == "person" || wire == "relation" { edit_in(mut s, r, c, ""); return }
+    if s.desk.t.columns[c].locked { potion.mac.Mac.beep(); s.notice = if potion.props.kinds().contains(wire) && wire != "button" && wire != "location" { "“${s.desk.t.columns[c].name}” is worked out by itself." } else { "“${s.desk.t.columns[c].name}” can only be changed in Notion." }; return }
     match s.desk.t.columns[c].kind {
         .Text | .Number => begin(mut s, r, c, had)
         .Check => { s.desk.mark(); s.desk.t.rows[r].cells[c] = if had == "1" { "" } else { "1" } }
-        .Select => { let (x, y) = place(s, r, c); choose(mut s, r, c, x, y) }
-        .Date => match potion.mac.Mac.date(had) {
-            .Set(d) => if d != had { s.desk.mark(); s.desk.t.rows[r].cells[c] = d.clone() }
-            .Clear => if had != "" { s.desk.mark(); s.desk.t.rows[r].cells[c] = "" }
-            .Keep => {}
-        }
+        .Select | .Date => edit_in(mut s, r, c, "")
     }
 }
 
-priv fn choose(mut s: potion.app.State, r: u64, c: u64, x: f32, y: f32) needs { potion.mac.Mac } {
-    let had = s.desk.t.rows[r].cells[c].clone()
-    let m: str = ""
-    let id = M_OPTION
-    for o in s.desk.t.columns[c].options {
-        potion.cmd.line(mut m, id, if o.name == had { "c" } else { "" }, "", o.name, "")
-        id += 1
-    }
-    if id != M_OPTION { m.push("-\n") }
-    potion.cmd.line(mut m, M_NEW, "", "", "New Choice…", "plus")
-    if had != "" {
-        potion.cmd.line(mut m, M_NONE, "", "", "Clear", "")
-        potion.cmd.line(mut m, M_RENAME, "", "", "Rename “$had”…", "")
-        potion.cmd.line(mut m, M_REMOVE, "", "", "Delete “$had”…", "")
-    }
-    let got = potion.mac.Mac.menu(m, x, y)
-    match got {
-        0 => {}
-        M_NONE => { s.desk.mark(); s.desk.t.rows[r].cells[c] = "" }
-        M_NEW => if potion.mac.Mac.ask("New Choice", "", "", "Add") is .Some(name) {
-            let n = name.trim()
-            if n != "" { s.desk.mark(); s.desk.t.ensure_option(c, n); s.desk.t.rows[r].cells[c] = n.clone() }
-        }
-        M_RENAME => if potion.mac.Mac.ask("Rename Choice", "Every row with this choice changes too.", had, "Rename") is .Some(name) {
-            let n = name.trim()
-            if n != "" && n != had {
-                if s.desk.t.option_index(c, n) is .Some(_) { s.notice = "There is already a choice called “$n”." }
-                else { s.desk.mark(); s.desk.t.rename_option(c, had, n) }
-            }
-        }
-        M_REMOVE => {
-            let n = s.desk.t.lane(c, had).len()
-            if potion.mac.Mac.confirm("Delete the choice “$had”?", "$n ${if n == 1 { "row uses" } else { "rows use" }} it and will be left blank.", "Delete") {
-                s.desk.mark()
-                s.desk.t.remove_option(c, had)
-            }
-        }
-        _ => {
-            let k = (got - M_OPTION).to_u64()
-            if k < s.desk.t.columns[c].options.len() {
-                let name = s.desk.t.columns[c].options[k].name.clone()
-                if name != had { s.desk.mark(); s.desk.t.rows[r].cells[c] = move name }
-            }
-        }
-    }
+/// Opens the list or calendar for a cell, under it.
+priv fn edit_in(mut s: potion.app.State, r: u64, c: u64, typed: str) needs { potion.mac.Mac } {
+    let x = std.num.max(col_x(s, c), GUT)
+    let y = row_y(s, r)
+    potion.pop.cell(mut s, s.open.clone(), r, c, x, y, LINE, typed)
 }
+
+/// Whether a cell opens a list or a calendar rather than being typed in.
+priv fn picked(s: potion.app.State, c: u64) -> bool {
+    let w = potion.props.wire(s.desk.t.columns[c])
+    w == "select" || w == "multi_select" || w == "status" || w == "person" || w == "relation" || w == "date"
+}
+
+priv fn simple(s: potion.app.State) -> bool { if s.lib.live.get_view(s.open) is .Some(x) { x.simple } else { false } }
 
 /// Adds a row, filled in for a lane of the board when there is one.
 priv fn add_row(mut s: potion.app.State, at: u64, lane: str) {
@@ -286,17 +280,9 @@ priv fn drop_rows(mut s: potion.app.State, lo: u64, hi: u64) {
 
 priv fn head_menu(mut s: potion.app.State, c: u64, x: f32, y: f32) needs { potion.mac.Mac, std.sys.Fs } {
     if s.frozen() { return }
-    let kind = s.desk.t.columns[c].kind
+    if !simple(s) { potion.pop.column(mut s, s.open.clone(), c, x - s.side_w(), 0.0, HEAD); return }
     let m: str = ""
     potion.cmd.line(mut m, M_RENAME, "", "", "Rename", "pencil")
-    // A table inside a page holds only text.
-    let plain = if s.lib.live.get_view(s.open) is .Some(x) { x.simple } else { false }
-    if c > 0 && !plain && !s.desk.t.columns[c].locked {
-        m.push(">Type\n")
-        let id = M_KIND
-        for k in kinds() { potion.cmd.line(mut m, id, if k == kind { "c" } else { "" }, "", kind_name(k), kind_symbol(k)); id += 1 }
-        m.push("<\n")
-    }
     m.push("-\n")
     potion.cmd.line(mut m, M_ASC, "", "", "Sort Ascending", "arrow.up")
     potion.cmd.line(mut m, M_DESC, "", "", "Sort Descending", "arrow.down")
@@ -312,15 +298,7 @@ priv fn head_menu(mut s: potion.app.State, c: u64, x: f32, y: f32) needs { potio
         M_LEFT => new_column(mut s, c)
         M_RIGHT => new_column(mut s, c + 1)
         M_DELETE => { s.desk.mark(); s.desk.t.remove_column(c); keep_inside(mut s) }
-        _ => {
-            let k = (got - M_KIND).to_u64()
-            if k >= kinds().len() { return }
-            let to = kinds()[k]
-            let lost = s.desk.t.set_kind(c, to, s.now, false)
-            if lost > 0 && !potion.mac.Mac.confirm("Change this column to ${kind_name(to)}?", "$lost ${if lost == 1 { "cell doesn’t" } else { "cells don’t" }} fit and will be cleared. You can undo this.", "Change") { return }
-            s.desk.mark()
-            let _ = s.desk.t.set_kind(c, to, s.now, true)
-        }
+        _ => {}
     }
 }
 
@@ -407,9 +385,13 @@ pub fn down(mut s: potion.app.State, ev: ui.InputEvent, right: bool, clicks: u32
     let wy = s.top_h() + ev.y
     let locked = s.frozen()
     match at {
-        .Head(k) => head_menu(mut s, k, s.side_w() + std.num.max(col_x(s, k), GUT), s.top_h() + HEAD)
+        .Head(k) => if right || locked { head_menu(mut s, k, s.side_w() + std.num.max(col_x(s, k), GUT), s.top_h() + HEAD) } else { s.drag = .Name { c: k, from: ev.x, to: .None } }
+        .Sum(k) => if !locked && !simple(s) { let x = std.num.max(col_x(s, k), GUT); let y = row_y(s, s.desk.t.rows.len() + 1); potion.pop.summing(mut s, s.open.clone(), k, x, y, LINE) }
         .Edge(k) => s.drag = .Column { c: k, from: ev.x, width: s.desk.t.columns[k].width }
-        .AddColumn => if !locked { new_column(mut s, s.desk.t.columns.len()) }
+        .AddColumn => if !locked {
+            let n = s.desk.t.columns.len()
+            if simple(s) { new_column(mut s, n) } else { let x = col_x(s, n); potion.pop.adding(mut s, s.open.clone(), n, x, 0.0, HEAD) }
+        }
         .AddRow => if !locked { add_row(mut s, s.desk.t.rows.len(), "") }
         .Gutter(r) => {
             let last = s.desk.t.columns.len() - 1
@@ -429,15 +411,15 @@ pub fn down(mut s: potion.app.State, ev: ui.InputEvent, right: bool, clicks: u32
                 if !locked { row_menu(mut s, r, wx, wy, mut c) }
                 return
             }
-            let again = s.cell == (r, col) && s.mark == (r, col)
             s.cell = (r, col)
             if ev.mods.shift { return }
             s.mark = (r, col)
             let kind = s.desk.t.columns[col].kind
-            let easy = kind is .Select | .Date
             let tick = kind is .Check && ev.x < col_x(s, col) + 34.0
+            let wire = potion.props.wire(s.desk.t.columns[col])
+            if ev.mods.cmd && potion.panel.follow(wire, s.desk.t.rows[r].cells[col]) { return }
             if locked { return }
-            if tick || (clicks == 2 && !easy) || (easy && again && clicks == 1) { activate(mut s, r, col) } else { s.drag = .Cells }
+            if tick || (clicks == 2 && !picked(s, col)) { activate(mut s, r, col) } else { s.drag = .Cells }
         }
         .Card(r) => {
             s.cell = (r, 0)
@@ -478,6 +460,17 @@ pub fn moved(mut s: potion.app.State, ev: ui.InputEvent) {
             if s.desk.t.columns[c].width == was && w.to_u64() != was { s.desk.mark() }
             s.desk.t.columns[c].width = w.to_u64()
         }
+        .Name { c, from, .. } => {
+            if s.frozen() || c == 0 { return }
+            let to: Option<u64> = .None
+            let far = if ev.x > from { ev.x - from } else { from - ev.x }
+            if far > 6.0 {
+                let x = col_x(s, 0)
+                for k in 0..s.desk.t.columns.len() { let w = s.desk.t.columns[k].wide(); if !s.desk.t.columns[k].hidden && ev.x > x + w / 2.0 { to = .Some(k + 1) }; x += w }
+                to = .Some(std.num.max(to ?? 1, 1u64))
+            }
+            s.drag = .Name { c, from, to }
+        }
         .Card { row, dx, dy, moved: was } => {
             if s.frozen() { return }
             let far = was
@@ -488,7 +481,7 @@ pub fn moved(mut s: potion.app.State, ev: ui.InputEvent) {
         _ => {
             s.cursor = match hit(s, ev.x, ev.y) {
                 .Edge(_) => .ResizeEW
-                .Head(_) | .Open(_) | .AddRow | .AddColumn | .Card(_) | .LaneAdd(_) => .Pointer
+                .Head(_) | .Open(_) | .AddRow | .Sum(_) | .AddColumn | .Card(_) | .LaneAdd(_) => .Pointer
                 _ => .Default
             }
         }
@@ -501,6 +494,20 @@ priv fn lane_at(s: potion.app.State, x: f32) -> Option<u64> {
 }
 
 pub fn up(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    // A press on one cell opens what edits it, once it is clear that no others were wanted.
+    if s.drag is .Cells {
+        let (r, col) = s.cell
+        if s.mark == s.cell && !s.frozen() && r < s.desk.t.rows.len() { if picked(s, col) { s.drag = .None; activate(mut s, r, col) } }
+        return
+    }
+    if s.drag is .Name { c: k, to, .. } {
+        s.drag = .None
+        match to {
+            .None => head_menu(mut s, k, s.side_w() + std.num.max(col_x(s, k), GUT), s.top_h() + HEAD)
+            .Some(at) => if at != k && at != k + 1 { s.desk.mark(); potion.props.shift(mut s.desk.t, k, at); s.cell = (s.cell.0, if at > k { at - 1 } else { at }); s.mark = s.cell }
+        }
+        return
+    }
     let .Card { row, moved: far, .. } = s.drag else { return }
     s.drag = .None
     let over = s.over_lane
@@ -534,6 +541,9 @@ priv fn step(mut s: potion.app.State, dr: i64, dc: i64, extend: bool, far: bool)
     let k: i64 = if far { 1000000 } else { 1 }
     let nr = std.num.max(std.num.min(r.to_i64() + dr * k, rows - 1), 0).to_u64()
     let nc = std.num.max(std.num.min(c.to_i64() + dc * k, cols - 1), 0).to_u64()
+    // Hidden columns are stepped over.
+    while nc < s.desk.t.columns.len() - 1 && s.desk.t.columns[nc].hidden && dc >= 0 && !far { nc += 1 }
+    while nc > 0 && s.desk.t.columns[nc].hidden { nc -= 1 }
     s.cell = (nr, nc)
     if !extend { s.mark = (nr, nc) }
     show_cell(mut s)
@@ -587,10 +597,12 @@ priv fn paste(mut s: potion.app.State, text: str) {
         let c = left
         while a <= to && c < s.desk.t.columns.len() {
             let z = std.num.min((try clean.find_from("\t", a)).ok() ?? to, to)
-            match potion.table.convert(s.desk.t.columns[c].kind, clean[a..z], s.now) {
-                .Some(_) if s.desk.t.columns[c].locked => bad += 1
+            while c < s.desk.t.columns.len() && s.desk.t.columns[c].hidden { c += 1 }
+            if c >= s.desk.t.columns.len() { break }
+            match fitted(s, c, clean[a..z]) {
+                .Some(_) if s.desk.t.columns[c].locked || !potion.props.typed(potion.props.wire(s.desk.t.columns[c])) => bad += 1
                 .Some(v) => {
-                    if s.desk.t.columns[c].kind is .Select { s.desk.t.ensure_option(c, v) }
+                    know(mut s, c, v)
                     s.desk.t.rows[r].cells[c] = v.clone()
                 }
                 .None => bad += 1
@@ -632,7 +644,7 @@ pub fn run(mut s: potion.app.State, id: i32, mut c: ui.Cmds<potion.app.Msg>) nee
 }
 
 /// Edit menu commands while typing in a cell.
-priv fn edit_command(mut s: potion.app.State, id: i32) -> bool needs { potion.mac.Mac } {
+pub fn edit_command(mut s: potion.app.State, id: i32) -> bool needs { potion.mac.Mac } {
     let .Some(e) = std.mem.take(mut s.edit) else { return false }
     let f = potion.field.Field { text: e.f.text.clone(), anchor: e.f.anchor, caret: e.f.caret }
     let used = true
@@ -647,7 +659,8 @@ priv fn edit_command(mut s: potion.app.State, id: i32) -> bool needs { potion.ma
     used
 }
 
-pub fn keyed(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+/// A key held with Command, as the Edit menu has it. Says whether it was one.
+pub fn shortcut(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.app.Msg>) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     if ev.kind is .Key { key, .. } && key is .Char { ch } && ev.mods.cmd {
         let id = match ch {
             'z' => if ev.mods.shift { potion.cmd.REDO } else { potion.cmd.UNDO }
@@ -658,8 +671,13 @@ pub fn keyed(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.a
             _ => 0
         }
         if id != 0 { s.run(id, mut c) }
-        return
+        return true
     }
+    false
+}
+
+pub fn keyed(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if shortcut(mut s, ev, mut c) { return }
     if s.edit is .Some(_) { typing(mut s, ev); return }
     if s.desk.t.look is .Board { return }
     let (r, col) = s.cell
@@ -669,7 +687,8 @@ pub fn keyed(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.a
         .Text { text } => {
             if !have || locked { return }
             if s.desk.t.columns[col].kind is .Check { if text == " " { activate(mut s, r, col) }; return }
-            if s.desk.t.columns[col].locked { activate(mut s, r, col); return }
+            if s.desk.t.columns[col].locked || potion.props.wire(s.desk.t.columns[col]) == "file" { activate(mut s, r, col); return }
+            if picked(s, col) { edit_in(mut s, r, col, text); return }
             begin(mut s, r, col, text)
         }
         .Key { key, .. } => match key {
@@ -679,7 +698,7 @@ pub fn keyed(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.a
             .Down => step(mut s, 1, 0, ev.mods.shift, ev.mods.cmd)
             .Tab => step(mut s, 0, if ev.mods.shift { -1 } else { 1 }, false, false)
             .Enter => if have && ev.mods.cmd { s.open_row(r, mut c) } else if have && !locked { activate(mut s, r, col) }
-            .Space => if have && !locked { if s.desk.t.columns[col].kind is .Check { activate(mut s, r, col) } else { begin(mut s, r, col, " ") } }
+            .Space => if have && !locked { if s.desk.t.columns[col].kind is .Check || picked(s, col) || s.desk.t.columns[col].locked { activate(mut s, r, col) } else { begin(mut s, r, col, " ") } }
             .Backspace | .Delete => if !locked { clear(mut s) }
             .Escape => s.mark = s.cell
             _ => {}
@@ -689,39 +708,19 @@ pub fn keyed(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.a
 }
 
 /// Keys while typing in a cell, a column's name or the title.
-priv fn typing(mut s: potion.app.State, ev: ui.InputEvent) needs { std.sys.Fs } {
+priv fn typing(mut s: potion.app.State, ev: ui.InputEvent) needs { potion.layout.Metrics, std.sys.Fs } {
     let .Some(e) = std.mem.take(mut s.edit) else { return }
     let at = e.at
     let f = potion.field.Field { text: e.f.text.clone(), anchor: e.f.anchor, caret: e.f.caret }
     let m = ev.mods
-    let done = false
-    if s.composing > 0 && ev.kind is .Text { .. } | .Composing { .. } {
-        let to = f.caret
-        f.go(to - s.composing, false)
-        f.go(to, true)
-        f.insert("")
-        s.composing = 0
-    }
-    match ev.kind {
-        .Text { text } => f.insert(text)
-        .Composing { text, .. } => { f.insert(text); s.composing = text.len() }
-        .Key { key, .. } => match key {
-            .Left => if m.cmd { f.go(0, m.shift) } else { f.left(m.opt, m.shift) }
-            .Right => if m.cmd { let n = f.text.len(); f.go(n, m.shift) } else { f.right(m.opt, m.shift) }
-            .Home => f.go(0, m.shift)
-            .End => { let n = f.text.len(); f.go(n, m.shift) }
-            .Backspace => if m.cmd { f.go(0, true); f.insert("") } else { f.erase(true, m.opt) }
-            .Delete => f.erase(false, m.opt)
-            .Space => f.insert(" ")
-            .Escape => { s.composing = 0; return }
-            .Enter | .Tab | .Up | .Down => done = true
-            _ => {}
-        }
-        _ => {}
-    }
+    let loose = f.take(ev, s.composing)
+    s.composing = loose ?? 0
+    if ev.kind is .Key { key, .. } && key is .Escape { return }
+    let done = if ev.kind is .Key { key, .. } { key is .Enter | .Tab | .Up | .Down } else { false }
     s.edit = .Some(potion.app.Edit { at, f: move f })
     if !done { return }
     commit(mut s)
+    if at is .Prop(k) && ev.kind is .Key { key, .. } && key is .Tab { s.arrange(); potion.panel.next(mut s, k, m.shift) }
     if !(at is .Cell { .. }) { return }
     if ev.kind is .Key { key, .. } {
         match key {

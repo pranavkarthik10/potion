@@ -1,0 +1,151 @@
+/// The databases behind what is open. Everything that changes one goes through `change`, whether it is
+/// the page on screen, the database a row's page belongs to, or one drawn inside a page.
+namespace potion.base
+
+/// A database as it was before a change made from another page, and how many steps of typing came before it.
+pub struct Past { pub db: str, pub depth: u64, pub was: potion.table.Table }
+
+/// A copy of a database's table, as it is on screen. For answering clicks and keys; drawing looks at the table itself.
+pub fn of(s: potion.app.State, db: str) -> Option<potion.table.Table> {
+    if db == s.open && s.is_table() { return .Some(s.desk.t.clone()) }
+    let .Some(x) = s.lib.live.get_view(db) else { return .None }
+    x.table.clone()
+}
+
+/// The database with an id of Notion's, as this app names it.
+pub fn named(s: potion.app.State, raw: str) -> str {
+    let id = potion.notion.note_id(raw)
+    if s.lib.live.get_view(id) is .Some(x) { if !(x.table is .None) && !x.dead { return id } }
+    ""
+}
+
+/// Whether a database can be changed from here.
+pub fn can(s: potion.app.State, db: str) -> bool {
+    if db == s.open { return !s.frozen() }
+    let .Some(x) = s.lib.live.get_view(db) else { return false }
+    potion.sync.on(s) && !x.dead && !x.twice && !(x.table is .None)
+}
+
+/// Changes a database. On screen it is one step of Undo and goes with the next save; elsewhere it goes at once.
+pub fn change(mut s: potion.app.State, db: str, edit: |mut potion.table.Table|) needs { std.sys.Fs } {
+    if !can(s, db) { return }
+    if db == s.open {
+        s.desk.mark()
+        name(mut s.net.maker, mut s.desk.t)
+        edit(mut s.desk.t)
+        potion.grid.keep_inside(mut s)
+        return
+    }
+    let .Some(x) = s.lib.live.lookup(db) else { return }
+    let .Some(t) = x.table.clone() else { return }
+    s.past.push(Past { db: db.clone(), depth: s.ed.depth(), was: t.clone() })
+    s.ahead.clear()
+    name(mut s.net.maker, mut t)
+    edit(mut t)
+    write(mut s, x, t)
+}
+
+/// Values are kept beside a cell by their column's id, so every column needs one.
+priv fn name(mut mk: potion.push.Maker, mut t: potion.table.Table) { for c in mut t.columns { if c.id == "" { c.id = mk.uuid()[0..4].clone() } } }
+
+priv fn write(mut s: potion.app.State, x: potion.notion.Item, t: potion.table.Table) needs { std.sys.Fs } {
+    let user = s.net.user.clone()
+    let p = potion.push.table(mut s.net.maker, x, t, user, s.now.ns / 1_000_000)
+    if p.ops.is_empty() { return }
+    if s.lib.index(x.id) is .Some(i) { s.lib.notes[i].describe_table(t); s.lib.notes[i].updated = s.now.ns }
+    potion.sync.sent(mut s, p.item.clone())
+    potion.sync.send(mut s, x.id, x.space, p.ops.clone())
+    follow(mut s, x.id, true)
+}
+
+/// Undoes or redoes a change made to another database, when that is what was done last.
+pub fn undo(mut s: potion.app.State, back: bool) -> bool needs { std.sys.Fs } {
+    let from = if back { std.mem.take(mut s.past) } else { std.mem.take(mut s.ahead) }
+    let deep = s.ed.depth()
+    let last = from.len()
+    let due = last > 0 && (if back { from[last - 1].depth >= deep } else { from[last - 1].depth <= deep })
+    let one: Option<Past> = if due { from.try_pop() } else { .None }
+    if back { s.past = move from } else { s.ahead = move from }
+    let .Some(p) = one else { return false }
+    let .Some(x) = s.lib.live.lookup(p.db) else { return false }
+    let .Some(t) = x.table.clone() else { return false }
+    let mine = Past { db: p.db.clone(), depth: p.depth, was: t.clone() }
+    if back { s.ahead.push(move mine) } else { s.past.push(move mine) }
+    write(mut s, x, p.was)
+    true
+}
+
+/// After something was written: a row and its page say the same name, and what is worked out is worked out again.
+pub fn follow(mut s: potion.app.State, id: str, table: bool) {
+    if table { name_pages(mut s, id); again(mut s) } else { name_row(mut s, id) }
+    if s.is_table() { potion.grid.sum_up(mut s) }
+}
+
+/// Gives rows' pages the names their rows have now.
+priv fn name_pages(mut s: potion.app.State, db: str) {
+    let .Some(t) = of(s, db) else { return }
+    let todo: Vec<(str, str)> = []
+    for r in t.rows {
+        if r.id == "" { continue }
+        let id = potion.notion.note_id(r.id)
+        if id == s.open { continue }
+        if s.lib.live.get_view(id) is .Some(x) { if !x.blocks.is_empty() { if x.blocks[0].text.trim() != r.cells[0].trim() { todo.push((move id, r.cells[0].clone())) } } }
+    }
+    for (id, name) in todo {
+        let .Some(x) = s.lib.live.lookup(id) else { continue }
+        let b = potion.doc.Block.plain(.Title, name)
+        b.src = x.blocks[0].src.clone()
+        x.blocks[0] = move b
+        x.print = x.printed()
+        if s.lib.index(id) is .Some(i) { s.lib.notes[i].describe(x.blocks) }
+        s.lib.put_live(move x)
+    }
+}
+
+/// Gives a page's row the name the page has now.
+priv fn name_row(mut s: potion.app.State, id: str) {
+    let .Some(x) = s.lib.live.lookup(id) else { return }
+    if x.block.within != "collection" || x.blocks.is_empty() { return }
+    let .Some(d) = s.lib.live.lookup(potion.notion.note_id(x.block.up)) else { return }
+    let .Some(t) = d.table.clone() else { return }
+    let .Some(r) = t.rows.find_index({ y => y.id == x.raw }) else { return }
+    let name = x.blocks[0].text.clone()
+    if t.rows[r].cells[0] == name { return }
+    potion.props.put(mut t, r, 0, [potion.table.Part { shown: name.clone(), json: "[${potion.props.q(name)}]" }])
+    d.table = .Some(move t)
+    d.print = d.printed()
+    s.lib.put_live(move d)
+    again(mut s)
+}
+
+/// Works out rollups and formulas again.
+pub fn again(mut s: potion.app.State) {
+    let any = false
+    for x in s.lib.live.values_view() { if x.table is .Some(t) { if t.columns.any({ c => c.wire == "rollup" || c.wire == "formula" }) { any = true; break } } }
+    if !any { return }
+    let all: Vec<potion.notion.Item> = []
+    for x in s.lib.live.values_view() { if !(x.table is .None) && !x.simple { all.push(x.clone()) } }
+    potion.reckon.settle(mut all, s.now)
+    for x in all {
+        let same = if s.lib.live.get_view(x.id) is .Some(old) { old.print == x.print } else { true }
+        if same { continue }
+        if x.id == s.open && s.is_table() { take_worked(mut s.desk.t, x) }
+        s.lib.put_live(x.clone())
+    }
+}
+
+/// Copies what was worked out onto the table on screen, which may have been changed since.
+priv fn take_worked(mut t: potion.table.Table, x: potion.notion.Item) {
+    let .Some(n) = x.table.clone() else { return }
+    for k in 0..n.columns.len() {
+        if n.columns[k].wire != "rollup" && n.columns[k].wire != "formula" { continue }
+        let .Some(c) = t.columns.find_index({ y => y.id == n.columns[k].id }) else { continue }
+        t.columns[c].kind = n.columns[k].kind
+        t.columns[c].options = n.columns[k].options.clone()
+        t.columns[c].face = n.columns[k].face.clone()
+        for r in 0..t.rows.len() {
+            let .Some(o) = n.rows.find_index({ y => y.id == t.rows[r].id && y.id != "" }) else { continue }
+            potion.props.copy_cell(mut t, r, c, n, o, k)
+        }
+    }
+}

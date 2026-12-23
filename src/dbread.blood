@@ -207,6 +207,7 @@ priv fn read_table(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
         let c = potion.table.Column { name: if p.name != "" { p.name.clone() } else { potion.props.kind_name(p.kind) }, kind: potion.props.kind_of(p.kind), width: if p.width != 0 { p.width } else if at == 0 { 240 } else { 150 }, id: p.id.clone(), wire: p.kind.clone(), locked: !potion.props.writable(p.kind), hidden: !seen && at > 0 }
         if c.kind is .Select || p.kind == "multi_select" { c.options = p.options.clone() }
         c.face = face_of(p.raw)
+        if p.kind == "rollup" || p.kind == "formula" { c.making = potion.props.recipe(p.raw) }
         if shows.find_index({ x => x.0 == p.id }) is .Some(i) { c.shows = shows[i].1.clone() }
         if sums.find_index({ x => x.0 == p.id }) is .Some(i) { c.calc = sums[i].1.clone() }
         t.columns.push(move c)

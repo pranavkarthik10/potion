@@ -293,7 +293,7 @@ pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table,
     rows(mut mk, old, was, mut t, who, now, mut ops)
     if !ops.is_empty() { item.edited = now * 1_000_000 }
     // Said once, when the column was made.
-    for c in mut t.columns { c.making = ""; c.like = "" }
+    for c in mut t.columns { c.like = ""; c.making = if c.wire == "rollup" || c.wire == "formula" { potion.props.recipe(item.defs.lookup(c.id) ?? "") } else { "" } }
     item.table = .Some(move t)
     item.print = item.printed()
     Push { ops: move ops, item: move item }

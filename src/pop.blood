@@ -1,0 +1,609 @@
+/// The list that opens over a page to pick or set something of a database: choices, people, pages,
+/// and everything about a column. The calendar is in `days.blood`, and the drawing in `popview.blood`.
+namespace potion.pop
+
+@derive(Copy, Eq)
+pub enum Want { Pick, Choice, People, Pages, Day, Column, Type, Add, Format, Places, Meter, Tone, DateForm, TimeForm, Calc, Shows, Relate, RollBy, RollOf, RollHow, Formula }
+
+@derive(Copy, Eq)
+pub enum Look { Plain, Chip, Dot, Person, Page, Head, Rule, Swatch, Switch, Note }
+
+/// One line of the list. `more` gives it a button of its own at the end.
+pub struct Line { pub id: str = "", pub name: str = "", pub note: str = "", pub look: Look = .Plain, pub icon: str = "", pub tint: str = "", pub on: bool = false, pub more: str = "" }
+
+pub fn Line.h(l: Line) -> f32 { match l.look { .Head => 26.0, .Rule => 9.0, .Note => 30.0, _ => 30.0 } }
+pub fn Line.live(l: Line) -> bool { !(l.look is .Head | .Rule | .Note) }
+
+pub struct Pop {
+    pub want: Want
+    /// The database, the row by its place and id when it is about one, and the column.
+    pub db: str
+    pub r: Option<u64> = .None
+    pub row: str = ""
+    pub c: u64 = 0
+    /// The choice being changed, or what was picked on the way here.
+    pub which: str = ""
+    pub path: Vec<str> = []
+    /// What it hangs from: a corner in the page, and the height of what is there.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub tall: f32 = 0.0
+    pub f: potion.field.Field = potion.field.Field {}
+    /// What the field is for, or empty when there is none.
+    pub ask: str = ""
+    pub loose: u64 = 0
+    pub lines: Vec<Line> = []
+    pub pick: Option<u64> = .None
+    pub top: f32 = 0.0
+    /// The pointer is on the button at the end of the line.
+    pub side: bool = false
+    /// Opened from a row's page rather than a table.
+    pub page: bool = false
+    pub two: bool = true
+    pub cal: Cal = Cal {}
+}
+
+pub const EDGE: f32 = 6.0
+pub const FIELD: f32 = 42.0
+priv const LIST: f32 = 330.0
+
+pub fn Pop.waits(p: Pop) -> bool { p.want is .Pages | .People }
+pub fn Pop.w(p: Pop) -> f32 { match p.want { .Pages => 330.0, .People => 270.0, .Formula => 440.0, .Day => 248.0, .Format | .Relate | .RollOf => 270.0, _ => 250.0 } }
+pub fn Pop.head_h(p: Pop) -> f32 { if p.ask != "" { FIELD } else { EDGE } }
+pub fn Pop.all_h(p: Pop) -> f32 { let h: f32 = 0.0; for l in p.lines { h += l.h() }; h }
+pub fn Pop.list_h(p: Pop) -> f32 { std.num.min(p.all_h(), LIST) }
+pub fn Pop.h(p: Pop) -> f32 { if p.want is .Day { p.cal_h() } else { p.head_h() + p.list_h() + EDGE } }
+
+/// Where it goes: under what it hangs from, or above when there is no room.
+pub fn at(s: potion.app.State, p: Pop) -> (f32, f32) {
+    let h = p.h()
+    let under = p.y + p.tall + 3.0
+    let most = s.body_h() - 8.0
+    let y = if under + h <= most { under } else if p.y - h - 3.0 >= 4.0 { p.y - h - 3.0 } else { std.num.max(most - h, 4.0) }
+    (std.num.max(std.num.min(p.x, s.body_w() - p.w() - 10.0), 8.0), y)
+}
+
+/// The line at a height inside it.
+pub fn Pop.line_at(p: Pop, y: f32) -> Option<u64> {
+    let top = p.head_h()
+    if y < top || y > top + p.list_h() { return .None }
+    let at = top - p.top
+    for i in 0..p.lines.len() { let h = p.lines[i].h(); if y >= at && y < at + h { return if p.lines[i].live() { .Some(i) } else { .None } }; at += h }
+    .None
+}
+
+// ---- opening
+
+/// Opens the editor for a cell. `x` and `y` are its corner in the page and `tall` its height.
+pub fn cell(mut s: potion.app.State, db: str, r: u64, c: u64, x: f32, y: f32, tall: f32, typed: str) needs { potion.mac.Mac } {
+    let .Some(t) = potion.base.of(s, db) else { return }
+    let want: Want = match potion.props.wire(t.columns[c]) { "select" | "multi_select" | "status" => .Pick, "person" => .People, "relation" => .Pages, "date" => .Day, _ => return }
+    let p = Pop { want, db: db.clone(), r: .Some(r), row: t.rows[r].id.clone(), c, x, y, tall, page: db != s.open }
+    p.f = potion.field.Field.new(typed)
+    begin(mut s, move p)
+}
+
+/// Opens what can be done with a column.
+pub fn column(mut s: potion.app.State, db: str, c: u64, x: f32, y: f32, tall: f32) needs { potion.mac.Mac } {
+    begin(mut s, Pop { want: .Column, db: db.clone(), c, x, y, tall, page: db != s.open })
+}
+
+/// Opens the types a new column can have. It will go before column `at`.
+pub fn adding(mut s: potion.app.State, db: str, at: u64, x: f32, y: f32, tall: f32) needs { potion.mac.Mac } {
+    begin(mut s, Pop { want: .Add, db: db.clone(), c: at, x, y, tall, page: db != s.open })
+}
+
+pub fn summing(mut s: potion.app.State, db: str, c: u64, x: f32, y: f32, tall: f32) needs { potion.mac.Mac } {
+    begin(mut s, Pop { want: .Calc, db: db.clone(), c, x, y, tall })
+}
+
+/// Goes to another list in the same place.
+fn go(mut s: potion.app.State, want: Want) needs { potion.mac.Mac } {
+    let .Some(p) = std.mem.take(mut s.pop) else { return }
+    p.want = want
+    p.f = potion.field.Field {}
+    begin(mut s, move p)
+}
+
+fn begin(mut s: potion.app.State, move p: Pop) needs { potion.mac.Mac } {
+    p.top = 0.0
+    p.loose = 0
+    p.side = false
+    let .Some(t) = potion.base.of(s, p.db) else { return }
+    p.ask = match p.want {
+        .Pick => if p.r is .None { "" } else { "Search or add an option" }
+        .People => "Search for a person", .Pages => "Search for a page", .Type | .Add => "Search types", .Format => "Search formats", .Relate => "Search databases", .Formula => "prop(\"Price\") * 2"
+        .Column | .Choice => "Name", .RollOf => "Search properties", _ => ""
+    }
+    if p.want is .Column { p.f = potion.field.Field.new(t.columns[p.c].name) }
+    if p.want is .Choice { p.f = potion.field.Field.new(p.which) }
+    if p.want is .Formula && p.f.text == "" { p.f = potion.field.Field.new(potion.props.formula_text(p.which, t)) }
+    if p.want is .Day { p.cal = Cal.of(t.rows[p.r ?? 0].cells[p.c], s.now); let typed = p.f.text.clone(); if typed == "" { p.f = potion.field.Field.new(p.cal.said(s.now)); p.f.anchor = 0 } }
+    if p.want is .People { if s.lib.live.lookup(p.db) is .Some(x) { potion.sync.ask_members(mut s, x.space) } }
+    if p.want is .Pages {
+        // Pages that aren't here yet are asked for, and turn up in the list when they come.
+        let there = potion.base.named(s, t.columns[p.c].face.to)
+        if there != "" && there != s.open && !s.net.loaded.contains(there) { s.net.want = there }
+    }
+    p.lines = lines(s, p)
+    p.pick = first(p)
+    s.slash = .None
+    s.pop = .Some(move p)
+}
+
+/// The line Enter would take: what matches first, but nothing until something is typed where Enter means the name is done.
+priv fn first(p: Pop) -> Option<u64> {
+    if p.want is .Column | .Choice | .Formula { return .None }
+    if p.f.text == "" { if p.lines.find_index({ l => l.live() && l.on }) is .Some(i) { if !(p.want is .People | .Pages) { return .Some(i) } } }
+    p.lines.find_index({ l => l.live() })
+}
+
+/// Fills the list in again, after what it is about changed.
+pub fn relist(mut s: potion.app.State) {
+    let .Some(p) = std.mem.take(mut s.pop) else { return }
+    let .Some(t) = potion.base.of(s, p.db) else { return }
+    if p.r is .Some(r) {
+        // Rows may have moved while it was open.
+        if p.row != "" { p.r = t.rows.find_index({ x => x.id == p.row }) }
+        else if r >= t.rows.len() { return }
+        if p.r is .None { return }
+    }
+    if p.c >= t.columns.len() && !(p.want is .Add) { return }
+    p.lines = lines(s, p)
+    if p.pick is .Some(i) { if i >= p.lines.len() || !p.lines[i].live() { p.pick = first(p) } }
+    p.top = potion.app.clamp(p.top, p.all_h() - p.list_h())
+    s.pop = .Some(move p)
+}
+
+// ---- closing
+
+/// Closes it, keeping a name that was typed.
+pub fn close(mut s: potion.app.State) needs { std.sys.Fs } {
+    keep_name(mut s)
+    s.pop = .None
+}
+
+fn keep_name(mut s: potion.app.State) needs { std.sys.Fs } {
+    let .Some(p) = std.mem.take(mut s.pop) else { return }
+    let name = p.f.text.trim()
+    let c = p.c
+    if p.want is .Column && name != "" {
+        let had = if potion.base.of(s, p.db) is .Some(t) { t.columns[c].name.clone() } else { "" }
+        if had != name { potion.base.change(mut s, p.db) { mut t => t.columns[c].name = name.clone() } }
+    }
+    if p.want is .Choice && name != "" && name != p.which {
+        let was = p.which.clone()
+        potion.base.change(mut s, p.db) { mut t => if t.option_index(c, was) is .Some(i) { potion.props.rename_choice(mut t, c, i, name) } }
+        let ok = if potion.base.of(s, p.db) is .Some(t) { t.option_index(c, was) is .None } else { false }
+        if ok { p.which = name.replace(",", "").trim() }
+        p.f = potion.field.Field.new(p.which)
+    }
+    if p.want is .Day { p = day_typed(mut s, move p) }
+    s.pop = .Some(move p)
+}
+
+// ---- keys
+
+/// Takes what is typed while it is open.
+pub fn keyed(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = std.mem.take(mut s.pop) else { return }
+    if ev.kind is .Key { key, .. } {
+        match key {
+            .Escape => return
+            .Up | .Down => {
+                if p.want is .Day { s.pop = .Some(move p); day_move(mut s, if key is .Down { 7 } else { -7 }); return }
+                p.pick = next(p, key is .Down)
+                show(mut p)
+                s.pop = .Some(move p)
+                return
+            }
+            .Enter | .Tab => {
+                let pick = p.pick
+                let day = p.want is .Day
+                let formula = p.want is .Formula && pick is .None
+                s.pop = .Some(move p)
+                if day { day_enter(mut s, key is .Tab); return }
+                if formula { save_formula(mut s); return }
+                if key is .Tab || pick is .None { close(mut s); return }
+                take(mut s, pick ?? 0, false, mut c)
+                return
+            }
+            .Left | .Right if p.want is .Day && p.f.lo() == 0 && p.f.hi() == p.f.text.len() && p.cal.on % 2 == 0 => { s.pop = .Some(move p); day_move(mut s, if key is .Right { 1 } else { -1 }); return }
+            .Backspace if p.f.text == "" && p.ask != "" => { s.pop = .Some(move p); drop_last(mut s); return }
+            _ => {}
+        }
+    }
+    if p.ask == "" && !(p.want is .Day) { s.pop = .Some(move p); return }
+    let had = p.f.text.clone()
+    let loose = p.f.take(ev, p.loose)
+    p.loose = loose ?? 0
+    let typed = p.f.text != had
+    if typed && !(p.want is .Column | .Choice | .Formula | .Day) {
+        p.lines = lines(s, p)
+        p.top = 0.0
+        p.pick = first(p)
+    }
+    s.pop = .Some(move p)
+}
+
+/// Copy, paste and the like go to the field while it is open.
+pub fn command(mut s: potion.app.State, id: i32) -> bool needs { potion.mac.Mac, std.sys.Fs } {
+    if s.pop is .None { return false }
+    if id != potion.cmd.COPY && id != potion.cmd.CUT && id != potion.cmd.PASTE && id != potion.cmd.ALL { close(mut s); return false }
+    let .Some(p) = std.mem.take(mut s.pop) else { return false }
+    match id {
+        potion.cmd.COPY => potion.mac.Mac.copy(p.f.selected())
+        potion.cmd.CUT => { potion.mac.Mac.copy(p.f.selected()); p.f.insert("") }
+        potion.cmd.PASTE => if potion.mac.Mac.paste() is .Some(t) { p.f.insert(t) }
+        _ => { p.f.go(0, false); let n = p.f.text.len(); p.f.go(n, true) }
+    }
+    if !(p.want is .Column | .Choice | .Formula | .Day) { p.lines = lines(s, p); p.pick = first(p) }
+    s.pop = .Some(move p)
+    true
+}
+
+priv fn next(p: Pop, down: bool) -> Option<u64> {
+    let n = p.lines.len()
+    if n == 0 { return .None }
+    let i = match p.pick { .Some(x) => x, .None => if down { n - 1 } else { 0 } }
+    for _ in 0..n { i = if down { (i + 1) % n } else { (i + n - 1) % n }; if p.lines[i].live() { return .Some(i) } }
+    .None
+}
+
+/// Scrolls the list just enough to show the picked line.
+priv fn show(mut p: Pop) {
+    let .Some(k) = p.pick else { return }
+    let y: f32 = 0.0
+    for i in 0..k { y += p.lines[i].h() }
+    if y < p.top { p.top = if k < 2 { 0.0 } else { y } }
+    if y + 30.0 > p.top + p.list_h() { p.top = y + 30.0 - p.list_h() }
+}
+
+/// Backspace with nothing typed takes away the last thing picked.
+priv fn drop_last(mut s: potion.app.State) needs { std.sys.Fs } {
+    let .Some(p) = s.pop else { return }
+    let .Some(r) = p.r else { return }
+    let c = p.c
+    let db = p.db.clone()
+    let want = p.want
+    let .Some(t) = potion.base.of(s, db) else { return }
+    if t.rows[r].cells[c] == "" { return }
+    let status = potion.props.wire(t.columns[c]) == "status"
+    if want is .Pick && !status {
+        potion.base.change(mut s, db) { mut t => let all = potion.props.chosen(t, r, c); let _ = all.try_pop(); t.rows[r].cells[c] = potion.props.joined(all) }
+    }
+    if want is .People | .Pages {
+        let gone = potion.props.things(t, r, c)
+        if gone.try_pop() is .Some(x) { turn(mut s, x) }
+    }
+    relist(mut s)
+}
+
+// ---- the pointer
+
+pub fn pointed(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    s.cursor = .Default
+    let .Some(p) = std.mem.take(mut s.pop) else { return }
+    if p.want is .Day { s.pop = .Some(move p); day_pointed(mut s, ev); if ev.kind is .Down { .. } { s.focus_body(mut c) }; return }
+    let on = p.line_at(ev.y)
+    let side = if on is .Some(i) { p.lines[i].more != "" && ev.x > p.w() - 34.0 } else { false }
+    match ev.kind {
+        .Move => { if !(on is .None) { p.pick = on }; p.side = side; if p.ask != "" && ev.y < FIELD { s.cursor = .Text } else if !(on is .None) { s.cursor = .Pointer } }
+        .Leave => p.side = false
+        .Wheel { dy, .. } => p.top = potion.app.clamp(p.top + dy, p.all_h() - p.list_h())
+        .Down { clicks, .. } => {
+            if p.ask != "" && ev.y < FIELD {
+                if clicks > 1 { p.f.go(0, false); let n = p.f.text.len(); p.f.go(n, true) }
+                else { let o = potion.grid.byte_at(p.f.text, ev.x - 16.0, 14.0, ui.FACE_REGULAR); p.f.go(o, ev.mods.shift) }
+            }
+            s.pop = .Some(move p)
+            if on is .Some(i) { take(mut s, i, side || ev.mods.cmd, mut c) }
+            s.focus_body(mut c)
+            return
+        }
+        _ => {}
+    }
+    s.pop = .Some(move p)
+}
+
+// ---- what a line does
+
+priv fn take(mut s: potion.app.State, i: u64, side: bool, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.pop else { return }
+    if i >= p.lines.len() { return }
+    let id = p.lines[i].id.clone()
+    let k = p.c
+    let db = p.db.clone()
+    match p.want {
+        .Pick => take_choice(mut s, id, side)
+        .Choice => change_choice(mut s, id)
+        .People => {
+            let one: Option<potion.table.Part> = if s.net.people.find_index({ x => x.0 == id }) is .Some(n) { .Some(s.net.people[n].1.clone()) } else { .None }
+            if one is .Some(x) { turn(mut s, x) }
+            again(mut s)
+        }
+        .Pages => {
+            if side { let to = potion.sync.page_of(mut s, id); if to != "" { s.pop = .None; s.show(to); s.focus_body(mut c) }; return }
+            if page_in(s, id) is .Some(x) { turn(mut s, x) }
+            again(mut s)
+        }
+        .Column => about(mut s, id, mut c)
+        .Type | .Add => take_type(mut s, id)
+        .Format => { potion.base.change(mut s, db) { mut t => t.columns[k].face.format = id.clone() }; go(mut s, .Column) }
+        .Places => { potion.base.change(mut s, db) { mut t => t.columns[k].face.places = id.clone() }; go(mut s, .Column) }
+        .DateForm => { potion.base.change(mut s, db) { mut t => t.columns[k].face.date = id.clone() }; go(mut s, .Column) }
+        .TimeForm => { potion.base.change(mut s, db) { mut t => t.columns[k].face.time = id.clone() }; go(mut s, .Column) }
+        .Shows => { potion.base.change(mut s, db) { mut t => t.columns[k].shows = id.clone() }; go(mut s, .Column) }
+        .Calc => { potion.base.change(mut s, db) { mut t => t.columns[k].calc = id.clone() }; s.pop = .None }
+        .Meter => {
+            potion.base.change(mut s, db) { mut t => t.columns[k].face.meter = id.clone(); if id != "" && t.columns[k].face.tint == "" { t.columns[k].face.tint = "green" } }
+            go(mut s, if id == "" { .Column } else { .Tone })
+        }
+        .Tone => { potion.base.change(mut s, db) { mut t => t.columns[k].face.tint = id.clone() }; go(mut s, .Column) }
+        .Relate => {
+            if id == "two" { if s.pop is .Some(q) { let was = q.two; set_two(mut s, !was) }; relist(mut s); return }
+            relate(mut s, id)
+        }
+        .RollBy => { step(mut s, id); go(mut s, .RollOf) }
+        .RollOf => { step(mut s, id); go(mut s, .RollHow) }
+        .RollHow => { step(mut s, id); roll(mut s) }
+        .Formula => { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.f.insert("prop(\"$id\")"); q.pick = .None; s.pop = .Some(move q) }
+        .Day => {}
+    }
+}
+
+priv fn set_two(mut s: potion.app.State, two: bool) { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.two = two; s.pop = .Some(move q) }
+priv fn step(mut s: potion.app.State, id: str) { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.path.push(id.clone()); s.pop = .Some(move q) }
+
+/// Ready for the next thing to be looked for.
+priv fn again(mut s: potion.app.State) {
+    let .Some(p) = std.mem.take(mut s.pop) else { return }
+    p.f = potion.field.Field {}
+    s.pop = .Some(move p)
+    relist(mut s)
+}
+
+// ---- choices
+
+priv fn take_choice(mut s: potion.app.State, id: str, side: bool) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = std.mem.take(mut s.pop) else { return }
+    let c = p.c
+    let row = p.r
+    let db = p.db.clone()
+    if side || row is .None { p.which = id.clone(); s.pop = .Some(move p); go(mut s, .Choice); return }
+    let r = row ?? 0
+    let new = p.f.text.replace(",", "").trim()
+    s.pop = .Some(move p)
+    let name = if id == "+" { move new } else { id.clone() }
+    potion.base.change(mut s, db) { mut t => if id == "+" { potion.props.add_choice(mut t, c, name) }; potion.props.pick(mut t, r, c, name) }
+    let many = if potion.base.of(s, db) is .Some(t) { potion.props.wire(t.columns[c]) == "multi_select" } else { false }
+    if many { again(mut s) } else { s.pop = .None }
+}
+
+priv fn change_choice(mut s: potion.app.State, id: str) needs { potion.mac.Mac, std.sys.Fs } {
+    keep_name(mut s)
+    let .Some(p) = s.pop else { return }
+    let c = p.c
+    let db = p.db.clone()
+    let which = p.which.clone()
+    if id == "back" { go(mut s, .Pick); return }
+    if id == "delete" {
+        let n: u64 = 0
+        if potion.base.of(s, db) is .Some(t) { for r in 0..t.rows.len() { if potion.props.chosen(t, r, c).contains(which) { n += 1 } } }
+        if n > 0 && !potion.mac.Mac.confirm("Delete the option “$which”?", "$n ${if n == 1 { "page uses" } else { "pages use" }} it and will lose it. You can undo this.", "Delete") { return }
+        potion.base.change(mut s, db) { mut t => if t.option_index(c, which) is .Some(i) { potion.props.drop_choice(mut t, c, i) } }
+        go(mut s, .Pick)
+        return
+    }
+    let new = s.net.maker.uuid()
+    potion.base.change(mut s, db) { mut t =>
+        if t.option_index(c, which) is .Some(i) {
+            if id == "start" { potion.props.set_start(mut t, c, which) }
+            else if id.starts_with("group ") { if t.columns[c].options[i].id == "" { t.columns[c].options[i].id = new.clone() }; potion.props.set_group(mut t, c, i, id[6..].clone()) }
+            else { t.columns[c].options[i].tint = id.clone() }
+        }
+    }
+    relist(mut s)
+}
+
+// ---- people and pages
+
+/// Adds something to the cell or takes it out. The other side of a relation follows.
+priv fn turn(mut s: potion.app.State, x: potion.table.Part) needs { std.sys.Fs } {
+    let .Some(p) = s.pop else { return }
+    let .Some(r) = p.r else { return }
+    let c = p.c
+    let db = p.db.clone()
+    let key = if p.want is .People { "u" } else { "p" }
+    let before: Vec<str> = []
+    if potion.base.of(s, db) is .Some(t) { for y in potion.props.things(t, r, c) { before.push(potion.props.mark_in(y.json, key)) } }
+    potion.base.change(mut s, db) { mut t => let _ = potion.props.turn(mut t, r, c, key, x) }
+    if key != "p" { return }
+    let after: Vec<str> = []
+    if potion.base.of(s, db) is .Some(t) { for y in potion.props.things(t, r, c) { after.push(potion.props.mark_in(y.json, key)) } }
+    for id in before { if !after.contains(id) { answer(mut s, db, r, c, id, false) } }
+    for id in after { if !before.contains(id) { answer(mut s, db, r, c, id, true) } }
+}
+
+/// Shows a link on its other side too. Notion writes that side itself, so it is only read back.
+priv fn answer(mut s: potion.app.State, db: str, r: u64, c: u64, far: str, on: bool) {
+    let .Some(t) = potion.base.of(s, db) else { return }
+    let back = t.columns[c].face.back.clone()
+    if back == "" || t.rows[r].id == "" { return }
+    let there = potion.base.named(s, t.columns[c].face.to)
+    let me = potion.props.page_part(t.rows[r].id, "", t.rows[r].cells[0], t.rows[r].icon)
+    let .Some(x) = s.lib.live.lookup(there) else { return }
+    s.net.also.push(("block", far.clone(), x.space.clone()))
+    if there == db { return }
+    let .Some(f) = x.table.clone() else { return }
+    let .Some(k) = f.columns.find_index({ z => z.id == back }) else { return }
+    let .Some(q) = f.rows.find_index({ z => z.id == far }) else { return }
+    let mine = potion.props.mark_in(me.json, "p")
+    let has = potion.props.things(f, q, k).any({ z => potion.props.mark_in(z.json, "p") == mine })
+    if has == on { return }
+    let full = potion.props.page_part(mine, x.space, me.shown, me.icon)
+    let _ = potion.props.turn(mut f, q, k, "p", full)
+    x.table = .Some(move f)
+    x.print = x.printed()
+    s.lib.put_live(move x)
+}
+
+/// A page of the database a relation is to.
+priv fn page_in(s: potion.app.State, id: str) -> Option<potion.table.Part> {
+    let .Some(p) = s.pop else { return .None }
+    let .Some(t) = potion.base.of(s, p.db) else { return .None }
+    // One already picked can be taken out even when its page isn't here.
+    if p.r is .Some(r) { for y in potion.props.things(t, r, p.c) { if potion.props.mark_in(y.json, "p") == id { return .Some(y.clone()) } } }
+    let there = potion.base.named(s, t.columns[p.c].face.to)
+    let .Some(f) = potion.base.of(s, there) else { return .None }
+    let .Some(i) = f.rows.find_index({ z => z.id == id }) else { return .None }
+    let space = if s.lib.live.get_view(there) is .Some(x) { x.space.clone() } else { "" }
+    .Some(potion.props.page_part(id, space, f.rows[i].cells[0], f.rows[i].icon))
+}
+
+// ---- a column
+
+priv fn about(mut s: potion.app.State, id: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs } {
+    keep_name(mut s)
+    let .Some(p) = s.pop else { return }
+    let k = p.c
+    let db = p.db.clone()
+    let new = s.net.maker.uuid()[0..4].clone()
+    match id {
+        "type" => go(mut s, .Type)
+        "options" => { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.r = .None; q.row = ""; s.pop = .Some(move q); go(mut s, .Pick) }
+        "format" => go(mut s, .Format)
+        "places" => go(mut s, .Places)
+        "meter" => go(mut s, .Meter)
+        "date" => go(mut s, .DateForm)
+        "time" => go(mut s, .TimeForm)
+        "calc" => go(mut s, .Calc)
+        "shows" => go(mut s, .Shows)
+        "one" => { potion.base.change(mut s, db) { mut t => t.columns[k].face.one = !t.columns[k].face.one }; relist(mut s) }
+        "rollup" => { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.path = []; q.which = "change"; s.pop = .Some(move q); go(mut s, .RollBy) }
+        "formula" => {
+            let raw = if potion.base.of(s, db) is .Some(t) { t.columns[k].making.clone() } else { "" }
+            let .Some(q) = std.mem.take(mut s.pop) else { return }
+            q.which = move raw
+            q.path = ["change"]
+            s.pop = .Some(move q)
+            go(mut s, .Formula)
+        }
+        "up" | "down" => { let down = id == "down"; s.pop = .None; potion.base.change(mut s, db) { mut t => t.sort(k, down) } }
+        "left" | "right" => { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.c = if id == "left" { k } else { k + 1 }; s.pop = .Some(move q); go(mut s, .Add) }
+        "hide" => { s.pop = .None; potion.base.change(mut s, db) { mut t => t.columns[k].hidden = true } }
+        "copy" => { s.pop = .None; potion.base.change(mut s, db) { mut t => potion.props.copy(mut t, k, new) } }
+        "delete" => {
+            let name = if potion.base.of(s, db) is .Some(t) { t.columns[k].name.clone() } else { "" }
+            if !potion.mac.Mac.confirm("Delete the property “$name”?", "Its values go from every page in this database. You can undo this.", "Delete") { return }
+            s.pop = .None
+            potion.base.change(mut s, db) { mut t => potion.props.drop(mut t, k) }
+        }
+        _ => {}
+    }
+}
+
+/// Makes a column of a type, or turns one into it.
+priv fn take_type(mut s: potion.app.State, id: str) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = std.mem.take(mut s.pop) else { return }
+    let db = p.db.clone()
+    let k = p.c
+    let adds = p.want is .Add
+    if id.starts_with("show ") {
+        let col = id[5..].clone()
+        s.pop = .None
+        potion.base.change(mut s, db) { mut t => for c in mut t.columns { if c.id == col { c.hidden = false } } }
+        return
+    }
+    p.which = if adds { "add" } else { "turn" }
+    p.path = if id == "formula" { [p.which.clone()] } else { [] }
+    if id == "formula" { p.which = "" }
+    s.pop = .Some(move p)
+    match id {
+        "relation" => { go(mut s, .Relate); return }
+        "rollup" => { go(mut s, .RollBy); return }
+        "formula" => { go(mut s, .Formula); return }
+        _ => {}
+    }
+    let at = made(mut s, adds, id) { mut c => }
+    settle_on(mut s, at)
+}
+
+/// Adds a column or changes the type of one, and sets the rest of it. Returns where it is.
+priv fn made(mut s: potion.app.State, adds: bool, wire: str, rest: |mut potion.table.Column|) -> u64 needs { std.sys.Fs } {
+    let .Some(p) = s.pop else { return 0 }
+    let db = p.db.clone()
+    let k = p.c
+    let n = if potion.base.of(s, db) is .Some(t) { t.columns.len() } else { 0u64 }
+    let at = if adds { std.num.max(1u64, std.num.min(k, n)) } else { k }
+    let id = s.net.maker.uuid()[0..4].clone()
+    potion.base.change(mut s, db) { mut t =>
+        if adds { potion.props.add(mut t, at, wire, id) } else { potion.props.retype(mut t, at, wire) }
+        if at < t.columns.len() { rest(mut t.columns[at]) }
+    }
+    at
+}
+
+/// Shows the menu of a column just made, so it can be named.
+priv fn settle_on(mut s: potion.app.State, at: u64) needs { potion.mac.Mac } {
+    let .Some(q) = std.mem.take(mut s.pop) else { return }
+    if q.db == s.open { let x = potion.grid.col_x(s, at); q.x = std.num.max(x, potion.grid.GUT); s.cell = (0, at); s.mark = (0, at); potion.grid.keep_inside(mut s); potion.grid.show_cell(mut s); q.x = std.num.max(potion.grid.col_x(s, at), potion.grid.GUT); q.y = 0.0; q.tall = potion.grid.HEAD }
+    q.c = at
+    s.pop = .Some(move q)
+    go(mut s, .Column)
+    if s.pop is .Some(p) { let f = potion.field.Field.new(p.f.text); f.anchor = 0; set_field(mut s, move f) }
+}
+
+priv fn set_field(mut s: potion.app.State, move f: potion.field.Field) { let .Some(q) = std.mem.take(mut s.pop) else { return }; q.f = move f; s.pop = .Some(move q) }
+
+priv fn relate(mut s: potion.app.State, to: str) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.pop else { return }
+    let adds = p.which == "add"
+    let two = p.two
+    let back = s.net.maker.uuid()[0..4].clone()
+    let name = if potion.base.of(s, potion.base.named(s, to)) is .Some(f) { f.title.clone() } else { "" }
+    let at = made(mut s, adds, "relation") { mut c => c.face.to = to.clone(); if two { c.face.back = back.clone() }; if adds && name != "" { c.name = name.clone() } }
+    settle_on(mut s, at)
+}
+
+/// Makes a rollup of what was picked on the way: the relation, the column there, and what to do with it.
+priv fn roll(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.pop else { return }
+    if p.path.len() < 3 { return }
+    let .Some(t) = potion.base.of(s, p.db) else { return }
+    let kind = "text"
+    if t.columns.find_index({ x => x.id == p.path[0] }) is .Some(i) {
+        if potion.base.of(s, potion.base.named(s, t.columns[i].face.to)) is .Some(f) { if f.columns.find_index({ x => x.id == p.path[1] }) is .Some(j) { kind = potion.props.wire(f.columns[j]) } }
+    }
+    let how = p.path[2].clone()
+    let making = "{\"relation_property\":${potion.props.q(p.path[0])},\"target_property\":${potion.props.q(p.path[1])},\"target_property_type\":${potion.props.q(kind)},\"aggregation\":${potion.props.q(how)}}"
+    finish(mut s, "rollup", making)
+}
+
+/// Gives a computed column what it is worked out from.
+priv fn finish(mut s: potion.app.State, wire: str, making: str) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.pop else { return }
+    let mode = if p.want is .Formula { if p.path.is_empty() { "change" } else { p.path[0].clone() } } else { p.which.clone() }
+    let k = p.c
+    let db = p.db.clone()
+    if mode == "change" { potion.base.change(mut s, db) { mut t => t.columns[k].making = making.clone() }; s.pop = .None; return }
+    let at = made(mut s, mode == "add", wire) { mut c => c.making = making.clone() }
+    settle_on(mut s, at)
+}
+
+priv fn save_formula(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.pop else { return }
+    let .Some(t) = potion.base.of(s, p.db) else { return }
+    let .Some(x) = s.lib.live.get_view(p.db) else { return }
+    match potion.props.formula_code(p.f.text, t, x.raw, x.space) {
+        .Some(making) => finish(mut s, "formula", making)
+        .None => { potion.mac.Mac.beep(); note(mut s, "This formula isn’t finished, or uses something Potion can’t read") }
+    }
+}
+
+priv fn note(mut s: potion.app.State, what: str) {
+    let .Some(q) = std.mem.take(mut s.pop) else { return }
+    q.lines = [Line { look: .Note, name: what.clone() }]
+    for l in lines(s, q) { q.lines.push(l.clone()) }
+    s.pop = .Some(move q)
+}

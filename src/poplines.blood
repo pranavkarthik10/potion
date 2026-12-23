@@ -1,0 +1,249 @@
+/// What each list of the popover has in it.
+namespace potion.pop
+
+priv fn has(name: str, find: str) -> bool { find == "" || std.text.lower(name).contains(find) }
+priv fn head(name: str) -> Line { Line { look: .Head, name: name.clone() } }
+priv fn rule() -> Line { Line { look: .Rule } }
+priv fn item(id: str, name: str, icon: str) -> Line { Line { id: id.clone(), name: name.clone(), icon: icon.clone() } }
+priv fn into(id: str, name: str, icon: str, note: str) -> Line { Line { note: note.clone(), more: "", ..item(id, name, icon) } }
+
+fn lines(s: potion.app.State, p: Pop) -> Vec<Line> {
+    let .Some(t) = potion.base.of(s, p.db) else { return [] }
+    let find = if p.want is .Column | .Choice | .Formula { "" } else { std.text.lower(p.f.text.trim()) }
+    match p.want {
+        .Pick => choices(p, t, find)
+        .Choice => choice(p, t)
+        .People => people(s, p, t, find)
+        .Pages => pages(s, p, t, find)
+        .Column => column_lines(s, p, t)
+        .Type | .Add => types(s, p, t, find)
+        .Format => {
+            let out: Vec<Line> = []
+            let now = if t.columns[p.c].face.format == "" { "number" } else { t.columns[p.c].face.format.clone() }
+            for f in potion.props.formats() { if has(f.name, find) || has(f.sign, find) { out.push(Line { on: f.id == now, note: f.sign.trim(), ..item(f.id, f.name, "") }) } }
+            out
+        }
+        .Places => {
+            let out: Vec<Line> = [Line { on: t.columns[p.c].face.places == "", ..item("", "Default", "") }]
+            for n in 0..6u64 { let id = "precision_$n"; out.push(Line { on: t.columns[p.c].face.places == id, ..item(id, "$n", "") }) }
+            out
+        }
+        .Meter => {
+            let now = t.columns[p.c].face.meter.clone()
+            [Line { on: now == "", ..item("", "Number", "number") }, Line { on: now == "bar", ..item("bar", "Bar", "chart.bar.xaxis") }, Line { on: now == "ring", ..item("ring", "Ring", "circle.dashed") }]
+        }
+        .Tone => {
+            let out: Vec<Line> = [head("Color")]
+            for x in potion.props.TINTS { if x != "default" { out.push(Line { id: x.clone(), name: colour(x), look: .Swatch, tint: x.clone(), on: t.columns[p.c].face.tint == x }) } }
+            out
+        }
+        .DateForm => {
+            let now = t.columns[p.c].face.date.clone()
+            let out: Vec<Line> = []
+            for (id, name) in [("", "Full date"), ("MMM d", "Short date"), ("MM/DD/YYYY", "Month/Day/Year"), ("DD/MM/YYYY", "Day/Month/Year"), ("YYYY/MM/DD", "Year/Month/Day"), ("relative", "Relative")] {
+                out.push(Line { on: now == id || (id == "" && (now == "ll" || now == "LL")), ..item(id, name, "") })
+            }
+            out
+        }
+        .TimeForm => {
+            let now = t.columns[p.c].face.time.clone()
+            [Line { on: now == " ", ..item(" ", "Hidden", "") }, Line { on: now == "" || now == "LT", ..item("", "12 hour", "") }, Line { on: now == "H:mm", ..item("H:mm", "24 hour", "") }]
+        }
+        .Shows => {
+            let now = t.columns[p.c].shows.clone()
+            [Line { on: now == "" || now == "show", ..item("show", "Always show", "eye") }, Line { on: now == "hide_if_empty", ..item("hide_if_empty", "Hide when empty", "eye.trianglebadge.exclamationmark") }, Line { on: now == "hide", ..item("hide", "Always hide", "eye.slash") }]
+        }
+        .Calc => calculations(potion.props.calcs(t.columns[p.c]), t.columns[p.c].calc)
+        .Relate => {
+            let out: Vec<Line> = [Line { look: .Switch, on: p.two, ..item("two", "Show on both databases", "arrow.left.arrow.right") }, head("Databases")]
+            let space = if s.lib.live.get_view(p.db) is .Some(x) { x.space.clone() } else { "" }
+            for x in s.lib.live.values_view() {
+                let .Some(f) = x.table else { continue }
+                if x.simple || x.dead || x.space != space { continue }
+                let name = if f.title == "" { "New database" } else { f.title.clone() }
+                if has(name, find) { out.push(Line { id: x.raw.clone(), name: move name, look: .Page, icon: x.look.icon.clone(), tint: "table" }) }
+            }
+            out
+        }
+        .RollBy => {
+            let out: Vec<Line> = [head("Relation")]
+            for c in t.columns { if c.wire == "relation" && potion.base.named(s, c.face.to) != "" { out.push(item(c.id, c.name, potion.props.symbol("relation"))) } }
+            if out.len() == 1 { out.push(Line { look: .Note, name: "Add a relation first" }) }
+            out
+        }
+        .RollOf => {
+            let out: Vec<Line> = [head("Property")]
+            for f in there(s, p, t) { for c in f.columns { if c.wire != "rollup" && c.wire != "button" && has(c.name, find) { out.push(item(c.id, c.name, potion.props.symbol(potion.props.wire(c)))) } } }
+            out
+        }
+        .RollHow => {
+            let out: Vec<Line> = [item("show_original", "Show original", ""), item("show_unique", "Show unique values", "")]
+            for f in there(s, p, t) { if p.path.len() > 1 { if f.columns.find_index({ c => c.id == p.path[1] }) is .Some(j) { for l in calculations(potion.props.calcs(f.columns[j]), "-") { if l.id != "" || l.look is .Head { out.push(l.clone()) } } } } }
+            out
+        }
+        .Formula => {
+            let out: Vec<Line> = [Line { look: .Note, name: "Press Enter to save" }, head("Properties")]
+            for i in 0..t.columns.len() { if i != p.c || (!p.path.is_empty() && p.path[0] == "add") { out.push(item(t.columns[i].name, t.columns[i].name, potion.props.symbol(potion.props.wire(t.columns[i])))) } }
+            out
+        }
+        .Day => []
+    }
+}
+
+/// The database at the other end of the relation picked for a rollup.
+priv fn there(s: potion.app.State, p: Pop, t: potion.table.Table) -> Vec<potion.table.Table> {
+    if p.path.is_empty() { return [] }
+    let .Some(i) = t.columns.find_index({ c => c.id == p.path[0] }) else { return [] }
+    if potion.base.of(s, potion.base.named(s, t.columns[i].face.to)) is .Some(f) { [f.clone()] } else { [] }
+}
+
+pub fn colour(tint: str) -> str { let n = tint.next_grapheme(0); "${std.text.upper(tint[0..n].clone())}${tint[n..]}" }
+
+priv fn calculations(all: [(str, str, str)], now: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let menu: str = ""
+    for (id, name, under) in all {
+        if under != menu { out.push(head(under)); menu = under.clone() }
+        out.push(Line { on: id == now, ..item(id, name, "") })
+    }
+    out
+}
+
+priv fn choices(p: Pop, t: potion.table.Table, find: str) -> Vec<Line> {
+    let c = t.columns[p.c].clone()
+    let status = potion.props.wire(c) == "status"
+    let mine: Vec<str> = if p.r is .Some(r) { potion.props.chosen(t, r, p.c) } else { [] }
+    let out: Vec<Line> = []
+    if status && !c.face.groups.is_empty() {
+        for g in c.face.groups {
+            let had = out.len()
+            for o in c.options { if (g.has.contains(o.id) || (g.id == c.face.groups[0].id && !c.face.groups.any({ x => x.has.contains(o.id) }))) && has(o.name, find) { if out.len() == had { out.push(head(g.name)) }; out.push(Line { id: o.name.clone(), name: o.name.clone(), look: .Dot, tint: potion.view.tint_of(o), on: mine.contains(o.name), more: "ellipsis" }) } }
+        }
+    } else {
+        if !c.options.is_empty() { out.push(head(if p.r is .None { "Options" } else { "Select an option or create one" })) }
+        for o in c.options { if has(o.name, find) { out.push(Line { id: o.name.clone(), name: o.name.clone(), look: .Chip, tint: potion.view.tint_of(o), on: mine.contains(o.name), more: "ellipsis" }) } }
+    }
+    let typed = p.f.text.replace(",", "").trim()
+    if p.r is .Some(_) && typed != "" && t.option_index(p.c, typed) is .None { out.push(Line { id: "+", name: move typed, look: if status { .Dot } else { .Chip }, tint: "gray", note: "Create" }) }
+    if out.is_empty() || (out.len() == 1 && !out[0].live()) { out = [Line { look: .Note, name: if p.r is .None { "No options yet" } else { "Type to make an option" } }] }
+    out
+}
+
+priv fn choice(p: Pop, t: potion.table.Table) -> Vec<Line> {
+    let .Some(i) = t.option_index(p.c, p.which) else { return [] }
+    let c = t.columns[p.c].clone()
+    let o = c.options[i].clone()
+    let out: Vec<Line> = [item("back", "All options", "chevron.left"), item("delete", "Delete", "trash")]
+    if potion.props.wire(c) == "status" {
+        out.push(Line { on: c.face.start == o.name, ..item("start", "Default for new pages", "flag") })
+        out.push(head("Group"))
+        for g in c.face.groups { out.push(Line { on: g.has.contains(o.id) && o.id != "", ..item("group ${g.id}", g.name, "circle.dotted") }) }
+    }
+    out.push(head("Colors"))
+    let now = potion.view.tint_of(o)
+    for x in potion.props.TINTS { out.push(Line { id: x.clone(), name: colour(x), look: .Swatch, tint: x.clone(), on: now == x }) }
+    out
+}
+
+priv fn people(s: potion.app.State, p: Pop, t: potion.table.Table, find: str) -> Vec<Line> {
+    let mine: Vec<str> = []
+    let out: Vec<Line> = []
+    if p.r is .Some(r) { for x in potion.props.things(t, r, p.c) { mine.push(potion.props.mark_in(x.json, "u")) } }
+    let space = if s.lib.live.get_view(p.db) is .Some(x) { x.space.clone() } else { "" }
+    let here = s.net.members.lookup(space) ?? []
+    for on in [true, false] {
+        for (id, who) in s.net.people {
+            if mine.contains(id) != on || !has(who.shown, find) { continue }
+            // People seen elsewhere aren't offered once it is known who is in this workspace.
+            if !on && !here.is_empty() && !here.contains(id) { continue }
+            out.push(Line { id: id.clone(), name: who.shown.clone(), look: .Person, icon: who.icon.clone(), on })
+        }
+    }
+    if out.is_empty() { out.push(Line { look: .Note, name: "No one found" }) }
+    out
+}
+
+priv fn pages(s: potion.app.State, p: Pop, t: potion.table.Table, find: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let mine: Vec<str> = []
+    if p.r is .Some(r) {
+        for x in potion.props.things(t, r, p.c) {
+            let id = potion.props.mark_in(x.json, "p")
+            if has(x.shown, find) { if out.is_empty() { out.push(head("Linked")) }; out.push(Line { id: id.clone(), name: x.shown.clone(), look: .Page, icon: x.icon.clone(), on: true, more: "arrow.up.right" }) }
+            mine.push(move id)
+        }
+    }
+    let to = potion.base.named(s, t.columns[p.c].face.to)
+    let .Some(f) = potion.base.of(s, to) else { out.push(Line { look: .Note, name: "This database isn’t on this Mac yet" }); return out }
+    let n: u64 = 0
+    for r in f.rows {
+        if r.id == "" || mine.contains(r.id) || !has(r.cells[0], find) { continue }
+        // A page can't be related to a row that is only half here, and nobody scrolls through thousands.
+        if n == 0 { out.push(head(if f.title == "" { "Pages" } else { "Pages in ${f.title}" })) }
+        n += 1
+        if n > 200 { out.push(Line { look: .Note, name: "Search to find more" }); break }
+        out.push(Line { id: r.id.clone(), name: if r.cells[0] == "" { "New page" } else { r.cells[0].clone() }, look: .Page, icon: r.icon.clone(), more: "arrow.up.right" })
+    }
+    if out.is_empty() { out.push(Line { look: .Note, name: if find != "" { "No pages found" } else { "No pages yet" } }) }
+    out
+}
+
+priv fn types(s: potion.app.State, p: Pop, t: potion.table.Table, find: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let now = if p.want is .Type { potion.props.wire(t.columns[p.c]) } else { "" }
+    let there = if s.lib.live.get_view(p.db) is .Some(x) { !x.simple } else { false }
+    for k in potion.props.kinds() {
+        // These need setting up in ways only Notion can, or need a database in Notion.
+        if k == "button" || k == "location" { continue }
+        if !there && !potion.props.typed(k) { continue }
+        let name = potion.props.kind_name(k)
+        if has(name, find) { if out.is_empty() { out.push(head(if p.want is .Add { "New property" } else { "Type" })) }; out.push(Line { on: k == now, ..item(k, name, potion.props.symbol(k)) }) }
+    }
+    if p.want is .Add {
+        let first = true
+        for c in t.columns { if c.hidden && has(c.name, find) { if first { out.push(rule()); out.push(head("Hidden in this view")); first = false }; out.push(Line { note: "Show", ..item("show ${c.id}", c.name, potion.props.symbol(potion.props.wire(c))) }) } }
+    }
+    if out.is_empty() { out.push(Line { look: .Note, name: "No types found" }) }
+    out
+}
+
+priv fn column_lines(s: potion.app.State, p: Pop, t: potion.table.Table) -> Vec<Line> {
+    let c = t.columns[p.c].clone()
+    let w = potion.props.wire(c)
+    let drawn = if c.face.as != "" { c.face.as.clone() } else { w.clone() }
+    let out: Vec<Line> = []
+    let known = potion.props.kinds().contains(w) && w != "button" && w != "location"
+    if p.c > 0 { if known { out.push(into("type", "Type", potion.props.symbol(w), potion.props.kind_name(w))) } else { out.push(Line { look: .Note, name: "${potion.props.kind_name(w)}: set up in Notion" }) } }
+    if potion.props.picks(w) || w == "multi_select" { out.push(into("options", "Options", "list.bullet", "${c.options.len()}")) }
+    if drawn == "number" && w != "auto_increment_id" {
+        let name: str = "Number"
+        for f in potion.props.formats() { if f.id == c.face.format { name = f.name.clone() } }
+        out.push(into("format", "Number format", "number", name))
+        out.push(into("places", "Decimal places", "textformat.123", if c.face.places.starts_with("precision_") { c.face.places[10..].clone() } else { "Default" }))
+        out.push(into("meter", "Show as", "chart.bar.xaxis", if c.face.meter == "" { "Number" } else { colour(c.face.meter) }))
+    }
+    if w == "date" || w == "created_time" || w == "last_edited_time" {
+        let date = match c.face.date { "MMM d" => "Short date", "MM/DD/YYYY" => "Month/Day/Year", "DD/MM/YYYY" => "Day/Month/Year", "YYYY/MM/DD" => "Year/Month/Day", "relative" => "Relative", _ => "Full date" }
+        out.push(into("date", "Date format", "calendar", date))
+        out.push(into("time", "Time format", "clock", match c.face.time { " " => "Hidden", "H:mm" => "24 hour", _ => "12 hour" }))
+    }
+    if w == "person" || w == "relation" { out.push(Line { look: .Switch, on: c.face.one, ..item("one", if w == "person" { "Only one person" } else { "Only one page" }, "1.circle") }) }
+    if w == "relation" { let to = if potion.base.of(s, potion.base.named(s, c.face.to)) is .Some(f) { f.title.clone() } else { "In Notion" }; out.push(Line { look: .Note, name: "Related to $to" }) }
+    if w == "rollup" { out.push(item("rollup", "Edit rollup", "magnifyingglass")) }
+    if w == "formula" && potion.props.formula_plain(c.making) { out.push(item("formula", "Edit formula", "function")) }
+    if p.page {
+        if !out.is_empty() { out.push(rule()) }
+        out.push(into("shows", "Property visibility", "eye", match c.shows { "hide" => "Always hide", "hide_if_empty" => "Hide when empty", _ => "Always show" }))
+    } else {
+        if !out.is_empty() { out.push(rule()) }
+        out.push(item("up", "Sort ascending", "arrow.up"))
+        out.push(item("down", "Sort descending", "arrow.down"))
+        if !potion.props.calcs(c).is_empty() { out.push(into("calc", "Calculate", "sum", potion.props.calc_name(c.calc))) }
+        if p.c > 0 { out.push(item("hide", "Hide in view", "eye.slash")) }
+        out.push(rule())
+        if p.c > 0 { out.push(item("left", "Insert left", "arrow.left.to.line")) }
+        out.push(item("right", "Insert right", "arrow.right.to.line"))
+    }
+    if p.c > 0 { if p.page { out.push(rule()) }; if known { out.push(item("copy", "Duplicate property", "plus.square.on.square")) }; out.push(item("delete", "Delete property", "trash")) }
+    out
+}

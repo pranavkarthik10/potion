@@ -1,0 +1,257 @@
+/// The calendar a date is picked from: days, times, an end, and typing any of them.
+namespace potion.pop
+
+/// `on` is the box being typed in: the day, its time, the end day, or the end's time. `year` and `month` are what is on show.
+pub struct Cal { pub on: u64 = 0, pub year: i64 = 2026, pub month: u64 = 1, pub m: potion.props.Moment = potion.props.Moment {}, pub over: Option<u64> = .None }
+
+pub const DAY: f32 = 32.0
+pub const ROWS: f32 = 30.0
+priv const BOX: f32 = 34.0
+
+pub fn Cal.of(cell: str, now: potion.when.Now) -> Cal {
+    let c = Cal { m: potion.props.Moment.of(cell) }
+    c.look_at(if c.m.day != "" { c.m.day.clone() } else { std.time.format_date(potion.when.today(now)) })
+    c
+}
+
+/// Turns to the month a day is in.
+fn Cal.look_at(mut c: Cal, iso: str) { if (try std.time.parse_date(iso)) is .Ok(d) { c.year = d.year.to_i64(); c.month = d.month.to_u64() } }
+
+pub fn Cal.timed(c: Cal) -> bool { c.m.time != "" }
+pub fn Cal.ranged(c: Cal) -> bool { c.m.end != "" }
+
+/// What a box says.
+pub fn Cal.box_text(c: Cal, i: u64) -> str {
+    match i {
+        0 => if c.m.day == "" { "" } else { potion.when.pretty(c.m.day) }
+        1 => clock_text(c.m.time)
+        2 => potion.when.pretty(c.m.end)
+        _ => clock_text(c.m.end_time)
+    }
+}
+
+pub fn Cal.said(c: Cal, _now: potion.when.Now) -> str { c.box_text(c.on) }
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn clock_text(t: str) -> str {
+    if t.len() < 5 { return t.clone() }
+    let h: Option<u64> = try std.text.parse_u64(t[..2])
+    let x = h ?? 0
+    "${if x % 12 == 0 { 12u64 } else { x % 12 }}:${t[3..5]} ${if x < 12 { "AM" } else { "PM" }}"
+}
+
+/// A typed time: `9`, `930`, `9:30`, `9:30 pm` or `21:30`.
+pub fn read_clock(text: str) -> Option<str> {
+    let t = std.text.lower(text.trim())
+    let digits: str = ""
+    for i in 0..t.len() { let b = t.byte(i); if b >= '0' && b <= '9' { digits.push(t[i..i + 1]) } else if !(b == ':' || b == ' ' || b == '.' || b == 'a' || b == 'p' || b == 'm') { return .None } }
+    if digits == "" || digits.len() > 4 { return .None }
+    let n: Option<u64> = try std.text.parse_u64(digits)
+    let .Some(x) = n else { return .None }
+    let h = if digits.len() > 2 { x / 100 } else { x }
+    let m = if digits.len() > 2 { x % 100 } else { 0u64 }
+    if t.contains("p") && h < 12 { h += 12 }
+    if t.contains("a") && h == 12 { h = 0 }
+    if h > 23 || m > 59 { return .None }
+    .Some("${two(h)}:${two(m)}")
+}
+
+/// A typed day, also as `Dec 22`, `22 december 2026` or `friday`.
+pub fn read_day(text: str, now: potion.when.Now) -> Option<str> {
+    if potion.when.parse(now, text) is .Some(d) { return .Some(std.time.format_date(d)) }
+    let today = potion.when.today(now)
+    let month: u64 = 0
+    let nums: Vec<u64> = []
+    for w in std.text.lower(text.replace(",", " ")).split(" ") {
+        if w == "" { continue }
+        let n: Option<u64> = try std.text.parse_u64(w)
+        if n is .Some(x) { nums.push(x); continue }
+        if w.len() < 3 { return .None }
+        let found = false
+        for i in 1..13u64 { if std.text.lower(month_name(i)).starts_with(w) { month = i; found = true } }
+        if !found { for i in 1..8 { let d = std.time.add_days(today, i.to_i64()); if std.text.lower(std.time.weekday_long(std.time.weekday(d))).starts_with(w) && nums.is_empty() { return .Some(std.time.format_date(d)) } }; return .None }
+    }
+    if month == 0 || nums.is_empty() || nums.len() > 2 { return .None }
+    let year = if nums.len() == 2 { nums[1] } else { today.year.to_u64() }
+    let iso = "$year-${two(month)}-${two(nums[0])}"
+    if (try std.time.parse_date(iso)) is .Ok(_) { .Some(iso) } else { .None }
+}
+
+pub fn month_name(m: u64) -> str {
+    if (try std.time.parse_date("2026-${two(m)}-01")) is .Ok(d) { std.time.month_long(d.month) } else { "" }
+}
+
+/// The day in a square of the calendar, counted from its first Sunday.
+pub fn Cal.day(c: Cal, n: u64) -> str {
+    let .Ok(first) = (try std.time.parse_date("${c.year}-${two(c.month)}-01")) else { return "" }
+    // Day 0 of the epoch was a Thursday.
+    let lead = (std.time.days_from_civil(first) + 4) % 7
+    std.time.format_date(std.time.add_days(first, n.to_i64() - lead))
+}
+
+pub fn Cal.turn(mut c: Cal, ahead: bool) {
+    if ahead { if c.month == 12 { c.month = 1; c.year += 1 } else { c.month += 1 } }
+    else if c.month == 1 { c.month = 12; c.year -= 1 } else { c.month -= 1 }
+}
+
+// ---- where things are
+
+pub fn Pop.month_y(p: Pop) -> f32 { 8.0 + (if p.cal.ranged() { BOX * 2.0 } else { BOX }) }
+pub fn Pop.grid_y(p: Pop) -> f32 { p.month_y() + 52.0 }
+pub fn Pop.foot_y(p: Pop) -> f32 { p.grid_y() + ROWS * 6.0 + 9.0 }
+pub fn Pop.cal_h(p: Pop) -> f32 { p.foot_y() + 96.0 }
+
+/// Where a box to type in is, when it is there.
+pub fn Pop.box_at(p: Pop, i: u64) -> Option<ui.Rect> {
+    let y = 8.0 + (if i > 1 { BOX } else { 0.0f32 })
+    let time = i % 2 == 1
+    if (i > 1 && !p.cal.ranged()) || (time && !p.cal.timed()) { return .None }
+    let half = 134.0f32
+    .Some(if time { ui.Rect.new(12.0 + half + 4.0, y, 86.0, 28.0) } else { ui.Rect.new(12.0, y, if p.cal.timed() { half } else { 224.0 }, 28.0) })
+}
+
+/// The square under a point.
+pub fn Pop.square(p: Pop, x: f32, y: f32) -> Option<u64> {
+    let top = p.grid_y()
+    if y < top || y >= top + ROWS * 6.0 || x < 12.0 || x >= 12.0 + DAY * 7.0 { return .None }
+    .Some(((y - top) / ROWS).to_u64() * 7 + ((x - 12.0) / DAY).to_u64())
+}
+
+// ---- changing it
+
+/// Puts the date in the cell.
+priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
+    let .Some(p) = s.pop else { return }
+    let .Some(r) = p.r else { return }
+    let c = p.c
+    let cell = p.cal.m.cell()
+    let same = if potion.base.of(s, p.db) is .Some(t) { t.rows[r].cells[c] == cell } else { true }
+    if !same { potion.base.change(mut s, p.db.clone()) { mut t => t.rows[r].cells[c] = cell.clone() } }
+}
+
+/// An end is never before its start.
+priv fn Cal.tidy(mut c: Cal) {
+    if c.m.end == "" { c.m.end_time = ""; return }
+    let late = c.m.end.clone()
+    if std.text.cmp(late, c.m.day) == .Less { c.m.end = c.m.day.clone(); c.m.day = move late }
+    if c.m.end == c.m.day && c.m.end_time != "" && std.text.cmp(c.m.end_time, c.m.time) == .Less { c.m.end_time = c.m.time.clone() }
+}
+
+/// Moves to a box and picks out what it says, so that typing replaces it.
+priv fn refocus(mut p: Pop, i: u64, now: potion.when.Now) {
+    p.cal.on = if p.box_at(i) is .None { 0 } else { i }
+    p.f = potion.field.Field.new(p.cal.said(now))
+    p.f.anchor = 0
+}
+
+/// Takes in what was typed in the box, if it is a day or a time.
+fn day_typed(mut s: potion.app.State, move p: Pop) -> Pop needs { std.sys.Fs } {
+    let text = p.f.text.trim()
+    if text == "" || text == p.cal.said(s.now) { return p }
+    let got = if p.cal.on % 2 == 1 { read_clock(text) } else { read_day(text, s.now) }
+    let .Some(v) = got else { s.notice = "“$text” isn’t a ${if p.cal.on % 2 == 1 { "time" } else { "date" }} Potion understands."; return p }
+    match p.cal.on { 0 => { p.cal.m.day = v.clone(); p.cal.look_at(v) }, 1 => p.cal.m.time = v.clone(), 2 => { p.cal.m.end = v.clone(); p.cal.look_at(v) }, _ => p.cal.m.end_time = v.clone() }
+    p.cal.tidy()
+    s.pop = .Some(move p)
+    keep(mut s)
+    std.mem.take(mut s.pop) ?? Pop { want: .Day, db: "" }
+}
+
+/// Enter takes what was typed and closes; Tab goes on to the next box.
+fn day_enter(mut s: potion.app.State, tab: bool) needs { std.sys.Fs } {
+    let .Some(p) = std.mem.take(mut s.pop) else { return }
+    let q = day_typed(mut s, move p)
+    if !tab { return }
+    let next = q.cal.on
+    for _ in 0..4 { next = (next + 1) % 4; if q.box_at(next) is .Some(_) { break } }
+    refocus(mut q, next, s.now)
+    s.pop = .Some(move q)
+}
+
+/// Moves the day by some days with the arrow keys.
+fn day_move(mut s: potion.app.State, by: i64) needs { std.sys.Fs } {
+    let .Some(p) = std.mem.take(mut s.pop) else { return }
+    let end = p.cal.on > 1
+    let from = if end { p.cal.m.end.clone() } else { p.cal.m.day.clone() }
+    let d = (try std.time.parse_date(from)).ok()
+    let to = std.time.format_date(match d { .Some(x) => std.time.add_days(x, by), .None => potion.when.today(s.now) })
+    if end { p.cal.m.end = to.clone() } else { p.cal.m.day = to.clone() }
+    p.cal.look_at(to)
+    p.cal.tidy()
+    let on = p.cal.on
+    refocus(mut p, on, s.now)
+    s.pop = .Some(move p)
+    keep(mut s)
+}
+
+fn day_pointed(mut s: potion.app.State, ev: ui.InputEvent) needs { potion.layout.Metrics, std.sys.Fs } {
+    let .Some(p) = std.mem.take(mut s.pop) else { return }
+    let sq = p.square(ev.x, ev.y)
+    let foot = ev.y - p.foot_y()
+    let mid = p.month_y()
+    match ev.kind {
+        .Move => { p.cal.over = sq; p.side = false; let hand = !(sq is .None) || (foot > 0.0 && foot < 90.0) || (ev.y >= mid && ev.y < mid + 30.0 && ev.x > 120.0); s.cursor = if hand { .Pointer } else if ev.y < mid { .Text } else { .Default }; p.top = if foot > 0.0 { foot } else { -1.0 } }
+        .Leave => { p.cal.over = .None; p.top = -1.0 }
+        .Wheel { dy, .. } => if dy > 6.0 { p.cal.turn(true) } else if dy < -6.0 { p.cal.turn(false) }
+        .Down { clicks, .. } => {
+            // What was being typed counts before anything else is done.
+            let q = day_typed(mut s, move p)
+            day_down(mut s, move q, ev, sq, foot, clicks)
+            return
+        }
+        _ => {}
+    }
+    s.pop = .Some(move p)
+}
+
+priv fn day_down(mut s: potion.app.State, move p: Pop, ev: ui.InputEvent, sq: Option<u64>, foot: f32, clicks: u32) needs { potion.layout.Metrics, std.sys.Fs } {
+    for i in 0..4u64 {
+        let .Some(b) = p.box_at(i) else { continue }
+        if !b.contains(ev.x, ev.y) { continue }
+        if i == p.cal.on && clicks == 1 { let o = potion.grid.byte_at(p.f.text, ev.x - b.x - 9.0, 14.0, ui.FACE_REGULAR); p.f.go(o, ev.mods.shift) } else { refocus(mut p, i, s.now) }
+        s.pop = .Some(move p)
+        return
+    }
+    let mid = p.month_y()
+    let today = std.time.format_date(potion.when.today(s.now))
+    if ev.y >= mid && ev.y < mid + 30.0 {
+        if ev.x > 212.0 { p.cal.turn(true) } else if ev.x > 184.0 { p.cal.turn(false) } else if ev.x > 130.0 { p.cal.look_at(today) }
+        s.pop = .Some(move p)
+        return
+    }
+    if sq is .Some(n) {
+        let d = p.cal.day(n)
+        let end = p.cal.ranged() && p.cal.on > 1
+        if end { p.cal.m.end = d.clone() } else { p.cal.m.day = d.clone() }
+        p.cal.tidy()
+        // With an end, the next day picked is for the other side.
+        let next = if p.cal.ranged() { if end { 0u64 } else { 2 } } else { p.cal.on }
+        refocus(mut p, next, s.now)
+    } else if foot >= 0.0 && foot < 30.0 {
+        if p.cal.ranged() { p.cal.m.end = ""; p.cal.m.end_time = "" }
+        else { if p.cal.m.day == "" { p.cal.m.day = move today }; p.cal.m.end = p.cal.m.day.clone(); p.cal.m.end_time = if p.cal.m.time == "" { "" } else { later(p.cal.m.time) } }
+        let next = if p.cal.ranged() { 2u64 } else { 0 }
+        refocus(mut p, next, s.now)
+    } else if foot >= 30.0 && foot < 60.0 {
+        if p.cal.timed() { p.cal.m.time = ""; p.cal.m.end_time = "" }
+        else { if p.cal.m.day == "" { p.cal.m.day = move today }; p.cal.m.time = "09:00"; if p.cal.ranged() { p.cal.m.end_time = "10:00" } }
+        let next = if p.cal.timed() { 1u64 } else { 0 }
+        refocus(mut p, next, s.now)
+    } else if foot >= 60.0 && foot < 90.0 {
+        p.cal.m = potion.props.Moment {}
+        s.pop = .Some(move p)
+        keep(mut s)
+        s.pop = .None
+        return
+    }
+    s.pop = .Some(move p)
+    keep(mut s)
+}
+
+/// An hour later, on the same day.
+priv fn later(t: str) -> str {
+    let h: Option<u64> = try std.text.parse_u64(t[..2])
+    let x = h ?? 0
+    if x > 22 { t.clone() } else { "${two(x + 1)}:${t[3..5]}" }
+}

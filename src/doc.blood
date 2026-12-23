@@ -220,6 +220,9 @@ priv fn Editor.restore(mut e: Editor, move s: Snap) {
     e.edits += 1
 }
 
+/// How many steps can be undone.
+pub fn Editor.depth(e: Editor) -> u64 { e.undo.len() }
+
 pub fn Editor.undo_once(mut e: Editor) -> bool {
     let .Ok(s) = try e.undo.pop() else { return false }
     e.redo.push(Snap { blocks: e.blocks.clone(), sel: e.sel })

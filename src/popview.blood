@@ -1,0 +1,137 @@
+/// Draws the lists and the calendar of `pop.blood`.
+namespace potion.view
+
+priv fn popover(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, o: potion.pop.Pop) {
+    let (x, y) = potion.pop.at(s, o)
+    v.col("pop", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, clip_children: true, bg: .Some(p.ink.card), radius: 10.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.20 })
+        v.stack("panel", ui.Box { w: .Fixed(o.w()), h: .Fixed(o.h()), style: st }) { mut v =>
+            if o.want is .Day { calendar(s, p, mut v, o) } else { list(s, p, mut v, o) }
+            v.spacer("sp", .Fill, .Fill)
+        }
+        v.on_input { move ev => .Send(.Pop { ev: move ev }) }
+    }
+}
+
+priv fn list(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, o: potion.pop.Pop) {
+    let w = o.w()
+    let head = o.head_h()
+    let end = head + o.list_h()
+    let clip = v.style(ui.Style { clip_children: true })
+    if o.ask != "" {
+        outline(mut v, 8.0, 8.0, w - 16.0, 28.0, p.ink.well.with_alpha(0.55), p.ink.rule, 1.0, 6.0)
+        field(s, p, mut v, o.f, 16.0, 8.0, w - 32.0, 28.0, ui.Font.sized(14.0, ui.FACE_REGULAR), o.ask, false)
+    }
+    v.col("lines", ui.Box { w: .Fill, h: .Fixed(end), pad: ui.Insets { left: 0.0, top: head, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("in", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+            let at = -o.top
+            for i in 0..o.lines.len() {
+                let h = o.lines[i].h()
+                if at + h > 0.0 && at < o.list_h() { one_line(s, p, mut v, o, i, at, w) }
+                at += h
+            }
+            v.spacer("sp", .Fill, .Fill)
+        }
+    }
+    if o.all_h() > o.list_h() + 1.0 {
+        let view = o.list_h()
+        let tall = std.num.max(view * view / o.all_h(), 26.0)
+        fill(mut v, w - 7.0, head + (view - tall) * o.top / (o.all_h() - view), 4.0, tall, p.ink.faint.with_alpha(0.5), 2.0)
+    }
+}
+
+priv fn one_line(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, o: potion.pop.Pop, i: u64, y: f32, w: f32) {
+    let l = o.lines[i]
+    let h = l.h()
+    match l.look {
+        .Head => { write(mut v, l.name, 14.0, y + 2.0, w - 28.0, h - 4.0, p.ink.soft, 12.0, ui.FACE_MEDIUM); return }
+        .Rule => { fill(mut v, 0.0, y + 4.0, w, 1.0, p.ink.rule, 0.0); return }
+        .Note => { let _ = line_in(mut v, l.name, 14.0, y, w - 28.0, h, p.ink.soft, 13.0, ui.FACE_REGULAR); return }
+        _ => {}
+    }
+    let on = o.pick is .Some(k) && k == i
+    if on { fill(mut v, 5.0, y + 1.0, w - 10.0, h - 2.0, p.ink.hover, 6.0) }
+    let room = w - 28.0
+    let end = w - 14.0
+    // The button at the end shows on the line the pointer is on; a tick keeps its place otherwise.
+    if l.more != "" && on {
+        if o.side { fill(mut v, w - 34.0, y + 4.0, 24.0, h - 8.0, p.ink.well, 5.0) }
+        end -= 24.0
+    }
+    if l.on && !(l.look is .Switch) { end -= 22.0 }
+    match l.look {
+        .Chip | .Dot => {
+            let x: f32 = 13.0
+            if l.note != "" { write(mut v, l.note, 14.0, y, 60.0, h, p.ink.text, 14.0, ui.FACE_REGULAR); x += v.measure_text(l.note, ui.Font.sized(14.0, ui.FACE_REGULAR)) + 8.0 }
+            let _ = chip(p, mut v, l.name, l.tint, l.look is .Dot, x, y + (h - 20.0) / 2.0, end - x)
+        }
+        .Swatch => {
+            let (bg, _fg) = potion.theme.tag_named(p.dark, l.tint)
+            outline(mut v, 14.0, y + 6.0, 18.0, 18.0, bg, p.ink.rule, 1.0, 4.0)
+            write(mut v, l.name, 42.0, y, end - 42.0, h, p.ink.text, 14.0, ui.FACE_REGULAR)
+        }
+        _ => {
+            let x: f32 = if l.icon != "" || l.look is .Page | .Person { 42.0 } else { 14.0 }
+            let tail: f32 = if l.note != "" { std.num.min(v.measure_text(l.note, ui.Font.sized(13.0, ui.FACE_REGULAR)), room / 2.0) } else { 0.0 }
+            let _ = line_in(mut v, l.name, x, y, end - x - (if tail > 0.0 { tail + 10.0 } else { 0.0 }), h, p.ink.text, 14.0, ui.FACE_REGULAR)
+            if tail > 0.0 { let t = cut(mut v, l.note, tail + 1.0, 13.0, ui.FACE_REGULAR); write_right(mut v, t, end - tail - 6.0, y, tail + 6.0, h, p.ink.soft, 13.0, ui.FACE_REGULAR) }
+        }
+    }
+    if l.look is .Switch {
+        fill(mut v, w - 42.0, y + 7.0, 28.0, 16.0, if l.on { p.ink.accent } else { p.ink.faint.with_alpha(0.6) }, 8.0)
+        fill(mut v, if l.on { w - 28.0 } else { w - 40.0 }, y + 9.0, 12.0, 12.0, ui.Color.from_rgb(0xffffff, 1.0), 6.0)
+    }
+    // Pictures and symbols go on last.
+    if l.look is .Person { face_of(s, p, mut v, l.icon, l.name, 14.0, y + 5.0, 20.0) }
+    else if l.look is .Page { glyph(s, p, mut v, l.icon, l.tint == "table", 15.0, y + 6.0, 18.0) }
+    else if l.icon != "" && l.look is .Plain | .Switch { mark(mut v, l.icon, .Symbol, 14.0, y + 6.0, 18.0, p.ink.soft) }
+    if l.on && !(l.look is .Switch) { mark(mut v, "checkmark", .Symbol, end + 2.0, y + 6.0, 18.0, p.ink.text) }
+    if l.more != "" && on { mark(mut v, l.more, .Symbol, w - 31.0, y + 6.0, 18.0, p.ink.soft) }
+}
+
+priv fn calendar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, o: potion.pop.Pop) {
+    let c = o.cal.clone()
+    let w = o.w()
+    let font = ui.Font.sized(14.0, ui.FACE_REGULAR)
+    for i in 0..4u64 {
+        let .Some(b) = o.box_at(i) else { continue }
+        let on = c.on == i
+        outline(mut v, b.x, b.y, b.w, b.h, p.ink.well.with_alpha(0.55), if on { p.ink.accent } else { p.ink.rule }, if on { 1.5 } else { 1.0 }, 6.0)
+        if on { field(s, p, mut v, o.f, b.x + 9.0, b.y, b.w - 14.0, b.h, font, "Type a date", false) } else { write(mut v, c.box_text(i), b.x + 9.0, b.y, b.w - 12.0, b.h, p.ink.text, 14.0, ui.FACE_REGULAR) }
+    }
+    let mid = o.month_y()
+    write(mut v, "${potion.pop.month_name(c.month)} ${c.year}", 16.0, mid, 130.0, 30.0, p.ink.text, 13.5, ui.FACE_SEMIBOLD)
+    write_mid(mut v, "Today", 138.0, mid, 46.0, 30.0, p.ink.soft, 12.5, ui.FACE_REGULAR)
+    let names: [str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+    for i in 0..7u64 { write_mid(mut v, names[i], 12.0 + i.to_f32() * potion.pop.DAY, mid + 30.0, potion.pop.DAY, 20.0, p.ink.soft, 11.5, ui.FACE_REGULAR) }
+    let top = o.grid_y()
+    let today = std.time.format_date(potion.when.today(s.now))
+    for n in 0..42u64 {
+        let day = c.day(n)
+        let x = 12.0 + (n % 7).to_f32() * potion.pop.DAY
+        let y = top + (n / 7).to_f32() * potion.pop.ROWS
+        let number: Option<u64> = try std.text.parse_u64(day[std.num.max(day.len(), 2) - 2..])
+        let end = day == c.m.day || (c.m.end != "" && day == c.m.end)
+        let within = c.m.end != "" && std.text.cmp(day, c.m.day) != .Less && std.text.cmp(day, c.m.end) != .Greater
+        if within { fill(mut v, x, y + 1.0, potion.pop.DAY, potion.pop.ROWS - 2.0, p.ink.accent.with_alpha(0.16), 0.0) }
+        if end { fill(mut v, x + 1.0, y + 1.0, potion.pop.DAY - 2.0, potion.pop.ROWS - 2.0, p.ink.accent, 6.0) }
+        else if c.over is .Some(k) && k == n { fill(mut v, x + 1.0, y + 1.0, potion.pop.DAY - 2.0, potion.pop.ROWS - 2.0, p.ink.hover, 6.0) }
+        else if day == today { fill(mut v, x + 5.0, y + 3.0, potion.pop.DAY - 10.0, potion.pop.ROWS - 6.0, ui.Color.from_rgb(0xeb5757, 1.0), 12.0) }
+        let mine = (n / 7 == 0 && (number ?? 0) > 7) || (n / 7 > 3 && (number ?? 0) < 15)
+        write_mid(mut v, "${number ?? 0}", x, y, potion.pop.DAY, potion.pop.ROWS, if end || (day == today && !(c.over is .Some(k) && k == n)) { p.ink.on_accent } else if mine { p.ink.faint } else { p.ink.text }, 13.5, ui.FACE_REGULAR)
+    }
+    let foot = o.foot_y()
+    fill(mut v, 0.0, foot - 5.0, w, 1.0, p.ink.rule, 0.0)
+    let over: f32 = o.top
+    for i in 0..3u64 {
+        let y = foot + i.to_f32() * 30.0
+        if over > 0.0 && over < 90.0 && (over / 30.0).to_u64() == i { fill(mut v, 5.0, y + 1.0, w - 10.0, 28.0, p.ink.hover, 6.0) }
+        write(mut v, if i == 0 { "End date" } else if i == 1 { "Include time" } else { "Clear" }, 14.0, y, 150.0, 30.0, p.ink.text, 14.0, ui.FACE_REGULAR)
+        if i == 2 { continue }
+        let set = if i == 0 { c.ranged() } else { c.timed() }
+        fill(mut v, w - 42.0, y + 7.0, 28.0, 16.0, if set { p.ink.accent } else { p.ink.faint.with_alpha(0.6) }, 8.0)
+        fill(mut v, if set { w - 28.0 } else { w - 40.0 }, y + 9.0, 12.0, 12.0, ui.Color.from_rgb(0xffffff, 1.0), 6.0)
+    }
+    mark(mut v, "chevron.left", .Symbol, 188.0, mid + 6.0, 18.0, p.ink.soft)
+    mark(mut v, "chevron.right", .Symbol, 216.0, mid + 6.0, 18.0, p.ink.soft)
+}

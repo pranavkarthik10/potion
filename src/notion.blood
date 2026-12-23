@@ -138,6 +138,8 @@ pub struct Haul {
     pub left: u64 = 0
     /// Rows that could not be understood at all.
     pub bad: u64 = 0
+    /// Everyone known by name, as a value holds them, with their ids.
+    pub people: Vec<(str, potion.table.Part)> = []
 }
 
 struct Index {
@@ -414,12 +416,31 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
         item.print = item.printed()
         h.items.push(move item)
     }
+    for k in ix.users.keys() { if ix.recs[ix.users.lookup(k) ?? 0].name != "" { h.people.push((k.clone(), person(ix, k))) } }
+    h.people.sort_by({ a, b => std.text.cmp(std.text.lower(a.1.shown), std.text.lower(b.1.shown)) })
     potion.reckon.settle(mut h.items, over.now)
     h
 }
 
 /// Grid or board is this app's own choice, so it is left out.
 pub fn Item.printed(x: Item) -> u64 { if x.table is .Some(t) { std.hash.xxh64(std.json.encode(potion.table.Table { look: .Grid, ..t.clone() }), 7) } else { potion.doc.print_of(x.blocks, x.links) } }
+
+/// The same for a database whose content was written the same, whatever Notion works out or fills in by itself.
+pub fn Item.said_print(x: Item) -> u64 {
+    let .Some(t) = x.table.clone() else { return x.print }
+    let own: Vec<str> = []
+    for k in 0..t.columns.len() {
+        if !t.columns[k].locked { continue }
+        own.push(t.columns[k].id.clone())
+        t.columns[k].face = potion.table.Face {}
+        t.columns[k].making = ""
+        t.columns[k].kind = .Text
+        t.columns[k].options = []
+        for r in mut t.rows { r.cells[k] = "" }
+    }
+    for r in mut t.rows { r.page = ""; r.icon = ""; let rich = std.mem.take(mut r.rich); rich.retain({ z => !own.contains(z.col) }); r.rich = move rich }
+    std.hash.xxh64(std.json.encode(potion.table.Table { look: .Grid, ..t.clone() }), 7)
+}
 
 // ---- text
 

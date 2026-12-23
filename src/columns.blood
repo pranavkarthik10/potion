@@ -88,6 +88,7 @@ priv fn become(mut c: potion.table.Column, wire: str) {
     c.locked = !writable(wire)
     c.face = potion.table.Face {}
     c.calc = ""
+    c.making = ""
     if !keep { c.options = [] }
     if wire == "status" { stages(mut c) }
 }
@@ -241,4 +242,83 @@ pub fn add_choice(mut t: potion.table.Table, c: u64, name_: str) {
     if name == "" || !(t.option_index(c, name) is .None) { return }
     let tint = TINTS[(t.columns[c].options.len() * 7 + 1) % 10].clone()
     t.columns[c].options.push(potion.table.Choice { name: move name, tint: move tint })
+}
+
+/// Puts one table's cell in another's, with all that is kept beside it.
+pub fn copy_cell(mut t: potion.table.Table, r: u64, c: u64, from: potion.table.Table, fr: u64, fc: u64) {
+    let id = t.columns[c].id.clone()
+    forget(mut t.rows[r], id)
+    t.rows[r].cells[c] = from.rows[fr].cells[fc].clone()
+    if rich(from.rows[fr], from.columns[fc].id) is .Some(k) { t.rows[r].rich.push(potion.table.Rich { col: move id, text: k.text.clone(), parts: k.parts.clone() }) }
+}
+
+// ---- lists of people, pages and files
+
+/// The things in a cell that holds several, without the commas between them.
+pub fn things(t: potion.table.Table, r: u64, c: u64) -> Vec<potion.table.Part> {
+    let out: Vec<potion.table.Part> = []
+    for p in parts(t, r, c) { if p.shown.trim() != "," && p.json != "[\",\"]" { out.push(p.clone()) } }
+    out
+}
+
+/// Puts several things in a cell.
+pub fn put_things(mut t: potion.table.Table, r: u64, c: u64, xs: [potion.table.Part]) {
+    let ps: Vec<potion.table.Part> = []
+    for x in xs { if !ps.is_empty() { ps.push(potion.table.Part { shown: ",", json: "[\",\"]" }) }; ps.push(x.clone()) }
+    put(mut t, r, c, ps)
+}
+
+/// Adds a person or page to a cell, or takes it out. `key` is `u` or `p`. Says whether it is there now.
+pub fn turn(mut t: potion.table.Table, r: u64, c: u64, key: str, x: potion.table.Part) -> bool {
+    let id = mark_in(x.json, key)
+    let all = things(t, r, c)
+    let had = all.len()
+    all.retain({ y => mark_in(y.json, key) != id })
+    let added = all.len() == had
+    if added { if t.columns[c].face.one { all.clear() }; all.push(x.clone()) }
+    put_things(mut t, r, c, all)
+    added
+}
+
+/// A page as a relation holds it.
+pub fn page_part(id: str, space: str, name: str, icon: str) -> potion.table.Part {
+    potion.table.Part { shown: name.clone(), json: "[\"‣\",[[\"p\",${q(id)},${q(space)}]]]", icon: icon.clone() }
+}
+
+/// Makes a choice the one a status has until somebody picks another. Pages that only showed the old one show this one.
+pub fn set_start(mut t: potion.table.Table, c: u64, name: str) {
+    let was = t.columns[c].face.start.clone()
+    t.columns[c].face.start = name.clone()
+    let id = t.columns[c].id.clone()
+    for r in 0..t.rows.len() {
+        let given = rich(t.rows[r], id) is .Some(k) && k.parts.is_empty() && k.text == t.rows[r].cells[c] && k.text == was
+        if given { forget(mut t.rows[r], id); t.rows[r].cells[c] = "" }
+        start(mut t, r, c)
+    }
+}
+
+/// Moves a status's choice to another group.
+pub fn set_group(mut t: potion.table.Table, c: u64, i: u64, group: str) {
+    let id = t.columns[c].options[i].id.clone()
+    let groups = std.mem.take(mut t.columns[c].face.groups)
+    let out: Vec<potion.table.Group> = []
+    for g in groups {
+        let has: Vec<str> = []
+        for x in g.has { if x != id { has.push(x.clone()) } }
+        if g.id == group { has.push(id.clone()) }
+        out.push(potion.table.Group { has: move has, ..g.clone() })
+    }
+    t.columns[c].face.groups = move out
+}
+
+/// A typed number as a cell keeps it: `$1,200` as `1200` and `45%` as `0.45`.
+pub fn number_in(text: str) -> Option<str> {
+    let t = text.trim()
+    if t == "" { return .Some("") }
+    let clean: str = ""
+    for i in 0..t.len() { let b = t.byte(i); if (b >= '0' && b <= '9') || b == '.' || b == '-' || b == 'e' || b == 'E' || b == '+' { clean.push(t[i..i + 1]) } }
+    let .Some(x) = potion.table.number(clean) else { return .None }
+    // Words with a digit in them aren't numbers.
+    for i in 0..t.len() { let b = t.byte(i); if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { if t.byte(i) != 'e' && t.byte(i) != 'E' { return .None } } }
+    .Some(if t.ends_with("%") { bare(x / 100.0) } else { bare(x) })
 }

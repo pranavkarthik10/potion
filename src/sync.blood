@@ -20,6 +20,9 @@ pub struct Net {
     /// Each workspace's sidebar record, and the pages starred in them.
     views: Vec<(str, str)> = []
     pub stars: Vec<str> = []
+    /// Everyone known by name, and who is in each workspace as far as it was asked.
+    pub people: Vec<(str, potion.table.Part)> = []
+    pub members: Map<str, Vec<str>> = Map.new()
     pub over: potion.notion.Over = potion.notion.Over {}
     /// The Notion app's records as last read.
     pub local: str = ""
@@ -32,6 +35,8 @@ pub struct Net {
     retry_at: i64 = 0
     /// Records changed by saves that went through, to be read back: table, id, workspace.
     touched: Vec<(str, str, str)> = []
+    /// Records Notion changes by itself with the next save, such as the other side of a relation.
+    pub also: Vec<(str, str, str)> = []
     syncing: bool = false
     sync_at: i64 = 0
     checks: u64 = 0
@@ -103,10 +108,17 @@ pub fn save(mut s: potion.app.State, i: u64) needs { std.sys.Fs } {
         else { for k in 0..s.ed.blocks.len() { s.ed.blocks[k].src = next.blocks[k].src.clone() } }
     }
     let space = next.space.clone()
-    let _ = s.net.hoped.put(id.clone(), next.print)
     s.lib.notes[i].seen_at = 1
-    s.lib.put_live(move next)
+    let table = !(next.table is .None)
+    sent(mut s, move next)
     send(mut s, id, space, move ops)
+    potion.base.follow(mut s, id, table)
+}
+
+/// Takes a page as it was just sent, and remembers what it should read back as.
+pub fn sent(mut s: potion.app.State, move x: potion.notion.Item) {
+    let _ = s.net.hoped.put(x.id.clone(), x.said_print())
+    s.lib.put_live(move x)
 }
 
 priv fn post(name: str, body: str, tag: str) -> bool needs { potion.mac.Mac } { potion.mac.Mac.notion_post(name, body, tag) }
@@ -200,6 +212,29 @@ priv fn find_pages(s: potion.app.State) needs { potion.mac.Mac } {
     }
 }
 
+/// Asks who can be put in a workspace's people columns, once a run.
+pub fn ask_members(mut s: potion.app.State, space: str) needs { potion.mac.Mac } {
+    if !on(s) || space == "" || s.net.members.contains(space) { return }
+    let _ = s.net.members.put(space.clone(), [])
+    let _ = post("getVisibleUsers", "{\"spaceId\":${q(space)}}", "people $space")
+}
+
+priv fn learn_members(mut s: potion.app.State, space: str, body: str) needs { potion.mac.Mac } fails { std.json.Bad } {
+    let ids: Vec<str> = []
+    let ask: str = ""
+    if std.json.Cursor.new(body).opt_field("users")? is .Some(us) {
+        let each = us
+        while each.next_elem()? is .Some(u) {
+            let id = u.str_or("userId", "")?
+            if id == "" { continue }
+            if !s.net.people.any({ p => p.0 == id }) { if ask != "" { ask.push(",") }; ask.push("{\"pointer\":{\"table\":\"notion_user\",\"id\":${q(id)}},\"version\":-1}") }
+            ids.push(move id)
+        }
+    }
+    let _ = s.net.members.put(space.clone(), move ids)
+    if ask != "" { let _ = post("syncRecordValues", "{\"requests\":[$ask]}", "find") }
+}
+
 priv fn touched_by(ops: [str], mut out: Vec<(str, str, str)>) fails { std.json.Bad } {
     for text in ops {
         let p = std.json.Cursor.new(text).field("pointer")?
@@ -221,6 +256,7 @@ priv fn saved(mut s: potion.app.State, code: str, body: str) needs { std.sys.Fs 
         s.net.tries = 0
         if s.notice.starts_with("Couldn’t reach Notion") { s.notice = "" }
         let _: Option<()> = try touched_by(t.ops, mut s.net.touched)
+        for x in std.mem.take(mut s.net.also) { if !s.net.touched.any({ y => y.1 == x.1 }) { s.net.touched.push(x.clone()) } }
         s.net.checks = 0
         s.net.sync_at = 0
         keep(mut s)
@@ -311,6 +347,8 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.mac.Mac, std.sy
         if s.net.checks < 3 && !settled(s) { s.net.checks += 1; s.net.sync_at = s.now.ns + SECOND; return }
         s.net.touched = []
         s.net.hoped = Map.new()
+    } else if tag.starts_with("people ") {
+        if good { let _: Option<()> = try learn_members(mut s, tag[7..].clone(), body) }
     } else if tag == "find" {
         if good && !s.net.over.absorb(body).is_empty() { s.net.stale = true }
     } else if tag.starts_with("rows ") {
@@ -340,18 +378,20 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.mac.Mac, std.sy
 
 priv fn settled(s: potion.app.State) -> bool {
     let items = potion.notion.gather(s.net.local, s.net.over, s.net.keep).items
-    for x in items { if s.net.hoped.lookup(x.id) is .Some(p) { if p != x.print { return false } } }
+    for x in items { if s.net.hoped.lookup(x.id) is .Some(p) { if p != x.said_print() { return false } } }
     true
 }
 
 /// Whether the notes can be brought up to date without getting in the way of an edit.
 pub fn calm(s: potion.app.State) -> bool {
-    s.net.stale && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.dirty && s.edit is .None && s.slash is .None && s.composing == 0 && s.drag == potion.app.Drag.None
+    s.net.stale && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.dirty && s.edit is .None && s.slash is .None && (if s.pop is .Some(p) { p.waits() } else { true }) && s.composing == 0 && s.drag == potion.app.Drag.None
 }
 
 pub fn fresh_items(mut s: potion.app.State) -> Vec<str> {
     s.net.stale = false
-    let changed = s.lib.set_live(potion.notion.gather(s.net.local, s.net.over, s.net.keep).items)
+    let haul = potion.notion.gather(s.net.local, s.net.over, s.net.keep)
+    s.net.people = haul.people.clone()
+    let changed = s.lib.set_live(haul.items)
     for m in mut s.lib.notes { if m.notion { if s.lib.live.lookup(m.id) is .Some(x) { m.pinned = s.net.stars.contains(x.block.id) } } }
     changed
 }
@@ -416,12 +456,29 @@ pub fn row_page(mut s: potion.app.State, r: u64) -> str {
     let row = s.desk.t.rows[r].clone()
     let .Some(db) = s.lib.live.lookup(s.open) else { return "" }
     if row.id == "" || db.simple { return "" }
+    row_in(mut s, db, row)
+}
+
+/// The page with an id of Notion's, when it is here or is a row of a database that is.
+pub fn page_of(mut s: potion.app.State, raw: str) -> str {
+    let id = potion.notion.note_id(raw)
+    if s.lib.live.contains(id) { return id }
+    let up: str = ""
+    let at: u64 = 0
+    for x in s.lib.live.values_view() { if x.table is .Some(t) { if !x.simple { if t.rows.find_index({ r => r.id == raw }) is .Some(i) { up = x.id.clone(); at = i; break } } } }
+    let .Some(db) = s.lib.live.lookup(up) else { return "" }
+    let .Some(t) = db.table.clone() else { return "" }
+    row_in(mut s, db, t.rows[at])
+}
+
+priv fn row_in(mut s: potion.app.State, db: potion.notion.Item, row: potion.table.Row) -> str {
     let id = potion.notion.note_id(row.id)
     if !s.net.keep.contains(row.id) { s.net.keep.push(row.id.clone()) }
     if s.lib.live.contains(id) { return id }
     let x = potion.notion.Item { id: id.clone(), raw: row.id.clone(), space: db.space.clone(), parent: db.id.clone(), block: potion.notion.Holder { id: row.id.clone(), up: db.raw.clone(), within: "collection" }, made: s.now.ns, edited: s.now.ns, partial: true }
     let title = potion.doc.Block.plain(.Title, row.cells[0])
     title.src = row.id.clone()
+    x.look.icon = row.icon.clone()
     x.blocks = [move title]
     x.print = x.printed()
     s.lib.adopt(move x, s.now.ns)

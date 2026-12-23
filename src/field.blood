@@ -36,3 +36,31 @@ pub fn Field.erase(mut f: Field, back: bool, word: bool) {
 }
 
 pub fn Field.selected(f: Field) -> str { f.text[f.lo()..f.hi()] }
+
+/// Takes a key or typed text. `loose` is how much text an input method is still composing; returns how much is now.
+/// Says `None` for keys that mean something to whoever holds the field, such as Enter.
+pub fn Field.take(mut f: Field, ev: ui.InputEvent, loose: u64) -> Option<u64> {
+    let m = ev.mods
+    if loose > 0 && ev.kind is .Text { .. } | .Composing { .. } {
+        let to = f.caret
+        f.go(to - std.num.min(loose, to), false)
+        f.go(to, true)
+        f.insert("")
+    }
+    match ev.kind {
+        .Text { text } => f.insert(text)
+        .Composing { text, .. } => { f.insert(text); return .Some(text.len()) }
+        .Key { key, .. } => match key {
+            .Left => if m.cmd { f.go(0, m.shift) } else { f.left(m.opt, m.shift) }
+            .Right => if m.cmd { let n = f.text.len(); f.go(n, m.shift) } else { f.right(m.opt, m.shift) }
+            .Home => f.go(0, m.shift)
+            .End => { let n = f.text.len(); f.go(n, m.shift) }
+            .Backspace => if m.cmd { f.go(0, true); f.insert("") } else { f.erase(true, m.opt) }
+            .Delete => f.erase(false, m.opt)
+            .Space => f.insert(" ")
+            _ => return .None
+        }
+        _ => return .None
+    }
+    .Some(0)
+}

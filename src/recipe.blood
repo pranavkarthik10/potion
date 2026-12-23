@@ -1,0 +1,83 @@
+/// What a formula or a rollup is worked out from, between how Notion keeps it and how it is typed.
+namespace potion.props
+
+/// The part of a computed column's definition that says how it is computed.
+pub fn recipe(raw: str) -> str {
+    let out: str = "{"
+    for k in ["relation_property", "target_property", "target_property_type", "aggregation", "formula2"] {
+        let v: Option<str> = try field_in(raw, k)
+        if v is .Some(x) && x != "" { if out.len() > 1 { out.push(",") }; out.push("${q(k)}:$x") }
+    }
+    if out.len() == 1 { "" } else { "$out}" }
+}
+
+priv fn field_in(raw: str, k: str) -> str fails { std.json.Bad } {
+    if raw == "" { return "" }
+    match std.json.Cursor.new(raw).opt_field(k)? { .Some(v) => std.text.from_utf8_lossy(v.raw()?), .None => "" }
+}
+
+priv fn code_in(raw: str) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if raw == "" { return out }
+    let .Some(f) = std.json.Cursor.new(raw).opt_field("formula2")? else { return out }
+    let .Some(code) = f.opt_field("code")? else { return out }
+    let segs = code
+    while segs.next_elem()? is .Some(x) { out.push(std.text.from_utf8_lossy(x.raw()?)) }
+    out
+}
+
+priv fn pieces_of(raw: str) -> Vec<str> { let got: Option<Vec<str>> = try code_in(raw); got ?? [] }
+
+priv fn word_of(seg: str) -> str {
+    let got: Option<str> = try first_in(seg)
+    got ?? ""
+}
+
+priv fn first_in(seg: str) -> str fails { std.json.Bad } {
+    let c = std.json.Cursor.new(seg)
+    match c.next_elem()? { .Some(x) => x.as_str()?, .None => "" }
+}
+
+/// Whether a formula is only words and columns of its own database, so that it can be typed here and nothing in it is lost.
+pub fn formula_plain(making: str) -> bool {
+    let all = pieces_of(making)
+    if all.is_empty() { return false }
+    for x in all { if word_of(x) == "‣" { let p = mark_in(x, "fpp"); if p == "" || p.contains("contextValueId") { return false } } }
+    true
+}
+
+/// A formula as it is typed, with each column as `prop("Name")`.
+pub fn formula_text(making: str, t: potion.table.Table) -> str {
+    let out: str = ""
+    for x in pieces_of(making) {
+        let p = mark_in(x, "fpp")
+        if p == "" { out.push(word_of(x)); continue }
+        let id: Option<str> = try field_in(p, "property")
+        let name: str = "?"
+        for c in t.columns { if q(c.id) == (id ?? "") { name = c.name.clone() } }
+        out.push("prop(${q(name)})")
+    }
+    out.replace("\n", " ")
+}
+
+/// What to say in a column's definition for a typed formula, or nothing when it can't be read.
+pub fn formula_code(text: str, t: potion.table.Table, db: str, space: str) -> Option<str> {
+    if text.trim() == "" || !potion.formula.parse(text).ok { return .None }
+    let out: Vec<str> = []
+    let from: u64 = 0
+    loop {
+        let at = (try text.find_from("prop(\"", from)).ok() ?? text.len()
+        if at >= text.len() { break }
+        let end = (try text.find_from("\")", at + 6)).ok() ?? text.len()
+        if end >= text.len() { return .None }
+        let name: str = text[at + 6..end].clone()
+        let .Some(i) = t.columns.find_index({ c => c.name == name }) else { return .None }
+        if at > from { out.push("[${q(text[from..at])}]") }
+        out.push("[\"‣\",[[\"fpp\",{\"property\":${q(t.columns[i].id)},\"collection\":{\"id\":${q(db)},\"table\":\"collection\",\"spaceId\":${q(space)}}}]]]")
+        from = end + 2
+    }
+    if from < text.len() { out.push("[${q(text[from..])}]") }
+    let all: str = ""
+    for i in 0..out.len() { if i > 0 { all.push(",") }; all.push(out[i]) }
+    .Some("{\"formula2\":{\"code\":[$all]}}")
+}

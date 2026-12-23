@@ -34,10 +34,29 @@ pub fn answer() -> str {
 /// Puts the sample in place of Notion and opens it. `every:300` scrolls right first.
 pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs } {
     begin(mut s)
-    let right: Option<f64> = if scene.len() > 6 { try std.num.parse_f64(scene[6..]) } else { .None }
+    let what = if scene.len() > 6 { scene[6..].clone() } else { "" }
+    let right: Option<f64> = try std.num.parse_f64(what)
     s.sx = (right ?? 0.0).to_f32()
     s.arrange()
     s.focus_body(mut c)
+    // `every:row` opens a row's page, `every:cell ID` what edits a cell, and `every:col ID` what is said about a column.
+    let page = what.starts_with("page ")
+    if what == "row" || page { let to = potion.sync.page_of(mut s, "33333333-0000-4000-8000-000000000001"); s.show(to); s.arrange() }
+    let gap = (try what.find(" ")).ok() ?? what.len()
+    if gap == what.len() { return }
+    let db = "n11111111000040008000000000000001"
+    let id = what[gap + 1..].clone()
+    let .Some(t) = potion.base.of(s, db) else { return }
+    let k = t.columns.find_index({ x => x.id == id }) ?? 0
+    if page { for i in 0..s.panel.props.len() { if s.panel.props[i].c == k { let y = potion.panel.top(s) + s.panel.props[i].y + 10.0; let (cx, _w) = s.column(); let _ = potion.panel.down(mut s, ui.InputEvent { kind: .Down { button: .Left, clicks: 1 }, x: cx + 200.0, y, rect: ui.Rect.new(0.0, 0.0, 832.0, 668.0), mods: ui.Mods {}, time_ns: 0 }, 1); break } }; return }
+    s.cell = (0, k)
+    s.mark = (0, k)
+    potion.grid.show_cell(mut s)
+    let x = potion.grid.col_x(s, k)
+    if what.starts_with("cell ") { potion.pop.cell(mut s, db, 0, k, x, potion.grid.HEAD, potion.grid.LINE, "") }
+    if what.starts_with("col ") { potion.pop.column(mut s, db, k, x, 0.0, potion.grid.HEAD) }
+    if what.starts_with("sum ") { potion.pop.summing(mut s, db, k, x, potion.grid.row_y(s, 4), potion.grid.LINE) }
+    if what.starts_with("add ") { potion.pop.adding(mut s, db, k, x, 0.0, potion.grid.HEAD) }
 }
 
 pub fn begin(mut s: potion.app.State) needs { potion.layout.Metrics, std.sys.Fs } {

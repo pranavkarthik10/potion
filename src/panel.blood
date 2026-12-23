@@ -1,0 +1,171 @@
+/// A database row's properties, between the name of its page and what is written on it.
+namespace potion.panel
+
+pub const LINE: f32 = 34.0
+pub const NAME: f32 = 168.0
+priv const WORDS: f32 = 21.0
+
+/// One property: its column, and where its line is, from the top of the panel.
+pub struct Prop { pub c: u64, pub y: f32, pub h: f32, pub words: Vec<str> = [] }
+
+/// The database and row the open page is, and the lines on show. `more` is how many are folded away.
+pub struct Panel { pub db: str = "", pub r: u64 = 0, pub props: Vec<Prop> = [], pub more: u64 = 0, pub open: bool = false, pub h: f32 = 0.0 }
+
+@derive(Copy, Eq)
+pub enum Hit { None, Name(u64), Value(u64), More, Add }
+
+pub fn Panel.is_on(p: Panel) -> bool { p.db != "" }
+priv fn Panel.foot(p: Panel) -> f32 { let y: f32 = 0.0; for x in p.props { y = x.y + x.h }; y }
+
+/// Whether a column holds nothing for a row, where Notion says a property can be hidden.
+priv fn bare(t: potion.table.Table, r: u64, c: u64) -> bool { t.rows[r].cells[c] == "" }
+
+/// The columns in the order a row's page lists them, and whether each is folded away.
+pub fn listed(t: potion.table.Table, order: [str], r: u64) -> Vec<(u64, bool)> {
+    let out: Vec<(u64, bool)> = []
+    let hides = t.columns.any({ c => c.shows == "hide" || c.shows == "hide_if_empty" })
+    let all: Vec<u64> = []
+    for id in order { if t.columns.find_index({ c => c.id == id }) is .Some(i) { if !all.contains(i) { all.push(i) } } }
+    for i in 0..t.columns.len() { if !all.contains(i) { all.push(i) } }
+    for i in all {
+        // The name is the page's own title.
+        if i == 0 { continue }
+        let how = if t.columns[i].shows != "" { t.columns[i].shows.clone() } else if hides { "hide_if_empty" } else { "show" }
+        out.push((i, how == "hide" || (how == "hide_if_empty" && bare(t, r, i))))
+    }
+    out
+}
+
+/// Works out what is on show for the open page.
+pub fn arrange(mut s: potion.app.State, width: f32) needs { potion.layout.Metrics } {
+    s.panel = Panel {}
+    let .Some(x) = s.lib.live.get_view(s.open) else { return }
+    if x.block.within != "collection" { return }
+    let db = potion.notion.note_id(x.block.up)
+    let .Some(d) = s.lib.live.get_view(db) else { return }
+    let .Some(t) = d.table else { return }
+    let .Some(r) = t.rows.find_index({ y => y.id == x.raw }) else { return }
+    let p = Panel { db: db.clone(), r, open: s.opened.lookup("panel $db") ?? false }
+    let y: f32 = 4.0
+    for (c, folded) in listed(t, d.page_order, r) {
+        if folded { p.more += 1; if !p.open { continue } }
+        let words: Vec<str> = []
+        // Long text goes on over several lines, as Notion has it.
+        let wire = potion.props.wire(t.columns[c])
+        if wire == "text" && potion.props.parts(t, r, c).is_empty() { words = wrapped(t.rows[r].cells[c], width - NAME - 24.0) }
+        let h = LINE + std.num.max(words.len(), 1).to_f32() * WORDS - WORDS
+        p.props.push(Prop { c, y, h, words: move words })
+        y += h
+    }
+    p.h = y + (if p.more > 0 { LINE } else { 0.0 }) + LINE + 22.0
+    s.panel = move p
+}
+
+/// Breaks text into lines at its spaces.
+priv fn wrapped(text: str, room: f32) -> Vec<str> needs { potion.layout.Metrics } {
+    let out: Vec<str> = []
+    let now: str = ""
+    for w in text.split(" ") {
+        let next = if now == "" { w.clone() } else { "$now $w" }
+        if now != "" && potion.layout.Metrics.width(next, 14.0, ui.FACE_REGULAR) > room { out.push(move now); now = w.clone(); if out.len() > 30 { break } } else { now = move next }
+    }
+    out.push(move now)
+    out
+}
+
+/// The top of the panel in the page, as scrolled.
+pub fn top(s: potion.app.State) -> f32 { s.doc_top() - s.scroll + s.lay.tops[0] + s.lay.blocks[0].h + 6.0 }
+
+pub fn hit(s: potion.app.State, x: f32, y: f32) -> Hit {
+    if !s.panel.is_on() || s.lay.blocks.is_empty() { return .None }
+    let (cx, w) = s.column()
+    let at = y - top(s)
+    if at < 0.0 || at > s.panel.h - 22.0 || x < cx - 8.0 || x > cx + w + 8.0 { return .None }
+    for i in 0..s.panel.props.len() { let p = s.panel.props[i]; if at >= p.y && at < p.y + p.h { return if x < cx + NAME - 6.0 { .Name(i) } else { .Value(i) } } }
+    let foot = s.panel.foot()
+    if x > cx + 190.0 || at < foot { return .None }
+    if s.panel.more > 0 { if at < foot + LINE { return .More }; return if at < foot + LINE * 2.0 { .Add } else { .None } }
+    if at < foot + LINE { .Add } else { .None }
+}
+
+/// A click on the panel. Says whether it was one.
+pub fn down(mut s: potion.app.State, ev: ui.InputEvent, clicks: u32) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let at = hit(s, ev.x, ev.y)
+    if at is .None { return false }
+    let (cx, _w) = s.column()
+    // A click in the text being typed moves its caret.
+    if at is .Value(i) && s.edit is .Some(e) && e.at == potion.app.Spot.Prop(s.panel.props[i].c) {
+        let f = potion.field.Field { text: e.f.text.clone(), anchor: e.f.anchor, caret: e.f.caret }
+        if clicks > 1 { f.go(0, false); let n = f.text.len(); f.go(n, true) } else { let o = potion.grid.byte_at(f.text, ev.x - cx - NAME - potion.grid.PAD, 14.0, ui.FACE_REGULAR); f.go(o, ev.mods.shift) }
+        s.edit = .Some(potion.app.Edit { at: e.at, f: move f })
+        return true
+    }
+    potion.grid.commit(mut s)
+    let db = s.panel.db.clone()
+    let y = top(s)
+    match at {
+        .None => {}
+        .More => { let _ = s.opened.put("panel $db", !s.panel.open) }
+        .Add => if potion.base.can(s, db) {
+            let foot = y + s.panel.foot() + (if s.panel.more > 0 { LINE } else { 0.0 })
+            let n = if potion.base.of(s, db) is .Some(t) { t.columns.len() } else { 0u64 }
+            potion.pop.adding(mut s, db, n, cx, foot, LINE)
+        } else { potion.mac.Mac.beep() }
+        .Name(i) => if potion.base.can(s, db) { let p = s.panel.props[i].clone(); potion.pop.column(mut s, db, p.c, cx, y + p.y, LINE) }
+        .Value(i) => value(mut s, i, ev.mods.cmd)
+    }
+    true
+}
+
+priv fn value(mut s: potion.app.State, i: u64, open: bool) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let db = s.panel.db.clone()
+    let r = s.panel.r
+    let p = s.panel.props[i].clone()
+    let .Some(t) = potion.base.of(s, db) else { return }
+    let wire = potion.props.wire(t.columns[p.c])
+    let had = t.rows[r].cells[p.c].clone()
+    if open && follow(wire, had) { return }
+    if t.columns[p.c].locked || wire == "file" { return }
+    if !potion.base.can(s, db) { potion.mac.Mac.beep(); return }
+    let (cx, _w) = s.column()
+    match wire {
+        "checkbox" => potion.base.change(mut s, db) { mut t => t.rows[r].cells[p.c] = if had == "1" { "" } else { "1" } }
+        "select" | "multi_select" | "status" | "person" | "relation" | "date" => { let y = top(s) + p.y; potion.pop.cell(mut s, db, r, p.c, cx + NAME, y, LINE, "") }
+        _ => s.edit = .Some(potion.app.Edit { at: .Prop(p.c), f: potion.field.Field.new(had) })
+    }
+}
+
+/// Opens an address, a mail or a call.
+pub fn follow(wire: str, cell: str) -> bool needs { potion.mac.Mac } {
+    if cell == "" { return false }
+    let to = match wire { "email" => "mailto:$cell", "phone_number" => "tel:${cell.replace(" ", "")}", "url" => if cell.contains(":") { cell.clone() } else { "https://$cell" }, _ => return false }
+    potion.mac.Mac.open_url(to)
+}
+
+/// Stores what was typed for a property.
+pub fn store(mut s: potion.app.State, c: u64, text: str) needs { std.sys.Fs } {
+    let db = s.panel.db.clone()
+    let r = s.panel.r
+    let .Some(t) = potion.base.of(s, db) else { return }
+    if r >= t.rows.len() || c >= t.columns.len() { return }
+    let v: Option<str> = if t.columns[c].kind is .Number { potion.props.number_in(text) } else { .Some(text.trim()) }
+    let had = t.rows[r].cells[c].clone()
+    match v {
+        .Some(x) => if x != had { potion.base.change(mut s, db) { mut t => t.rows[r].cells[c] = x.clone() } }
+        .None => s.notice = "“$text” isn’t a number."
+    }
+}
+
+/// Tab goes to the next property that is typed.
+pub fn next(mut s: potion.app.State, c: u64, back: bool) {
+    let n = s.panel.props.len()
+    let .Some(i) = s.panel.props.find_index({ p => p.c == c }) else { return }
+    let .Some(t) = potion.base.of(s, s.panel.db) else { return }
+    let k = i
+    for _ in 0..n {
+        k = if back { (k + n - 1) % n } else { (k + 1) % n }
+        let to = s.panel.props[k].c
+        let w = potion.props.wire(t.columns[to])
+        if w == "text" || w == "number" || w == "url" || w == "email" || w == "phone_number" { s.edit = .Some(potion.app.Edit { at: .Prop(to), f: potion.field.Field.new(t.rows[s.panel.r].cells[to]) }); return }
+    }
+}

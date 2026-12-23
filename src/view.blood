@@ -119,6 +119,7 @@ pub fn draw(s: potion.app.State, mut v: ui.View<potion.app.Msg>) {
                 body(s, p, mut v)
                 // Beside the text and not inside it, or the text would take its clicks.
                 if s.slash is .Some(open) { slash(s, p, mut v, open) }
+                if s.pop is .Some(o) { popover(s, p, mut v, o) }
                 if s.shows_tools() { tools(s, p, mut v) }
             }
         }
@@ -441,7 +442,8 @@ priv fn page(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
         if s.lay.blocks[b].hidden || top > view || top + s.lay.blocks[b].h < 0.0 { continue }
         block(s, p, mut v, b, cx, top)
     }
-    let live = s.typing && s.focused && !s.frozen()
+    panel(s, p, mut v, cx, _cw)
+    let live = s.typing && s.focused && !s.frozen() && s.edit is .None && s.pop is .None
     if live && s.blink && s.ed.sel.empty() && !s.ed.blocks[s.ed.sel.caret.b].kind.is_atom() { caret(s, p, mut v, cx, off) }
     scroll_bar(s, p, mut v)
 }
@@ -854,6 +856,28 @@ priv fn cells(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, first
         if over is .AddRow { fill(mut v, 0.0, foot, std.num.max(total - s.sx, 0.0), line, p.ink.hover, 0.0) }
         write(mut v, "+  New page", 10.0 - s.sx, foot, 200.0, line, p.ink.soft, 13.0, ui.FACE_REGULAR)
     }
+    // What each column adds up to. A column without a calculation offers one while the pointer is there.
+    let low = foot + line
+    if low < s.body_h() && !t.rows.is_empty() {
+        let x = -s.sx
+        for c in 0..t.columns.len() {
+            let w = t.columns[c].wide()
+            if t.columns[c].hidden { continue }
+            let here = over is .Sum(o) && o == c
+            let open = s.pop is .Some(o) && o.want is .Calc && o.c == c
+            if (here || open) && !s.frozen() { fill(mut v, x, low, w, line, p.ink.hover, 0.0) }
+            if t.columns[c].calc != "" && c < s.sums.len() {
+                let said = cut(mut v, s.sums[c], w - 20.0, 13.5, ui.FACE_REGULAR)
+                let wide = v.measure_text(said, ui.Font.sized(13.5, ui.FACE_REGULAR))
+                write_right(mut v, said, x, low, w - 10.0, line, p.ink.text, 13.5, ui.FACE_REGULAR)
+                let name = std.text.upper(potion.props.calc_name(t.columns[c].calc))
+                if v.measure_text(name, ui.Font.sized(10.5, ui.FACE_REGULAR)) < w - wide - 26.0 { write_right(mut v, name, x, low + 1.0, w - wide - 15.0, line, p.ink.soft, 10.5, ui.FACE_REGULAR) }
+            } else if (here || open) && !s.frozen() { write_right(mut v, "Calculate", x, low, w - 10.0, line, p.ink.soft, 13.0, ui.FACE_REGULAR) }
+            x += w
+        }
+    }
+    // Where a column being dragged would go.
+    if s.drag is .Name { to, .. } { if to is .Some(k) { fill(mut v, potion.grid.col_x(s, k) - potion.grid.GUT - 2.0, 0.0, 3.0, std.num.max(foot, 0.0), p.ink.accent, 0.0) } }
     // The selection's outline, over the grid lines.
     if !t.rows.is_empty() && a < t.columns.len() {
         let gut = potion.grid.GUT
