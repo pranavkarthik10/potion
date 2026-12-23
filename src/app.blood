@@ -116,6 +116,7 @@ pub struct State {
     pub notion_db: str = ""
     notion_at: i64 = 0
     notion_print: u64 = 0
+    pub notion_retry: bool = false
     pub net: potion.sync.Net = potion.sync.Net {}
     pub signed_in: bool = false
     /// The saved session is still being looked for, so nobody is signed out yet.
@@ -803,13 +804,21 @@ priv fn State.hear_notion(mut s: State) needs { potion.layout.Metrics, potion.ma
     while potion.mac.Mac.store("reply", "", "", "", "") is .Some(r) { potion.copy.told(mut s, r) }
 }
 
+/// Whether a hand-drawn caret is visible and needs to blink.
+pub fn State.blinking(s: State) -> bool {
+    if !s.focused || !s.typing || s.open == "" { return false }
+    if !(s.edit is .None) || !(s.picker is .None) || !(s.pop is .None) { return true }
+    !s.is_table() && !s.frozen() && s.hub.inner == "" && s.ed.sel.empty() && s.ed.sel.caret.b < s.ed.blocks.len() && !s.ed.blocks[s.ed.sel.caret.b].kind.is_atom()
+}
+
 /// Reads the Notion app's records if they changed. Cheap when they didn't, so it runs on every tick.
 priv fn State.follow_notion(mut s: State) needs { potion.mac.Mac, std.sys.Fs } {
     if s.notion_db == "" { return }
-    let .Ok(st) = (try std.sys.Fs.stat(s.notion_db)) else { return }
-    if st.modified.ns == s.notion_at { return }
+    let .Ok(st) = (try std.sys.Fs.stat(s.notion_db)) else { s.notion_retry = false; return }
+    if st.modified.ns == s.notion_at { s.notion_retry = false; return }
     // Mid-write it says it is busy; the next tick asks again.
-    let .Got(text) = potion.mac.Mac.query(s.notion_db, potion.notion.QUERY) else { return }
+    let .Got(text) = potion.mac.Mac.query(s.notion_db, potion.notion.QUERY) else { s.notion_retry = true; return }
+    s.notion_retry = false
     s.notion_at = st.modified.ns
     // Notion also writes when a page is only looked at.
     let print = std.hash.xxh64(text, 7)
@@ -1858,7 +1867,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
         .Rail { m } => potion.side.on(mut s, move m, mut c)
         .Dismiss => { s.notice = ""; s.arrange() }
         .Tick => {
-            s.blink = !s.blink
+            if s.blinking() { s.blink = !s.blink } else { s.blink = true }
             s.follow_notion()
             if (s.dirty || s.hub.dirty) && s.now.ns - s.changed_at > SAVE_AFTER { let _ = s.save() }
             s.keep_windows()
@@ -1881,6 +1890,10 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
         .Wake => {
             let was = s.ed.edits
             s.hear_notion()
+            s.follow_notion()
+            s.keep_windows()
+            potion.strip.keep(mut s)
+            potion.side.keep(mut s)
             potion.spotlight.hear(mut s)
             let _ = potion.spotlight.poll_opens(mut s, mut c)
             potion.update.hear(mut s)
@@ -1920,6 +1933,10 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
     if s.spot.pending_open != "" { potion.spotlight.open_pending(mut s, mut c) }
     if s.net.quit_at != 0 && s.net.out.is_empty() { c.quit() }
     if s.pics_due { s.want_pics() }
+    if s.open != "" && potion.sync.sure(s) {
+        potion.templates.tick(mut s)
+        potion.buttons.tick(mut s, mut c)
+    }
     potion.around.after(mut s, mut c)
 }
 

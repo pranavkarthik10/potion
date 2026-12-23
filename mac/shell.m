@@ -165,6 +165,7 @@ static void drop_surfaces(NSView *v, NSMutableArray *kept) {
 }
 
 // A window that closes leaves the keyboard to nobody, so the one furthest in front of those left takes it.
+// Moving a window wakes the loop so its new position is remembered without polling.
 static void hand_over_keys(void) {
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
         (void)n;
@@ -173,6 +174,11 @@ static void hand_over_keys(void) {
             for (NSWindow *w in NSApp.orderedWindows)
                 if (w.visible && w.canBecomeMainWindow && !rn_capture_is(w)) { [w makeKeyAndOrderFront:nil]; return; }
         } });
+    }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidMoveNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        @autoreleasepool {
+            if (!rn_capture_is(n.object)) wake();
+        }
     }];
 }
 
@@ -510,9 +516,47 @@ void rn_trace(const uint8_t *label, uint64_t n) {
 // line, as the result. Returns 1, or 0 when there is no such file, or -1 with the reason.
 static int32_t run_sql(NSString *file, NSString *query, NSData **got);
 
+// Watches a read-only database file so the loop wakes immediately when it changes instead of polling.
+static NSString *g_db_path;
+static dispatch_source_t g_db_watch;
+
+static void arm_db_watch(void) {
+    if (g_db_watch) { dispatch_source_cancel(g_db_watch); g_db_watch = nil; }
+    if (!g_db_path.length || g_pipe[1] < 0) return;
+    int fd = open(g_db_path.fileSystemRepresentation, O_EVTONLY);
+    if (fd < 0) return;
+    dispatch_source_t src = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)fd,
+        DISPATCH_VNODE_WRITE | DISPATCH_VNODE_EXTEND | DISPATCH_VNODE_ATTRIB | DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE,
+        dispatch_get_main_queue());
+    if (!src) { close(fd); return; }
+    g_db_watch = src;
+    dispatch_source_set_event_handler(src, ^{
+        @autoreleasepool {
+            unsigned long f = dispatch_source_get_data(src);
+            if (f & (DISPATCH_VNODE_DELETE | DISPATCH_VNODE_RENAME | DISPATCH_VNODE_REVOKE)) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                    arm_db_watch();
+                    wake();
+                });
+            }
+            wake();
+        }
+    });
+    dispatch_source_set_cancel_handler(src, ^{ close(fd); });
+    dispatch_resume(src);
+}
+
+static void watch_db(NSString *file) {
+    if (g_pipe[1] < 0 || !file.length) return;
+    if ([g_db_path isEqualToString:file] && g_db_watch) return;
+    g_db_path = file.copy;
+    arm_db_watch();
+}
+
 int32_t rn_sql(const uint8_t *path, uint64_t pn, const uint8_t *query, uint64_t qn) {
     @autoreleasepool {
         NSString *file = str(path, pn);
+        watch_db(file);
         NSData *got = nil;
         int32_t rc = run_sql(file, str(query, qn), &got);
         if (got) g_result = got;

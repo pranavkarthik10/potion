@@ -104,8 +104,35 @@ priv fn shell(s: potion.app.State, pipe: i32, timed: bool, mut sh: ui.app.Shell<
     }
     sh.on_quit(.Quit)
     if pipe >= 0 { sh.fd(pipe, .Wake) }
-    if s.focused || s.dirty || s.notion_db != "" || !potion.sync.idle(s) || !potion.spotlight.idle(s) { sh.every("tick", std.time.millis(if timed { 8 } else { 530 }), .Tick) }
+    if timed {
+        sh.every("tick", std.time.millis(8), .Tick)
+    } else if fast_tick(s) {
+        sh.every("tick", std.time.millis(530), .Tick)
+    } else if slow_tick_ms(s) is .Some(ms) {
+        sh.every("slow", std.time.millis(ms), .Tick)
+    }
     if potion.bring.busy(s) { sh.every("import", std.time.millis(40), .Around { m: .Bring }) }
+}
+
+/// Whether anything visible or in flight needs the 530 ms tick.
+priv fn fast_tick(s: potion.app.State) -> bool {
+    s.blinking() || s.dirty || s.hub.dirty || s.away.any({ p => p.dirty }) || s.notion_retry || !potion.sync.idle(s) || !potion.spotlight.idle(s) || s.net.quit_at != 0 || s.net.unkept || s.around.tabs_due || s.rail.due || !s.around.page.copying.is_empty() || !s.around.shelf.fills.is_empty() || !(s.around.rack.run is .None) || s.around.live.who_at != 0 || !s.around.live.due.is_empty() || potion.copy.busy(s) || (potion.sync.on(s) && !s.copy.paused && s.copy.stuck == "" && (!s.copy.tried || !s.copy.want_pics.is_empty() || (s.copy.ready && s.copy.look_at == 0)))
+}
+
+/// Slow background cadence when nothing is actively blinking, dirty, or syncing.
+priv fn slow_tick_ms(s: potion.app.State) -> Option<i64> {
+    let best: Option<i64> = .None
+    if !s.net.mute && s.around.update.version != "" && !s.around.update.checking && potion.update.is_due(s.around.kept.auto_update, s.around.kept.update_checked, s.now.ns) {
+        let wait: i64 = if s.now.ns < s.around.update.next { (s.around.update.next - s.now.ns) / 1_000_000 + 50 } else { 500 }
+        best = .Some(std.num.min(std.num.max(wait, 500i64), 60_000i64))
+    }
+    if potion.sync.on(s) && !s.around.live.off {
+        let sync_ms: i64 = if s.focused { if s.around.live.open && !s.is_table() && s.away.is_empty() { 60_000 } else { 10_000 } } else { 120_000 }
+        best = match best { .Some(b) => .Some(std.num.min(b, sync_ms)), .None => .Some(sync_ms) }
+    } else if !s.net.mute && s.around.kept.spotlight && s.spot.avail && s.spot.loaded {
+        best = match best { .Some(b) => .Some(std.num.min(b, 120_000i64)), .None => .Some(120_000i64) }
+    }
+    best
 }
 
 /// What the Window menu calls a window: the page it shows.
