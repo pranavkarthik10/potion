@@ -75,7 +75,7 @@ delete from ans;
 insert or ignore into ans select r.key, k.column2, json_remove(case when json_type(r.value,'$.value.value')='object' then json_extract(r.value,'$.value.value') else json_extract(r.value,'$.value') end,'$.crdt_data','$.crdt_format_version')
  from (values('block','b'),('collection','c'),('collection_view','v'),('notion_user','u'),('discussion','d'),('comment','m')) k, json_each(?1,'$.recordMap.'||k.column1) r
  where coalesce(json_extract(r.value,'$.value.value.id'),json_extract(r.value,'$.value.id')) is not null;
-delete from ans where exists(select 1 from rec where rec.id=ans.id and rec.ver>=coalesce(ans.v->>'version',0));
+delete from ans where exists(select 1 from rec where rec.id=ans.id and rec.ver>=coalesce(ans.v->>'version',0) and (not rec.dead or coalesce(ans.v->>'alive',1)=0));
 insert or replace into rec select id, t, coalesce(v->>'version',0), coalesce(v->>'type',''), coalesce(v->>'parent_id',''), coalesce(v->>'parent_table',''), coalesce(v->>'space_id',''), coalesce(v->>'alive',1)=0, coalesce(v->>'last_edited_time',0), coalesce(v->>'is_template',0)=1 or json_type(v,'$.format.system_block_type') is not null, v from ans;
 insert or replace into col select ans.id, s.key, s.value->>'name', s.value->>'type' from ans, json_each(ans.v,'$.schema') s where ans.t='c' and json_type(ans.v,'$.schema')='object';
 insert or ignore into page(id,kind,space) select id, case t when 'c' then 'db' else 'page' end, space from rec where id in (select id from ans) and not dead and not hide and (t='c' or kind='page');
@@ -106,7 +106,8 @@ priv const TRY: str = "update page set tries=tries+1, wait=cast(?3 as int)+min(8
 
 /// Records Notion says are no longer for us.
 priv const GONE: str = "
-update rec set dead=1 where id in (select r.key from json_each(?1,'$.recordMap.block') r where json_type(r.value,'$.value') is null or json_extract(r.value,'$.value.role')='none' or (json_type(r.value,'$.value.value') is null and json_type(r.value,'$.value.id') is null));
+update rec set dead=1, json=json_object('id',id,'version',ver,'type',kind,'parent_id',up,'parent_table',within,'space_id',space,'alive',json('false'))
+ where id in (select r.key from (values('block'),('collection')) k, json_each(?1,'$.recordMap.'||k.column1) r where json_type(r.value,'$.value') is null or json_extract(r.value,'$.value.role')='none' or (json_type(r.value,'$.value.value') is null and json_type(r.value,'$.value.id') is null));
 delete from line where rec in (select id from rec where dead);
 delete from page where id in (select id from rec where dead);
 "
@@ -131,33 +132,37 @@ priv const SWEEP: str = "select json_object('table',case t when 'c' then 'collec
 /// databases with their views and rows, comments, people, and the pages around it.
 priv const READ: str = "
 with recursive above(id, n) as (select ?1, 0 union select r.up, n+1 from above join rec r on r.id=above.id where r.up<>'' and n<30),
-need(id) as (select ?1
- union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.content') j where r.t='b' and (r.kind<>'page' or r.id=?1)
- union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.view_ids') j where r.t='b'
- union select coalesce(r.json->>'collection_id',r.json->>'$.format.collection_pointer.id') from need join rec r on r.id=need.id where r.kind in ('collection_view','collection_view_page')
- union select r.json->>'$.format.transclusion_reference_pointer.id' from need join rec r on r.id=need.id where r.kind='transclusion_reference'
- union select r.json->>'$.format.alias_pointer.id' from need join rec r on r.id=need.id where r.kind='alias'
- union select r.up from need join rec r on r.id=need.id where r.t='c'
- union select w.id from need join rec r on r.id=need.id join rec w on w.up=r.id where r.t='c' and w.within='collection'
- union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.discussions') j where r.t='b'
- union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.comments') j where r.t='d'
+need(id) as (select ?1 where not exists(select 1 from above join rec d on d.id=above.id where d.dead)
+ union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.content') j where r.t='b' and not r.dead and (r.kind<>'page' or r.id=?1)
+ union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.view_ids') j where r.t='b' and not r.dead
+ union select coalesce(r.json->>'collection_id',r.json->>'$.format.collection_pointer.id') from need join rec r on r.id=need.id where r.kind in ('collection_view','collection_view_page') and not r.dead
+ union select r.json->>'$.format.transclusion_reference_pointer.id' from need join rec r on r.id=need.id where r.kind='transclusion_reference' and not r.dead
+ union select r.json->>'$.format.alias_pointer.id' from need join rec r on r.id=need.id where r.kind='alias' and not r.dead
+ union select r.up from need join rec r on r.id=need.id where r.t='c' and not r.dead
+ union select w.id from need join rec r on r.id=need.id join rec w on w.up=r.id where r.t='c' and not r.dead and not w.dead and w.within='collection'
+ union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.discussions') j where r.t='b' and not r.dead
+ union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.comments') j where r.t='d' and not r.dead
  limit 30000),
-named(id) as (select r.json->>'created_by_id' from need join rec r on r.id=need.id union select r.json->>'last_edited_by_id' from need join rec r on r.id=need.id
- union select j.atom from need join rec r on r.id=need.id, json_tree(r.json,'$.properties') j where r.t='b' and j.type='text' and length(j.atom)=36)
-select r.t||json_quote(r.id)||':{\"value\":'||r.json||'}' from rec r where r.id in (select id from above union select id from need union select id from named)"
+named(id) as (select r.json->>'created_by_id' from need join rec r on r.id=need.id where not r.dead union select r.json->>'last_edited_by_id' from need join rec r on r.id=need.id where not r.dead
+ union select j.atom from need join rec r on r.id=need.id, json_tree(r.json,'$.properties') j where r.t='b' and not r.dead and j.type='text' and length(j.atom)=36)
+select r.t||json_quote(r.id)||':{\"value\":'||r.json||'}' from rec r where not r.dead and not exists(select 1 from above join rec d on d.id=above.id where d.dead) and r.id in (select id from above union select id from need union select id from named)"
 
 /// Pages, databases and views the Notion app's own records, in the file `?1`, lack or have an older version of.
+/// Deleted or revoked records are passed on only as deletions, and only when the other file still marks them alive.
 priv const NEWER: str = "
 attach ?1 as n;
-select r.t||json_quote(r.id)||':{\"value\":'||r.json||'}' from rec r left join n.block b on b.id=r.id where r.t='b' and ((b.id is null and r.kind in ('page','collection_view','collection_view_page')) or b.version<r.ver) order by r.edited desc limit 5000;
-select r.t||json_quote(r.id)||':{\"value\":'||r.json||'}' from rec r left join n.collection b on b.id=r.id where r.t='c' and (b.id is null or b.version<r.ver);
-select r.t||json_quote(r.id)||':{\"value\":'||r.json||'}' from rec r left join n.collection_view b on b.id=r.id where r.t='v' and (b.id is null or b.version<r.ver);
+with recursive dead_up(id) as (select id from rec where dead union select r.id from rec r join dead_up d on r.up=d.id)
+select r.t||json_quote(r.id)||':{\"value\":'||case when r.dead then json_object('id',r.id,'version',r.ver,'type',r.kind,'parent_id',r.up,'parent_table',r.within,'space_id',r.space,'alive',json('false')) else r.json end||'}' from rec r left join n.block b on b.id=r.id where r.t='b' and ((not r.dead and r.id not in (select id from dead_up) and ((b.id is null and r.kind in ('page','collection_view','collection_view_page')) or b.version<r.ver)) or (r.dead and b.id is not null and b.alive=1 and b.version<=r.ver)) order by r.edited desc limit 5000;
+with recursive dead_up(id) as (select id from rec where dead union select r.id from rec r join dead_up d on r.up=d.id)
+select r.t||json_quote(r.id)||':{\"value\":'||case when r.dead then json_object('id',r.id,'version',r.ver,'type',r.kind,'parent_id',r.up,'parent_table',r.within,'space_id',r.space,'alive',json('false')) else r.json end||'}' from rec r left join n.collection b on b.id=r.id where r.t='c' and ((not r.dead and r.id not in (select id from dead_up) and (b.id is null or b.version<r.ver)) or (r.dead and b.id is not null and b.alive=1 and b.version<=r.ver));
+with recursive dead_up(id) as (select id from rec where dead union select r.id from rec r join dead_up d on r.up=d.id)
+select r.t||json_quote(r.id)||':{\"value\":'||case when r.dead then json_object('id',r.id,'version',r.ver,'type',r.kind,'parent_id',r.up,'parent_table',r.within,'space_id',r.space,'alive',json('false')) else r.json end||'}' from rec r left join n.collection_view b on b.id=r.id where r.t='v' and ((not r.dead and r.id not in (select id from dead_up) and (b.id is null or b.version<r.ver)) or (r.dead and b.id is not null and b.alive=1 and b.version<=r.ver));
 detach n"
 
 priv const AROUND: str = "
-with recursive at(id,n) as (select ?1,0 union all select x.up,n+1 from at join rec x on x.id=at.id where n<60)
+with recursive at(id,n) as (select ?1,0 union all select x.up,n+1 from at join rec x on x.id=at.id where n<60 and x.up<>'')
 select json_object('name',coalesce((select text from line where rec=r.id and col='title' limit 1),''),'icon',coalesce(r.json->>'$.format.page_icon',r.json->>'$.icon',''),'space',r.space,'block',case r.t when 'c' then r.up else r.id end,'table',case r.t when 'c' then '1' else '' end,'edited',r.edited)
- from at join rec r on r.id=at.id where r.t='c' or r.kind='page' order by at.n"
+ from at join rec r on r.id=at.id where not exists(select 1 from at join rec d on d.id=at.id where d.dead) and (r.t='c' or r.kind='page') order by at.n"
 
 /// Lines with up to three words, and the page each is on. A line under something deleted has none.
 priv const FIND: str = "

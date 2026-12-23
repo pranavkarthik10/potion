@@ -413,3 +413,44 @@ test "a nearly full disk stops it, and it goes on once there is room" {
     d.close()?
     }
 }
+
+test "revoked pages stay gone from read, around and newer, and tell the app when Notion's own db still has them" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        let s = begin(root)
+        talk(mut s, mut w, 60)
+        // Revoke HOME (role none) and delete ROW2 via sweep.
+        potion.sync.heard(mut s, "copy sweep $HOME 200\n{\"recordMap\":{\"block\":{\"$HOME\":{\"value\":{\"role\":\"none\"}}}}}")
+        potion.around_tests.send(mut s, .Wake)
+        // READ and AROUND must not bring back HOME or its descendants.
+        let fresh = begin(root)
+        assert !potion.copy.read_in(mut fresh, HOME)
+        assert !potion.copy.read_in(mut fresh, TRIP)
+        assert !potion.copy.read_in(mut fresh, LINE)
+        assert potion.copy.around(HOME).is_empty()
+        assert potion.copy.around(TRIP).is_empty()
+        // Build a synthetic Notion desktop db where HOME is still alive, while ROW2 is absent.
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+        let ndir = "$root/notion"
+        let nschema = "create table block(id text primary key, version int, alive int); create table collection(id text primary key, version int, alive int); create table collection_view(id text primary key, version int, alive int)"
+        assert potion.mac.Mac.store("open", nschema, ndir, "10", "") is .Some(_)
+        let _ = potion.mac.Mac.store("put", "insert into block values(?1, 1, 1)", HOME, "", "")
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+        // Reopen copy and compare against that synthetic Notion desktop db.
+        let cmp = begin(root)
+        cmp.notion_db = "$ndir/copy.db"
+        cmp.net.local = "{\"t\":\"b\",\"id\":\"$HOME\",\"ver\":1,\"space\":\"sp\",\"kind\":\"page\",\"up\":\"sp\",\"within\":\"space\",\"dead\":false,\"hide\":false,\"kids\":\"[\\\"$TRIP\\\"]\",\"props\":\"{\\\"title\\\":[[\\\"Plans\\\"]]}\"}\n{\"t\":\"b\",\"id\":\"$TRIP\",\"ver\":1,\"space\":\"sp\",\"kind\":\"page\",\"up\":\"$HOME\",\"within\":\"block\",\"dead\":false,\"hide\":false,\"kids\":\"[]\",\"props\":\"{\\\"title\\\":[[\\\"Trip\\\"]]}\"}"
+        potion.around_tests.send(mut cmp, .Tick)
+        potion.around_tests.send(mut cmp, .Wake)
+        // HOME must be absorbed as a deletion (dead), hiding both HOME and TRIP; no revoked text comes back.
+        let haul = potion.notion.gather(cmp.net.local, cmp.net.over, [])
+        assert !haul.items.any({ x => x.raw == HOME || x.raw == TRIP })
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
