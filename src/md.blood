@@ -1,0 +1,410 @@
+/// Notes on disk and on the clipboard are Markdown: one block a line, so nothing is lost
+/// between saving and opening, and other editors can read every file.
+namespace potion.md
+
+pub const PAGE_LINK: str = "potion:"
+
+/// `Note` writes the title as `# ` and pushes headings down one level; `Clip` doesn't.
+@derive(Copy, Eq)
+pub enum Form { Note, Clip }
+
+pub struct Parsed { pub blocks: Vec<potion.doc.Block> = [], pub links: Vec<str> = [] }
+
+// Outermost first. Keeping one order makes a run of asterisks mean only one thing.
+priv const ORDER: [u8; 4] = [potion.doc.UNDERLINE, potion.doc.STRIKE, potion.doc.BOLD, potion.doc.ITALIC]
+
+priv fn open_mark(m: u8) -> str {
+    if m == potion.doc.UNDERLINE { "<u>" }
+    else if m == potion.doc.STRIKE { "~~" }
+    else if m == potion.doc.BOLD { "**" }
+    else { "*" }
+}
+priv fn close_mark(m: u8) -> str { if m == potion.doc.UNDERLINE { "</u>" } else { open_mark(m) } }
+
+// ---- writing
+
+priv fn push_escaped(mut out: str, text: str) {
+    let i: u64 = 0
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        if d.c == '\\' || d.c == '*' || d.c == '`' || d.c == '~' || d.c == '[' || d.c == ']' || d.c == '<' || d.c == '&' || d.c == '_' {
+            out.push("\\")
+        }
+        out.push(text[i..i + d.len])
+        i += d.len
+    }
+}
+
+/// Text just inside a mark can't start or end with a space, so those are spelled out.
+priv fn push_guarded(mut out: str, text: str, head: bool, tail: bool) {
+    let lo: u64 = if head && text.starts_with(" ") { 1 } else { 0 }
+    let hi = if tail && text.len() > lo && text.ends_with(" ") { text.len() - 1 } else { text.len() }
+    if lo == 1 { out.push("&#32;") }
+    push_escaped(mut out, text[lo..hi])
+    if hi < text.len() { out.push("&#32;") }
+}
+
+/// Code is fenced by more backticks than it contains in a row.
+priv fn push_code(mut out: str, text: str) {
+    let longest: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let n = ticks_at(text, i)
+        longest = std.num.max(longest, n)
+        i += std.num.max(n, 1)
+    }
+    let fence = std.text.repeat("`", longest + 1)
+    let edge = text.starts_with("`") || text.ends_with("`") || (text.starts_with(" ") && text.ends_with(" "))
+    let pad = if edge { " " } else { "" }
+    out.push("$fence$pad$text$pad$fence")
+}
+
+/// How many backticks start at byte `i`.
+priv fn ticks_at(s: str, i: u64) -> u64 {
+    let n: u64 = 0
+    while at(s, i + n) == '`' { n += 1 }
+    n
+}
+
+/// For backticks at `i`, the bytes the code inside them covers.
+priv fn code_at(s: str, i: u64) -> Option<(u64, u64)> {
+    let n = ticks_at(s, i)
+    let from = i + n
+    let k = from
+    while k < s.len() {
+        let m = ticks_at(s, k)
+        if m == n && k > from { return .Some((from, k)) }
+        k += std.num.max(m, 1)
+    }
+    .None
+}
+
+/// Where scanning goes on after byte `i`, stepping over escapes and code.
+priv fn skip(s: str, i: u64) -> u64 {
+    if s.byte(i) == '\\' { return i + 2 }
+    if s.byte(i) == '`' {
+        let n = ticks_at(s, i)
+        return if code_at(s, i) is .Some((_, end)) { end + n } else { i + n }
+    }
+    i + 1
+}
+
+pub fn inline(b: potion.doc.Block, links: [str]) -> str {
+    let out: str = ""
+    let open: Vec<u8> = []
+    let link: u32 = 0
+    let at: u64 = 0
+    for i in 0..b.spans.len() {
+        let s = b.spans[i]
+        let text = b.text[at..at + s.len].clone()
+        at += s.len
+        let next = if i + 1 < b.spans.len() { b.spans[i + 1] } else { potion.doc.Span { len: 0 } }
+        if s.link != link {
+            close_to(mut out, mut open, 0)
+            if link != 0 { out.push("](${links[link - 1]})") }
+            if s.link != 0 { out.push("[") }
+            link = s.link
+        }
+        // Close back to the first mark this run doesn't share, then open what it adds.
+        let want: Vec<u8> = []
+        for m in ORDER { if (s.marks & m) != 0 { want.push(m) } }
+        let keep: u64 = 0
+        while keep < open.len() && keep < want.len() && open[keep] == want[keep] { keep += 1 }
+        close_to(mut out, mut open, keep)
+        for k in keep..want.len() { out.push(open_mark(want[k])); open.push(want[k]) }
+        if (s.marks & potion.doc.CODE) != 0 {
+            push_code(mut out, text)
+        } else {
+            let opened = want.len() > keep
+            let closes = next.link != s.link || next.len == 0 || (s.marks & ~next.marks) != 0 || next.marks != s.marks
+            push_guarded(mut out, text, opened, closes && !want.is_empty())
+        }
+    }
+    close_to(mut out, mut open, 0)
+    if link != 0 { out.push("](${links[link - 1]})") }
+    out
+}
+
+priv fn close_to(mut out: str, mut open: Vec<u8>, keep: u64) {
+    while open.len() > keep {
+        let m = open[open.len() - 1]
+        out.push(close_mark(m))
+        let _ = try open.pop()
+    }
+}
+
+/// True when a plain line would read back as something other than body text.
+priv fn needs_guard(line: str) -> bool {
+    if line.is_empty() { return false }
+    if line == "---" || line.starts_with("#") || line.starts_with(">") { return true }
+    if line.starts_with("- ") || line.starts_with("+ ") || line == "-" || line == "+" { return true }
+    number_prefix(line) > 0
+}
+
+/// Length of a leading `12. `, or 0.
+priv fn number_prefix(line: str) -> u64 {
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) >= '0' && line.byte(i) <= '9' { i += 1 }
+    if i > 0 && i + 1 < line.len() && (line.byte(i) == '.' || line.byte(i) == ')') && line.byte(i + 1) == ' ' { i + 2 } else { 0 }
+}
+
+pub fn write(blocks: [potion.doc.Block], links: [str], form: Form) -> str {
+    let out: str = ""
+    let counts: [u64; 8] = [0; 8]
+    for i in 0..blocks.len() {
+        let b = blocks[i]
+        if i > 0 { out.push("\n") }
+        let level = std.num.min(b.indent, 7)
+        for k in 0..8 { if k > level || !(b.kind.is_list()) { counts[k] = 0 } }
+        if b.kind is .Number { counts[level] += 1 } else { counts[level] = 0 }
+        for _ in 0..b.indent { out.push("    ") }
+        let body = if b.kind is .Code { "" } else { inline(b, links) }
+        // Readers drop spaces after a marker, so a leading one is spelled out.
+        if body.starts_with(" ") { body = "&#32;${body[1..]}" }
+        let down = if form is .Note { "#" } else { "" }
+        match b.kind {
+            .Title => if form is .Note { out.push("# $body") } else { out.push(body) }
+            .H1 => out.push("$down# $body")
+            .H2 => out.push("$down## $body")
+            .H3 => out.push("$down### $body")
+            .Bullet => out.push("- $body")
+            .Number => out.push("${counts[level]}. $body")
+            .Todo => out.push(if b.done { "- [x] $body" } else { "- [ ] $body" })
+            .Quote => out.push("> $body")
+            .Divider => out.push("---")
+            .Media => {
+                let cut = (try b.target.find("\x01")).ok() ?? b.target.len()
+                let name = b.target[std.num.min(cut + 1, b.target.len())..].clone()
+                out.push("[${name.replace("[", "(").replace("]", ")")}](${b.target[..cut]})")
+            }
+            .Page => out.push("[$body]($PAGE_LINK${b.target})")
+            .Code => {
+                let fence: str = "```"
+                while b.text.contains(fence) { fence.push("`") }
+                out.push("$fence${b.target}\n${b.text}\n$fence")
+            }
+            .Body => {
+                if needs_guard(body) {
+                    let n = number_prefix(body)
+                    if n > 0 { out.push("${body[..n - 2]}\\${body[n - 2..]}") } else { out.push("\\$body") }
+                } else {
+                    out.push(body)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Text with no marks at all, for search and previews.
+pub fn plain(blocks: [potion.doc.Block]) -> str {
+    let out: str = ""
+    for i in 0..blocks.len() {
+        if i > 0 { out.push("\n") }
+        out.push(blocks[i].text)
+    }
+    out
+}
+
+// ---- reading
+
+priv fn put(mut b: potion.doc.Block, text: str, marks: u8, link: u32) {
+    if text.is_empty() { return }
+    b.text.push(text)
+    let n = b.spans.len()
+    if n > 0 && b.spans[n - 1].marks == marks && b.spans[n - 1].link == link { b.spans[n - 1].len += text.len(); return }
+    b.spans.push(potion.doc.Span { len: text.len(), marks, link })
+}
+
+priv fn is_punct(c: u8) -> bool {
+    (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~')
+}
+
+priv fn at(s: str, i: u64) -> u8 { if i < s.len() { s.byte(i) } else { 0 } }
+
+/// Finds an unescaped `mark` at or after `from`.
+priv fn find_close(s: str, mark: str, from: u64) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        if std.text.matches_at(s, i, mark) { return .Some(i) }
+        i = skip(s, i)
+    }
+    .None
+}
+
+/// Finds the `]` matching the `[` at `from`, when a `(url)` follows it.
+priv fn find_link(s: str, from: u64) -> Option<(u64, u64)> {
+    let depth: u64 = 0
+    let i = from
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '[' { depth += 1 }
+        if c == ']' {
+            depth -= 1
+            if depth == 0 {
+                if at(s, i + 1) != '(' { return .None }
+                let .Ok(end) = try s.find_from(")", i + 2) else { return .None }
+                return .Some((i, end))
+            }
+        }
+        i = skip(s, i)
+    }
+    .None
+}
+
+priv fn read_inline(mut b: potion.doc.Block, s: str, mut links: Vec<str>) {
+    let marks: u8 = 0
+    // Marks in the order they were opened, so the innermost closes first.
+    let open: Vec<u8> = []
+    let link: u32 = 0
+    let link_close: u64 = 0
+    let link_end: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if link != 0 && i == link_close { link = 0; i = link_end + 1; continue }
+        if c == '\\' && i + 1 < s.len() && is_punct(s.byte(i + 1)) {
+            put(mut b, s[i + 1..i + 2], marks, link)
+            i += 2
+            continue
+        }
+        if c == '&' && std.text.matches_at(s, i, "&#32;") { put(mut b, " ", marks, link); i += 5; continue }
+        if c == '`' {
+            let n = ticks_at(s, i)
+            if code_at(s, i) is .Some((from, end)) {
+                let body = s[from..end].clone()
+                if body.len() > 2 && body.starts_with(" ") && body.ends_with(" ") { body = body[1..body.len() - 1].clone() }
+                put(mut b, body, marks | potion.doc.CODE, link)
+                i = end + n
+            } else {
+                put(mut b, s[i..i + n], marks, link)
+                i += n
+            }
+            continue
+        }
+        if c == '[' && link == 0 {
+            if find_link(s, i) is .Some((close, end)) {
+                links.push(s[close + 2..end].clone())
+                link = links.len().to_u32()
+                link_close = close
+                link_end = end
+                i += 1
+                continue
+            }
+        }
+        if c == '<' || c == '~' || c == '*' || c == '_' {
+            let top: u8 = if open.is_empty() { 0 } else { open[open.len() - 1] }
+            let shut = if top == 0 { "" } else { close_mark(top) }
+            let before = if i > 0 { s.byte(i - 1) } else { ' ' }
+            if top != 0 && std.text.matches_at(s, i, shut) && before != ' ' {
+                marks = marks & ~top
+                let _ = try open.pop()
+                i += shut.len()
+                continue
+            }
+            let m: u8 = if std.text.matches_at(s, i, "<u>") { potion.doc.UNDERLINE }
+                else if std.text.matches_at(s, i, "~~") { potion.doc.STRIKE }
+                else if std.text.matches_at(s, i, "**") && (marks & potion.doc.BOLD) == 0 { potion.doc.BOLD }
+                else if c == '*' && (marks & potion.doc.ITALIC) == 0 { potion.doc.ITALIC }
+                else { 0 }
+            if m != 0 && (marks & m) == 0 {
+                let mark = open_mark(m)
+                let from = i + mark.len()
+                let after = at(s, from)
+                if after != 0 && after != ' ' && find_close(s, close_mark(m), from) is .Some(end) && end > from {
+                    marks = marks | m
+                    open.push(m)
+                    i = from
+                    continue
+                }
+            }
+        }
+        let n = std.text.decode_char(s, i).len
+        put(mut b, s[i..i + n], marks, link)
+        i += n
+    }
+}
+
+priv fn heading_level(line: str) -> u64 {
+    let n: u64 = 0
+    while at(line, n) == '#' { n += 1 }
+    if n > 0 && n <= 6 && (at(line, n) == ' ' || line.len() == n) { n } else { 0 }
+}
+
+pub fn read(text: str, form: Form) -> Parsed {
+    let p = Parsed {}
+    let lines = text.replace("\r\n", "\n").split("\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        let raw = lines[i].clone()
+        i += 1
+        let pad: u64 = 0
+        while at(raw, pad) == ' ' || at(raw, pad) == '\t' { pad += 1 }
+        let width: u64 = 0
+        for k in 0..pad { width += if raw.byte(k) == '\t' { 4 } else { 1 } }
+        let line = raw[pad..].clone()
+
+        if line.starts_with("```") {
+            let n: u64 = 3
+            while at(line, n) == '`' { n += 1 }
+            let fence = line[..n].clone()
+            let lang = line[n..].trim()
+            if !lang.contains("`") {
+                let body: str = ""
+                let first = true
+                while i < lines.len() && lines[i].trim() != fence {
+                    if !first { body.push("\n") }
+                    first = false
+                    body.push(lines[i])
+                    i += 1
+                }
+                i += 1
+                let b = potion.doc.Block.plain(.Code, body)
+                b.target = move lang
+                p.blocks.push(move b)
+                continue
+            }
+        }
+
+        let level = heading_level(line)
+        let b = potion.doc.Block {}
+        let rest = line.clone()
+        if line == "---" || line == "***" || line == "___" {
+            b.kind = .Divider
+            rest = ""
+        } else if level > 0 {
+            let l = if form is .Note { level } else { level + 1 }
+            b.kind = if l == 1 { if p.blocks.is_empty() { .Title } else { .H1 } } else if l == 2 { .H1 } else if l == 3 { .H2 } else { .H3 }
+            rest = line[level..].trim_start()
+        } else if line.starts_with("> ") || line == ">" {
+            b.kind = .Quote
+            rest = line[1..].trim_start()
+        } else if line.starts_with("- [ ]") || line.starts_with("* [ ]") {
+            b.kind = .Todo
+            rest = line[5..].trim_start()
+        } else if line.starts_with("- [x]") || line.starts_with("- [X]") || line.starts_with("* [x]") {
+            b.kind = .Todo
+            b.done = true
+            rest = line[5..].trim_start()
+        } else if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ") || line == "-" {
+            b.kind = .Bullet
+            rest = line[1..].trim_start()
+        } else if number_prefix(line) > 0 {
+            b.kind = .Number
+            rest = line[number_prefix(line)..].clone()
+        } else if line.starts_with("[") && line.ends_with(")") {
+            if find_link(line, 0) is .Some((close, end)) && end + 1 == line.len() {
+                let url = line[close + 2..end].clone()
+                if url.starts_with(PAGE_LINK) {
+                    b.kind = .Page
+                    b.target = url[PAGE_LINK.len()..].clone()
+                    rest = ""
+                }
+            }
+        }
+        if b.kind.is_list() { b.indent = std.num.min((width + 2) / 4, potion.doc.MAX_INDENT) }
+        read_inline(mut b, rest, mut p.links)
+        p.blocks.push(move b)
+    }
+    p
+}

@@ -1,0 +1,357 @@
+/// Where every line and run of a note goes, and which character is under a point.
+/// Measured widths come from a service, so tests use fixed ones and the app asks the Mac.
+namespace potion.layout
+
+pub const FACE_ITALIC: u8 = 16
+pub const FACE_BOLD_ITALIC: u8 = 17
+
+pub service Metrics { fn width(text: [u8], pt: f32, face: u8) -> f32 }
+
+/// Every character is half its point size wide.
+pub layer Metrics.Fixed: Metrics {
+    fn width(text: [u8], pt: f32, face: u8) -> f32 {
+        let n: u64 = 0
+        for b in text { if (b & 0xc0) != 0x80 { n += 1 } }
+        n.to_f32() * pt * 0.5
+    }
+}
+
+/// How a kind of block is set.
+@derive(Copy)
+pub struct Look { pub pt: f32, pub face: u8, pub line: f32, pub above: f32, pub below: f32, pub inset: f32 }
+
+pub fn look(k: potion.doc.Kind) -> Look {
+    match k {
+        .Title => Look { pt: 38.0, face: ui.FACE_BOLD, line: 46.0, above: 0.0, below: 12.0, inset: 0.0 }
+        .H1 => Look { pt: 28.0, face: ui.FACE_SEMIBOLD, line: 36.0, above: 28.0, below: 4.0, inset: 0.0 }
+        .H2 => Look { pt: 22.5, face: ui.FACE_SEMIBOLD, line: 30.0, above: 21.0, below: 3.0, inset: 0.0 }
+        .H3 => Look { pt: 18.5, face: ui.FACE_SEMIBOLD, line: 25.0, above: 15.0, below: 3.0, inset: 0.0 }
+        .Body => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 0.0 }
+        .Bullet | .Number | .Todo => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 26.0 }
+        .Quote => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 3.0, below: 3.0, inset: 17.0 }
+        .Code => Look { pt: 13.0, face: ui.FACE_MONO, line: 20.0, above: 24.0, below: 24.0, inset: 22.0 }
+        .Divider => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 15.0, above: 0.0, below: 0.0, inset: 0.0 }
+        .Page => Look { pt: 15.5, face: ui.FACE_MEDIUM, line: 28.0, above: 2.0, below: 2.0, inset: 28.0 }
+        .Media => Look { pt: 15.5, face: ui.FACE_REGULAR, line: 24.0, above: 0.0, below: 0.0, inset: 0.0 }
+    }
+}
+
+pub const INDENT: f32 = 26.0
+
+/// The font a run is drawn in, as a face and a size.
+pub fn face_of(l: Look, marks: u8) -> (u8, f32) {
+    if (marks & potion.doc.CODE) != 0 { return (ui.FACE_MONO, l.pt * 0.88) }
+    let bold = (marks & potion.doc.BOLD) != 0 || l.face == ui.FACE_BOLD
+    let italic = (marks & potion.doc.ITALIC) != 0
+    let face = if italic && bold { FACE_BOLD_ITALIC } else if italic { FACE_ITALIC } else if bold { ui.FACE_BOLD } else { l.face }
+    (face, l.pt)
+}
+
+/// One run of text in one style on one line. `x` is from the block's text edge.
+@derive(Copy)
+pub struct Frag { pub lo: u64, pub hi: u64, pub x: f32, pub w: f32, pub marks: u8, pub link: u32, pub extra: u32 = 0 }
+
+@derive(Copy)
+pub struct Line { pub lo: u64, pub hi: u64, pub y: f32, pub from: u64, pub to: u64 }
+
+pub struct Placed {
+    pub rev: u64 = 0
+    pub width: f32 = 0.0
+    pub kind: potion.doc.Kind = .Body
+    /// The column or box it is in: its left edge, and which of the columns side by side.
+    pub left: f32 = 0.0
+    pub group: u32 = 0
+    pub col: u64 = 0
+    /// Folded away inside a closed toggle.
+    pub hidden: bool = false
+    /// Left edge of the text, and total height with the space around it.
+    pub x: f32 = 0.0
+    pub h: f32 = 0.0
+    pub lines: Vec<Line> = []
+    pub frags: Vec<Frag> = []
+}
+
+/// Where a block goes: the room it has, and what is around it.
+pub struct Slot {
+    pub left: f32 = 0.0
+    pub wide: f32 = 0.0
+    /// Which run of columns it is in, from 1, and which column of how many.
+    pub group: u32 = 0
+    pub col: u64 = 0
+    pub of: u64 = 0
+    /// Room for a box around it.
+    pub above: f32 = 0.0
+    pub below: f32 = 0.0
+    pub hidden: bool = false
+    /// Extra room before the text, for a toggle's arrow.
+    pub nudge: f32 = 0.0
+    /// The height of something that isn't text.
+    pub tall: f32 = 0.0
+    /// The callout it is in, by block id, and whether it starts or ends its box.
+    pub inside: str = ""
+}
+
+pub struct Layout {
+    pub slots: Vec<Slot> = []
+    pub blocks: Vec<Placed> = []
+    pub tops: Vec<f32> = []
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+}
+
+priv fn width_of(b: potion.doc.Block, l: Look, lo: u64, hi: u64) -> f32 needs { Metrics } {
+    let w: f32 = 0.0
+    let at: u64 = 0
+    for s in b.spans {
+        let a = std.num.max(at, lo)
+        let z = std.num.min(at + s.len, hi)
+        if a < z {
+            let (face, pt) = face_of(l, s.marks)
+            w += Metrics.width(b.text[a..z], pt, face)
+        }
+        at += s.len
+        if at >= hi { break }
+    }
+    w
+}
+
+priv fn close_line(mut p: Placed, b: potion.doc.Block, l: Look, lo: u64, hi: u64) needs { Metrics } {
+    let from = p.frags.len()
+    let x: f32 = 0.0
+    let at: u64 = 0
+    for s in b.spans {
+        let a = std.num.max(at, lo)
+        let z = std.num.min(at + s.len, hi)
+        if a < z {
+            let (face, pt) = face_of(l, s.marks)
+            let w = Metrics.width(b.text[a..z], pt, face)
+            p.frags.push(Frag { lo: a, hi: z, x, w, marks: s.marks, link: s.link, extra: s.extra })
+            x += w
+        }
+        at += s.len
+    }
+    let y = l.above + p.lines.len().to_f32() * l.line
+    p.lines.push(Line { lo, hi, y, from, to: p.frags.len() })
+}
+
+/// The end of the word at `i` and the end of the spaces after it.
+priv fn next_break(t: str, i: u64, end: u64) -> (u64, u64) {
+    let w = i
+    while w < end && t.byte(w) != ' ' { w += 1 }
+    let s = w
+    while s < end && t.byte(s) == ' ' { s += 1 }
+    (w, s)
+}
+
+pub fn place(b: potion.doc.Block, width: f32) -> Placed needs { Metrics } {
+    let l = look(b.kind)
+    let p = Placed { rev: b.rev, width, kind: b.kind, x: l.inset + b.indent.to_f32() * INDENT }
+    let room = std.num.max(width - p.x - (if b.kind is .Code { l.inset } else { 0.0 }), 40.0)
+    let n = b.text.len()
+    let start: u64 = 0
+    loop {
+        // One hard line at a time; only code has more than one.
+        let end = (try b.text.find_from("\n", start)).ok() ?? n
+        if width_of(b, l, start, end) <= room {
+            close_line(mut p, b, l, start, end)
+        } else {
+            let lo = start
+            let i = start
+            let x: f32 = 0.0
+            while i < end {
+                let (word, next) = next_break(b.text, i, end)
+                let w = width_of(b, l, i, word)
+                if x + w > room && i > lo { close_line(mut p, b, l, lo, i); lo = i; x = 0.0 }
+                if w > room {
+                    // A word wider than the page breaks wherever it has to.
+                    while i < word {
+                        let g = std.num.min(b.text.next_grapheme(i), word)
+                        let gw = width_of(b, l, i, g)
+                        if x + gw > room && i > lo { close_line(mut p, b, l, lo, i); lo = i; x = 0.0 }
+                        x += gw
+                        i = g
+                    }
+                } else {
+                    x += w
+                }
+                x += width_of(b, l, word, next)
+                i = next
+            }
+            close_line(mut p, b, l, lo, end)
+        }
+        if end >= n { break }
+        start = end + 1
+    }
+    p.h = l.above + p.lines.len().to_f32() * l.line + l.below
+    p
+}
+
+/// Brings `lay` up to date with the note, measuring only the blocks that changed.
+pub fn update(mut lay: Layout, e: potion.doc.Editor, width: f32) needs { Metrics } {
+    let slots: Vec<Slot> = []
+    for _ in e.blocks { slots.push(Slot { wide: width }) }
+    update_in(mut lay, e, width, move slots)
+}
+
+/// The same, with a place for each block.
+pub fn update_in(mut lay: Layout, e: potion.doc.Editor, width: f32, move slots: Vec<Slot>) needs { Metrics } {
+    let old = std.mem.take(mut lay.blocks)
+    let seen = Map.new<u64, u64>()
+    for i in 0..old.len() { seen.insert(old[i].rev, i) }
+    lay.width = width
+    lay.tops.clear()
+    let y: f32 = 0.0
+    // How far down each column of the current run has got.
+    let group: u32 = 0
+    let ends: Vec<f32> = []
+    for i in 0..e.blocks.len() {
+        let b = e.blocks[i]
+        let sl = slots[i]
+        let was = seen.lookup(b.rev)
+        let keep = match was { .Some(k) => old[k].width == sl.wide - sl.nudge && old[k].kind == b.kind, .None => false }
+        let p = if keep && was is .Some(k) { std.mem.take(mut old[k]) } else { place(b, sl.wide - sl.nudge) }
+        p.x = sl.left + sl.nudge + look(b.kind).inset + b.indent.to_f32() * INDENT
+        p.left = sl.left
+        p.group = sl.group
+        p.col = sl.col
+        p.hidden = sl.hidden
+        if sl.tall > 0.0 { p.h = sl.tall }
+        if sl.group != group {
+            if group != 0 { for z in ends { y = std.num.max(y, z) } }
+            group = sl.group
+            ends.clear()
+            for _ in 0..sl.of { ends.push(y) }
+        }
+        let at = if group == 0 { y } else { ends[sl.col] }
+        if !sl.hidden { at += sl.above }
+        lay.tops.push(at)
+        if !sl.hidden { at += p.h + sl.below }
+        if group == 0 { y = at } else { ends[sl.col] = at }
+        lay.blocks.push(move p)
+    }
+    for z in ends { y = std.num.max(y, z) }
+    lay.slots = move slots
+    lay.height = y
+}
+
+impl std.Default for Placed { fn default() -> Placed { Placed {} } }
+
+// ---- points and positions
+
+/// The line of block `b` holding byte `o`. A wrapped position belongs to the lower line.
+pub fn line_of(p: Placed, o: u64) -> u64 {
+    let i = p.lines.len() - 1
+    while i > 0 && p.lines[i].lo > o { i -= 1 }
+    i
+}
+
+pub fn x_of(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos, line: u64) -> f32 needs { Metrics } {
+    let p = lay.blocks[at.b]
+    let ln = p.lines[line]
+    let l = look(p.kind)
+    let x = p.x
+    for k in ln.from..ln.to {
+        let f = p.frags[k]
+        if at.o >= f.hi { x = p.x + f.x + f.w; continue }
+        if at.o > f.lo {
+            let (face, pt) = face_of(l, f.marks)
+            x = p.x + f.x + Metrics.width(e.blocks[at.b].text[f.lo..at.o], pt, face)
+        }
+        break
+    }
+    x
+}
+
+/// The caret's place: x, top and height, from the top left of the text.
+pub fn caret(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos) -> ui.Rect needs { Metrics } {
+    let p = lay.blocks[at.b]
+    let i = line_of(p, at.o)
+    let l = look(p.kind)
+    ui.Rect.new(x_of(lay, e, at, i), lay.tops[at.b] + p.lines[i].y, 2.0, l.line)
+}
+
+pub fn hit_line(lay: Layout, e: potion.doc.Editor, b: u64, line: u64, x: f32) -> potion.doc.Pos needs { Metrics } {
+    let p = lay.blocks[b]
+    let ln = p.lines[line]
+    let l = look(p.kind)
+    let t = e.blocks[b].text
+    let want = x - p.x
+    let o = ln.hi
+    for k in ln.from..ln.to {
+        let f = p.frags[k]
+        if want >= f.x + f.w { continue }
+        o = f.lo
+        let (face, pt) = face_of(l, f.marks)
+        let left: f32 = 0.0
+        while o < f.hi {
+            let next = std.num.min(t.next_grapheme(o), f.hi)
+            let right = Metrics.width(t[f.lo..next], pt, face)
+            if want < f.x + (left + right) / 2.0 { break }
+            left = right
+            o = next
+        }
+        break
+    }
+    // The end of a wrapped line is drawn on the next one, so stop before its last space.
+    if o == ln.hi && line + 1 < p.lines.len() && o > ln.lo && p.lines[line + 1].lo == o { o = t.prev_grapheme(o) }
+    potion.doc.Pos { b, o }
+}
+
+/// The block under a point, or the nearest one above it.
+pub fn block_at(lay: Layout, x: f32, y: f32) -> u64 {
+    let best: u64 = 0
+    for i in 0..lay.tops.len() { if !lay.blocks[i].hidden && lay.tops[i] <= y && lay.tops[i] >= lay.tops[best] { best = i } }
+    let g = lay.blocks[best].group
+    if g == 0 { return best }
+    // Beside other columns, the nearest column wins.
+    let near: f32 = 1_000_000.0
+    let col: u64 = 0
+    for i in 0..lay.tops.len() {
+        let p = lay.blocks[i]
+        if p.group != g || p.hidden { continue }
+        let off = std.num.max(std.num.max(p.left - x, x - p.left - p.width), 0.0)
+        if off < near { near = off; col = p.col }
+    }
+    let found: Option<u64> = .None
+    for i in 0..lay.tops.len() {
+        let p = lay.blocks[i]
+        if p.group != g || p.hidden || p.col != col { continue }
+        if found is .None || lay.tops[i] <= y { found = .Some(i) }
+    }
+    found ?? best
+}
+
+pub fn hit(lay: Layout, e: potion.doc.Editor, x: f32, y: f32) -> potion.doc.Pos needs { Metrics } {
+    let b = block_at(lay, x, y)
+    let p = lay.blocks[b]
+    let i = p.lines.len() - 1
+    while i > 0 && lay.tops[b] + p.lines[i].y > y { i -= 1 }
+    hit_line(lay, e, b, i, x)
+}
+
+/// One line up or down from `at`, as close to `x` as that line allows.
+pub fn vertical(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos, x: f32, down: bool) -> potion.doc.Pos needs { Metrics } {
+    let i = line_of(lay.blocks[at.b], at.o)
+    if down {
+        if i + 1 < lay.blocks[at.b].lines.len() { return hit_line(lay, e, at.b, i + 1, x) }
+        let n = at.b + 1
+        while n < lay.blocks.len() && lay.blocks[n].hidden { n += 1 }
+        if n < lay.blocks.len() { return hit_line(lay, e, n, 0, x) }
+        return e.end()
+    }
+    if i > 0 { return hit_line(lay, e, at.b, i - 1, x) }
+    let n = at.b
+    while n > 0 && lay.blocks[n - 1].hidden { n -= 1 }
+    if n > 0 { return hit_line(lay, e, n - 1, lay.blocks[n - 1].lines.len() - 1, x) }
+    potion.doc.Pos {}
+}
+
+/// The start or end of the line `at` is on.
+pub fn edge(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos, end: bool) -> potion.doc.Pos {
+    let p = lay.blocks[at.b]
+    let i = line_of(p, at.o)
+    if !end { return potion.doc.Pos { b: at.b, o: p.lines[i].lo } }
+    let o = p.lines[i].hi
+    if i + 1 < p.lines.len() && p.lines[i + 1].lo == o && o > p.lines[i].lo { o = e.blocks[at.b].text.prev_grapheme(o) }
+    potion.doc.Pos { b: at.b, o }
+}

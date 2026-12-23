@@ -1,0 +1,201 @@
+namespace potion.doc_tests
+
+priv fn note(text: str) -> potion.doc.Editor {
+    let p = potion.md.read(text, .Note)
+    let blocks = std.mem.take(mut p.blocks)
+    let links = std.mem.take(mut p.links)
+    let e = potion.doc.Editor.new(move blocks, move links)
+    let end = e.end()
+    e.go(end, false)
+    e
+}
+
+priv fn md(e: potion.doc.Editor) -> str { potion.md.write(e.blocks, e.links, .Note) }
+
+priv fn type_in(mut e: potion.doc.Editor, text: str) {
+    let i: u64 = 0
+    while i < text.len() {
+        let n = text.next_grapheme(i)
+        if text[i..n] == "\n" { e.newline() } else { e.insert(text[i..n]) }
+        i = n
+    }
+}
+
+test "the first line is the title and Return starts the body" {
+    let e = note("")
+    type_in(mut e, "Groceries\nMilk")
+    assert md(e) == "# Groceries\nMilk"
+    assert e.title() == "Groceries"
+}
+
+test "typed shortcuts make blocks" {
+    let e = note("# T\n")
+    type_in(mut e, "# Big\n- one\ntwo\n\n[] call\n\n> said\n\n1. first\nsecond")
+    assert md(e) == "# T\n## Big\n- one\n- two\n- [ ] call\n> said\n1. first\n2. second"
+}
+
+test "Return on an empty item leaves the list and Backspace undoes the block type" {
+    let e = note("# T\n- a")
+    e.newline()
+    assert e.blocks[2].kind is .Bullet
+    e.newline()
+    assert e.blocks[2].kind is .Body
+    let f = note("# T\n## Head")
+    f.go(potion.doc.Pos { b: 1, o: 0 }, false)
+    f.backspace(.None)
+    assert md(f) == "# T\nHead"
+    f.backspace(.None)
+    assert md(f) == "# THead"
+}
+
+test "inline shortcuts style text and typing continues plain" {
+    let e = note("# T\n")
+    type_in(mut e, "a **bold** b *it* c `x` ~~no~~ d")
+    assert md(e) == "# T\na **bold** b *it* c `x` ~~no~~ d"
+    assert e.blocks[1].text == "a bold b it c x no d"
+}
+
+test "deleting across blocks joins them and undo brings them back" {
+    let e = note("# T\nhello world\n- [x] done\nlast line")
+    let before = md(e)
+    e.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 1, o: 5 }, caret: potion.doc.Pos { b: 3, o: 4 } })
+    e.insert("!")
+    assert md(e) == "# T\nhello! line"
+    assert e.undo_once()
+    assert md(e) == before
+    assert e.redo_once()
+    assert md(e) == "# T\nhello! line"
+}
+
+test "a run of typing is one undo step" {
+    let e = note("# T\n")
+    type_in(mut e, "hello")
+    assert e.undo_once()
+    assert md(e) == "# T\n"
+}
+
+test "code keeps line breaks, and a second Return leaves it" {
+    let e = note("# T\n")
+    type_in(mut e, "```blood\nlet x = 1\nlet y = 2\n\nafter")
+    assert md(e) == "# T\n```blood\nlet x = 1\nlet y = 2\n```\nafter"
+}
+
+test "toggling a style over mixed text turns it on everywhere, then off" {
+    let e = note("# T\nab **cd** ef")
+    e.select_block(1)
+    e.toggle_style(potion.doc.BOLD)
+    assert md(e) == "# T\n**ab cd ef**"
+    e.toggle_style(potion.doc.BOLD)
+    assert md(e) == "# T\nab cd ef"
+}
+
+test "links, page links and dividers survive a save" {
+    let src = "# T\nsee [the **docs**](https://blood-lang.org) now\n[](potion:18a)\n---\n"
+    assert md(note(src)) == src
+}
+
+test "indenting renumbers lists at each level" {
+    let e = note("# T\n1. a\n2. b\n3. c")
+    e.go(potion.doc.Pos { b: 2, o: 1 }, false)
+    assert e.indent(true)
+    assert md(e) == "# T\n1. a\n    1. b\n2. c"
+    assert e.number_of(3) == 2
+}
+
+test "pasting blocks splits the line they land on" {
+    let e = note("# T\nstart end")
+    e.go(potion.doc.Pos { b: 1, o: 6 }, false)
+    let p = potion.md.read("one\n- two\nthree ", .Clip)
+    let blocks = std.mem.take(mut p.blocks)
+    e.paste(move blocks, p.links)
+    assert md(e) == "# T\nstart one\n- two\nthree end"
+}
+
+test "moving a block keeps the selection on it" {
+    let e = note("# T\na\nb\nc")
+    e.go(potion.doc.Pos { b: 3, o: 1 }, false)
+    e.shift_blocks(true)
+    assert md(e) == "# T\na\nc\nb"
+    assert e.sel.caret.b == 2
+    e.shift_blocks(false)
+    assert md(e) == "# T\na\nb\nc"
+}
+
+// ---- properties
+
+priv const BITS: [str; 18] = ["a", "word", " ", "*", "**", "_", "~~", "`", "[", "](x)", "#", "- ", "1. ", ">", "\\", "é", "👩‍👩‍👧", "<u>"]
+priv const KINDS: [potion.doc.Kind; 9] = [.H1, .H2, .H3, .Body, .Bullet, .Number, .Todo, .Quote, .Divider]
+
+priv fn draw_blocks(mut r: std.Tape) -> Vec<potion.doc.Block> {
+    let out: Vec<potion.doc.Block> = [potion.doc.Block.plain(.Title, "T")]
+    for _ in 0..r.pick(6) {
+        let b = potion.doc.Block { kind: KINDS[r.pick(9)] }
+        if b.kind.is_list() { b.indent = r.pick(3) }
+        if b.kind is .Todo { b.done = r.pick(2) == 1 }
+        if !(b.kind is .Divider) {
+            for _ in 0..r.pick(5) {
+                let bit = BITS[r.pick(18)].clone()
+                let marks = if r.pick(2) == 0 { 0 } else { r.pick(32).to_u8() }
+                b.text.push(bit)
+                let n = b.spans.len()
+                if n > 0 && b.spans[n - 1].marks == marks { b.spans[n - 1].len += bit.len() }
+                else { b.spans.push(potion.doc.Span { len: bit.len(), marks }) }
+            }
+        }
+        out.push(move b)
+    }
+    out
+}
+
+test "any note reads back exactly as it was written" (seed: u64, mut random: std.Tape) {
+    let blocks = draw_blocks(mut random)
+    let text = potion.md.write(blocks, [], .Note)
+    let back = potion.md.read(text, .Note)
+    assert back.blocks.len() == blocks.len()
+    for i in 0..blocks.len() {
+        assert back.blocks[i].text == blocks[i].text
+        assert back.blocks[i].kind == blocks[i].kind
+        assert back.blocks[i].indent == blocks[i].indent
+        assert back.blocks[i].spans == blocks[i].spans
+    }
+}
+
+test "random editing never breaks a document" (seed: u64, mut random: std.Tape) {
+    let blocks = draw_blocks(mut random)
+    let e = potion.doc.Editor.new(move blocks, [])
+    let start = md(e)
+    let steps = random.pick(30)
+    for _ in 0..steps {
+        let p = potion.doc.Pos { b: random.pick(e.blocks.len() + 1), o: random.pick(20) }
+        match random.pick(12) {
+            0 => e.go(p, false)
+            1 => e.go(p, true)
+            2 => e.insert(BITS[random.pick(18)])
+            3 => e.newline()
+            4 => e.backspace(.None)
+            5 => e.delete_forward(random.pick(2) == 0)
+            6 => e.toggle_style(potion.doc.BOLD)
+            7 => e.set_kind(KINDS[random.pick(8)])
+            8 => { let _ = e.indent(random.pick(2) == 0) }
+            9 => e.shift_blocks(random.pick(2) == 0)
+            10 => e.insert_atom(potion.doc.Block { kind: .Divider })
+            _ => { let c = e.copy_blocks(); e.paste(move c, []) }
+        }
+        assert e.blocks[0].kind is .Title
+        for b in e.blocks {
+            let n: u64 = 0
+            for s in b.spans { n += s.len }
+            assert n == b.text.len()
+        }
+        assert e.sel.caret == e.clamp(e.sel.caret)
+    }
+    while e.undo_once() {}
+    assert md(e) == start
+}
+
+test "a divider or page put in at a page link leaves the link alone" {
+    let e = note("# T\n[](potion:abc)")
+    e.go(potion.doc.Pos { b: 1, o: 0 }, false)
+    e.insert_atom(potion.doc.Block { kind: .Divider })
+    assert e.blocks[1].kind is .Page && e.blocks[1].target == "abc" && e.blocks[2].kind is .Divider
+}

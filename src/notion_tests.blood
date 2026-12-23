@@ -1,0 +1,83 @@
+namespace potion.notion_tests
+
+/// A made-up Notion: a page holding most kinds of block, a database of two rows, and pages that
+/// must not come across.
+priv fn sample() -> str {
+    let l: str = ""
+    row(mut l, "aa-1", "page", "s", "space", "[\"b1\",\"b2\",\"b3\",\"b4\",\"b5\",\"b6\",\"b7\",\"b8\",\"tt\",\"b9\",\"gone\"]", "{\"title\":[[\"Trip\"]]}")
+    row(mut l, "b1", "header", "aa-1", "block", "", "{\"title\":[[\"Plan\"]]}")
+    row(mut l, "b2", "text", "aa-1", "block", "", "{\"title\":[[\"Pack \"],[\"bags\",[[\"b\"],[\"i\"]]],[\" and \"],[\"read\",[[\"a\",\"https://blood-lang.org\"]]],[\" on \"],[\"‣\",[[\"d\",{\"type\":\"date\",\"start_date\":\"2026-12-22\"}]]],[\" with \"],[\"‣\",[[\"u\",\"u1\"]]],[\"\\nSecond line\"]]}")
+    row(mut l, "b3", "bulleted_list", "aa-1", "block", "[\"b31\"]", "{\"title\":[[\"Outer\"]]}")
+    row(mut l, "b31", "to_do", "b3", "block", "", "{\"title\":[[\"Inner\"]],\"checked\":[[\"Yes\"]]}")
+    row(mut l, "b4", "code", "aa-1", "block", "", "{\"title\":[[\"let x = 1\\nx\"]],\"language\":[[\"Rust\"]]}")
+    row(mut l, "b5", "callout", "aa-1", "block", "[\"b51\"]", "")
+    row(mut l, "b51", "text", "b5", "block", "", "{\"title\":[[\"Mind the gap\"]]}")
+    row(mut l, "b6", "divider", "aa-1", "block", "", "")
+    row(mut l, "b7", "image", "aa-1", "block", "", "{\"title\":[[\"map.png\"]],\"source\":[[\"attachment:1:map.png\"]]}")
+    row(mut l, "b8", "bookmark", "aa-1", "block", "", "{\"title\":[[\"Blood\"]],\"link\":[[\"https://blood-lang.org\"]]}")
+    l.push("{\"t\":\"b\",\"id\":\"tt\",\"kind\":\"table\",\"up\":\"aa-1\",\"within\":\"block\",\"kids\":\"[\\\"t1\\\",\\\"t2\\\"]\",\"format\":\"{\\\"table_block_column_order\\\":[\\\"x\\\",\\\"y\\\"],\\\"table_block_column_header\\\":true}\",\"made\":5,\"edited\":6}\n")
+    row(mut l, "t1", "table_row", "tt", "block", "", "{\"x\":[[\"Item\"]],\"y\":[[\"Cost\"]]}")
+    row(mut l, "t2", "table_row", "tt", "block", "", "{\"x\":[[\"Tent\"]],\"y\":[[\"90\"]]}")
+    l.push("{\"t\":\"b\",\"id\":\"b9\",\"kind\":\"collection_view\",\"up\":\"aa-1\",\"within\":\"block\",\"format\":\"{\\\"collection_pointer\\\":{\\\"id\\\":\\\"cc\\\"}}\",\"made\":5,\"edited\":6}\n")
+    l.push("{\"t\":\"c\",\"id\":\"cc\",\"up\":\"b9\",\"name\":\"[[\\\"Tasks\\\"]]\",\"schema\":\"{\\\"w\\\":{\\\"name\\\":\\\"When\\\",\\\"type\\\":\\\"date\\\"},\\\"s\\\":{\\\"name\\\":\\\"Status\\\",\\\"type\\\":\\\"status\\\",\\\"options\\\":[{\\\"value\\\":\\\"Done\\\",\\\"color\\\":\\\"green\\\"}]},\\\"title\\\":{\\\"name\\\":\\\"Task\\\",\\\"type\\\":\\\"title\\\"},\\\"f\\\":{\\\"name\\\":\\\"Sum\\\",\\\"type\\\":\\\"formula\\\"}}\",\"made\":5,\"edited\":6}\n")
+    l.push("{\"t\":\"v\",\"id\":\"v1\",\"kind\":\"table\",\"up\":\"b9\",\"format\":\"{\\\"table_properties\\\":[{\\\"property\\\":\\\"title\\\",\\\"width\\\":300},{\\\"property\\\":\\\"s\\\",\\\"width\\\":120}]}\",\"kids\":\"[\\\"r2\\\",\\\"r1\\\"]\"}\n")
+    row(mut l, "r1", "page", "cc", "collection", "", "{\"title\":[[\"One\"]],\"w\":[[\"‣\",[[\"d\",{\"type\":\"date\",\"start_date\":\"2026-01-02\"}]]]]}")
+    row(mut l, "r2", "page", "cc", "collection", "[\"r21\"]", "{\"title\":[[\"Two\"]],\"s\":[[\"Done\"]]}")
+    row(mut l, "r21", "text", "r2", "block", "", "{\"title\":[[\"Inside two\"]]}")
+    l.push("{\"t\":\"b\",\"id\":\"gone\",\"kind\":\"page\",\"up\":\"aa-1\",\"within\":\"block\",\"dead\":true}\n")
+    row(mut l, "under", "page", "gone", "block", "", "{\"title\":[[\"Child of a deleted page\"]]}")
+    l.push("{\"t\":\"b\",\"id\":\"home\",\"kind\":\"page\",\"up\":\"s\",\"within\":\"space\",\"hide\":true}\n{\"t\":\"u\",\"id\":\"u1\",\"name\":\"Sam\"}\nnot json\n")
+    l
+}
+
+priv fn row(mut l: str, id: str, kind: str, up: str, within: str, kids: str, props: str) {
+    l.push("{\"t\":\"b\",\"id\":\"$id\",\"kind\":\"$kind\",\"up\":\"$up\",\"within\":\"$within\",\"kids\":${std.json.encode(kids.clone())},\"props\":${std.json.encode(props.clone())},\"made\":5,\"edited\":6}\n")
+}
+
+test "a Notion page comes across block by block" {
+    let h = potion.notion.gather(sample(), potion.notion.Over {}, [])
+    assert h.items.len() == 4
+    assert h.bad == 1
+    let p = h.items[0]
+    assert p.id == "naa1" && p.parent == ""
+    let want = "# Trip\n## Plan\nPack ***bags*** and [read](https://blood-lang.org) on Dec 22, 2026 with @Sam\nSecond line\n- Outer\n    - [x] Inner\n```rust\nlet x = 1\nx\n```\n> Mind the gap\n---\n[map.png](https://www.notion.so/b7)\n[Blood](https://blood-lang.org)\n[](potion:ntt)\n[](potion:ncc)"
+    assert potion.md.write(p.blocks, p.links, .Note) == want
+    assert h.left == 1
+}
+
+test "a Notion database keeps its columns, choices and row order" {
+    let h = potion.notion.gather(sample(), potion.notion.Over {}, [])
+    let .Some(i) = h.items.find_index({ x => x.id == "ncc" }) else { assert false; return }
+    assert h.items[i].parent == "naa1"
+    let .Some(t) = h.items[i].table else { assert false; return }
+    assert t.title == "Tasks" && t.columns.len() == 3
+    assert t.columns[0].name == "Task" && t.columns[0].width == 300
+    assert t.columns[1].kind is .Select && t.columns[1].options[0].color == 2
+    assert t.columns[2].kind is .Date
+    assert t.rows[0].cells == ["Two", "Done", ""] && t.rows[0].page == "nr2"
+    assert t.rows[1].cells == ["One", "", "2026-01-02"] && t.rows[1].page == ""
+    let .Some(k) = h.items.find_index({ x => x.id == "ntt" }) else { assert false; return }
+    let .Some(s) = h.items[k].table else { assert false; return }
+    assert s.columns[1].name == "Cost" && s.rows.len() == 1 && s.rows[0].cells == ["Tent", "90"]
+}
+
+test "a date with a time turns the column to text instead of losing it" {
+    let h = potion.notion.gather(sample().replace("\\\"start_date\\\":\\\"2026-01-02\\\"", "\\\"start_date\\\":\\\"2026-01-02\\\",\\\"start_time\\\":\\\"09:30\\\""), potion.notion.Over {}, [])
+    let .Some(i) = h.items.find_index({ x => x.id == "ncc" }) else { assert false; return }
+    let .Some(t) = h.items[i].table else { assert false; return }
+    assert t.columns[2].kind is .Text && t.rows[1].cells[2] == "Jan 2, 2026 09:30"
+}
+
+test "Notion's pages are in the list, and only what changed there is new" {
+    provide { std.sys.MemFs } {
+        let l = potion.store.Library.open("/n")?
+        assert l.set_live(potion.notion.gather(sample(), potion.notion.Over {}, []).items).len() == 4
+        assert l.listed("", false).len() == 1 && l.notes[0].notion
+        assert l.set_live(potion.notion.gather(sample(), potion.notion.Over {}, []).items).is_empty()
+        assert l.set_live(potion.notion.gather(sample().replace("Inside two", "Changed inside"), potion.notion.Over {}, []).items) == ["nr2"]
+        assert l.listed("changed inside", false).len() == 1
+        // Looking at the folder again must not lose them, and nothing is written to it.
+        let _ = l.rescan()?
+        assert l.notes.len() == 4 && potion.store.Library.open("/n")?.notes.is_empty()
+    }
+}

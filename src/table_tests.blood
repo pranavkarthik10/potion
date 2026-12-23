@@ -1,0 +1,85 @@
+namespace potion.table_tests
+
+priv fn sample() -> potion.table.Table {
+    let t = potion.table.Table.starter()
+    t.rows[0].cells[0] = "b"
+    t.rows[1].cells[0] = "a"
+    t.rows[2].cells[0] = "c"
+    t.rows[0].cells[1] = "Done"
+    t.rows[2].cells[1] = "Not started"
+    t
+}
+priv const NOW: potion.when.Now = potion.when.Now { ns: 1798000000000000000, offset: -28800 }
+
+test "a table reads back as it was written, and missing fields get defaults" {
+    let t = sample()
+    let back = std.json.decode<potion.table.Table>(std.json.encode(t))?
+    assert back == t
+    let thin = std.json.decode<potion.table.Table>("{\"title\":\"x\",\"columns\":[{\"name\":\"A\",\"kind\":\"Text\"},{\"name\":\"B\",\"kind\":\"Number\"}],\"rows\":[{\"cells\":[\"1\"]}],\"look\":\"Grid\"}")?
+    thin.settle()
+    assert thin.rows[0].cells.len() == 2
+    assert thin.columns[0].width == 150
+}
+
+test "sorting follows each kind and leaves blanks last" {
+    let t = sample()
+    t.sort(1, true)
+    assert t.rows[0].cells[0] == "b" && t.rows[2].cells[1] == ""
+    t.sort(0, false)
+    assert t.rows[0].cells[0] == "a"
+    t.add_column(3, "N", .Number)
+    t.rows[0].cells[3] = "10"
+    t.rows[1].cells[3] = "9"
+    t.sort(3, false)
+    assert t.rows[0].cells[3] == "9" && t.rows[2].cells[3] == ""
+}
+
+test "changing a column's kind says what it would clear first" {
+    let t = sample()
+    t.add_column(3, "N", .Text)
+    t.rows[0].cells[3] = "1,200"
+    t.rows[1].cells[3] = "soon"
+    let before = t.clone()
+    assert t.set_kind(3, .Number, NOW, false) == 1
+    assert t == before
+    assert t.set_kind(3, .Number, NOW, true) == 1
+    assert t.rows[0].cells[3] == "1200" && t.rows[1].cells[3] == ""
+    assert t.set_kind(1, .Text, NOW, true) == 0
+    assert t.set_kind(1, .Select, NOW, true) == 0
+    assert t.columns[1].options.len() == 3
+}
+
+test "board lanes hold every row once and moving keeps order" {
+    let t = sample()
+    let total = t.lane(1, "").len()
+    for o in t.columns[1].options { total += t.lane(1, o.name).len() }
+    assert total == 3
+    t.move_row(0, 3)
+    assert t.rows[2].cells[0] == "b"
+    t.move_row(2, 0)
+    assert t.rows[0].cells[0] == "b" && t.rows[1].cells[0] == "a"
+}
+
+test "renaming an option renames it in the rows, and undo brings it back" {
+    let d = potion.table.Desk { t: sample() }
+    d.mark()
+    d.t.rename_option(1, "Done", "Shipped")
+    assert d.t.rows[0].cells[1] == "Shipped"
+    assert d.undo_once()
+    assert d.t.rows[0].cells[1] == "Done"
+    assert d.redo_once()
+    assert d.t.rows[0].cells[1] == "Shipped"
+}
+
+test "dates are read the way people type them" {
+    assert potion.table.convert(.Date, "12/22/26", NOW) is .Some("2026-12-22")
+    assert potion.table.convert(.Date, "2/30", NOW) is .None
+    assert potion.table.convert(.Date, "tomorrow", NOW) is .Some(_)
+    assert potion.when.pretty("2026-12-22") == "Dec 22, 2026"
+}
+
+test "totals read well" {
+    assert potion.table.money(4060.04) == "4,060.04"
+    assert potion.table.money(-1234567.5) == "-1,234,567.5"
+    assert potion.table.money(12.0) == "12"
+}

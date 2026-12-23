@@ -1,0 +1,113 @@
+/// Draws one scene to a picture without opening a window, to check how things look.
+namespace potion.snap
+
+/// A scene can end in clicks and drags to make first: `table@120,205` or `board@400,130>700,130`.
+pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> u8 needs { ui.WindowHost, potion.mac.Mac, std.sys.Stdio, std.sys.Clock } {
+    let mark = (try told.find("@")).ok() ?? told.len()
+    let scene = told[..mark].clone()
+    let taps: Vec<(f32, f32)> = []
+    let at = mark + 1
+    while at < told.len() {
+        let to = (try told.find_from(">", at)).ok() ?? told.len()
+        let one = told[at..to].clone()
+        let comma = (try one.find(",")).ok() ?? 0
+        let x: Option<f64> = try std.num.parse_f64(one[..comma])
+        let y: Option<f64> = try std.num.parse_f64(one[comma + 1..])
+        taps.push(((x ?? 0.0).to_f32(), (y ?? 0.0).to_f32()))
+        at = to + 1
+    }
+    let last_turn = 4 + (if taps.is_empty() { 0u64 } else { taps.len() + 6 })
+    provide { std.sys.MemFs } {
+        let s = potion.app.State { now: potion.when.now(), dark, flat: true }
+        if (try potion.store.Library.open("/notes")) is .Ok(l) { s.lib = l.clone() }
+        let r = ui.app.Runner.open_headless<ui.app.Main, potion.app.Msg>()
+        defer r.close()
+        potion.fonts(mut r)
+        let turns: u64 = 0
+        let c = ui.Cmds.new<potion.app.Msg>()
+        while r.next(mut s,
+            { _s, mut sh => sh.window_with(ui.app.MAIN, "Potion", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1080.0, h: 720.0 }, toolbar: .Unified { sidebar_w: 0.0 } }, theme: if dark { .Dark } else { .Light } }) },
+            { _id, s, mut v => potion.view.draw(s, mut v) },
+            { mut s, move m, mut c => potion.act(mut s, move m, mut c) })
+        {
+            turns += 1
+            if turns == 1 { s.host = r.window_handle(ui.app.MAIN); if own != "" { s.net.spaces = net.spaces.clone(); s.net.names = net.names.clone(); s.net.order = net.order.clone(); s.net.user = net.user.clone(); s.signed_in = true; s.net.local = own.clone(); let _ = potion.sync.fresh_items(mut s) }; potion.staged(mut s, scene, mut c); r.invalidate_all() }
+            let n = if turns >= 3 { turns - 3 } else { 0u64 }
+            if turns >= 3 && !taps.is_empty() && n <= taps.len() {
+                let (x, y) = taps[std.num.min(n, taps.len() - 1)]
+                let kind: u32 = if n == 0 { 4 } else if n == taps.len() { 5 } else { 3 }
+                r.with_window(ui.app.MAIN) { mut w =>
+                    if n == 0 { let _ = w.post_event(3, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32()) }
+                    let _ = w.post_event(kind, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+                }
+                r.invalidate_all()
+            }
+            if turns > last_turn {
+                r.with_window(ui.app.MAIN) { mut w => if !w.screenshot(out) { std.sys.Stdio.eprintln("no picture") } }
+                break
+            }
+        }
+    }
+    0
+}
+
+pub fn stage(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs } {
+    if scene.starts_with("page:") {
+        // `page:Title::300` scrolls down first.
+        let mark = (try scene.find("::")).ok() ?? scene.len()
+        let down: Option<f64> = try std.num.parse_f64(scene[std.num.min(mark + 2, scene.len())..])
+        s.list()
+        for m in s.lib.notes { if m.title == scene[5..mark] { let id = m.id.clone(); s.show(id); break } }
+        s.scroll = (down ?? 0.0).to_f32()
+        s.arrange()
+        return
+    }
+    let day: i64 = 86_400_000_000_000
+    let now = s.now
+    potion.welcome.write(mut s)
+    older(mut s, "# Lisbon in April\nFlights land at 14:20, then the 28 tram to the flat.", now.ns - day)
+    older(mut s, "# Reading List\n- The Timeless Way of Building\n- Seeing Like a State", now.ns - 3 * day)
+    older(mut s, "# Sourdough\nFeed the starter the night before.", now.ns - 12 * day)
+    older(mut s, "# Standup notes\nShip the importer. Ask about the *old* API.", now.ns - 70 * day)
+    s.now = now
+    s.list()
+    let first = s.lib.notes[0].id.clone()
+    let table = s.lib.notes[1].id.clone()
+    match scene {
+        "table" | "sum" | "board" | "edit" => {
+            s.show(table)
+            s.typing = true
+            if scene == "board" { s.desk.t.look = .Board; s.arrange() }
+            if scene == "sum" { s.cell = (2, 3); s.mark = (0, 3) }
+            if scene == "edit" { s.cell = (1, 0); s.mark = (1, 0); s.edit = .Some(potion.app.Edit { at: .Cell { r: 1, c: 0 }, f: potion.field.Field.new("Book flights to Lisbon and") }) }
+        }
+        "rich" => {
+            let id = s.lib.create(false, "", now.ns)
+            s.show(id)
+            let p = potion.md.read("# Every kind of block\nPlain, **bold**, *italic*, ***both***, <u>underlined</u>, ~~struck~~, `code` and [a link](https://example.com). This paragraph is long enough that it has to wrap onto a second line, which is the point.\n## Heading\n### Subheading\n#### Small heading\n1. First\n2. Second\n    - Nested\n- [x] Done\n- [ ] Not done\n> A quotation that says something\n> over two blocks\n```\nfn main() -> u8 {\n    0\n}\n```\n---\nAfter the line.", .Note)
+            s.ed = potion.doc.Editor.new(p.blocks.clone(), p.links.clone())
+            s.lay = potion.layout.Layout {}
+            s.arrange()
+            s.typing = true
+            s.ed.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 1, o: 10 }, caret: potion.doc.Pos { b: 1, o: 130 } })
+        }
+        "slash" => {
+            s.show(first)
+            s.typing = true
+            s.ed.go(potion.doc.Pos { b: 1, o: 60 }, false)
+            s.ed.newline()
+            s.ed.insert("/")
+            s.slash = .Some(potion.app.Slash { from: potion.doc.Pos { b: s.ed.sel.caret.b, o: 0 }, found: potion.cmd.slashes() })
+            s.arrange()
+        }
+        "blank" => s.make(false, mut c)
+        _ => { s.show(first); s.typing = true }
+    }
+    if s.dirty { let _ = s.save() }
+}
+
+priv fn older(mut s: potion.app.State, text: str, at: i64) needs { std.sys.Fs } {
+    let id = s.lib.create(false, "", at)
+    let p = potion.md.read(text, .Note)
+    if s.lib.index(id) is .Some(i) { let _ = try s.lib.write_note(i, p.blocks, p.links, .Some(at)) }
+}

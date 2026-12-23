@@ -1,0 +1,244 @@
+/// Everything a menu, shortcut or button can ask for, by number, and the menus that list them.
+namespace potion.cmd
+
+pub const NEW: i32 = 1
+pub const NEW_TABLE: i32 = 2
+pub const SUBPAGE: i32 = 3
+pub const EXPORT: i32 = 4
+pub const REVEAL: i32 = 5
+pub const PIN: i32 = 6
+pub const TRASH: i32 = 7
+pub const RESTORE: i32 = 8
+pub const ERASE: i32 = 9
+pub const SIDEBAR: i32 = 10
+pub const FIND: i32 = 11
+pub const SHOW_TRASH: i32 = 12
+pub const BACK: i32 = 13
+pub const SIGN_IN: i32 = 14
+pub const SIGN_OUT: i32 = 15
+
+pub const UNDO: i32 = 20
+pub const REDO: i32 = 21
+pub const CUT: i32 = 22
+pub const COPY: i32 = 23
+pub const PASTE: i32 = 24
+pub const ALL: i32 = 25
+
+pub const H1: i32 = 30
+pub const H2: i32 = 31
+pub const H3: i32 = 32
+pub const BODY: i32 = 33
+pub const BULLET: i32 = 34
+pub const NUMBER: i32 = 35
+pub const TODO: i32 = 36
+pub const QUOTE: i32 = 37
+pub const CODE: i32 = 38
+pub const DIVIDER: i32 = 39
+pub const SUBTABLE: i32 = 40
+pub const TODAY: i32 = 41
+
+pub const BOLD: i32 = 50
+pub const ITALIC: i32 = 51
+pub const UNDERLINE: i32 = 52
+pub const STRIKE: i32 = 53
+pub const MONO: i32 = 54
+pub const LINK: i32 = 55
+pub const UNLINK: i32 = 56
+pub const INDENT: i32 = 57
+pub const OUTDENT: i32 = 58
+pub const UP: i32 = 59
+pub const DOWN: i32 = 60
+
+pub const MENU_STYLE: i32 = 70
+pub const MENU_MORE: i32 = 71
+pub const GRID: i32 = 72
+pub const BOARD: i32 = 73
+pub const ADD_ROW: i32 = 74
+
+/// The kind of block a command makes, if it makes one.
+pub fn kind_of(c: i32) -> Option<potion.doc.Kind> {
+    match c {
+        H1 => .Some(.H1)
+        H2 => .Some(.H2)
+        H3 => .Some(.H3)
+        BODY => .Some(.Body)
+        BULLET => .Some(.Bullet)
+        NUMBER => .Some(.Number)
+        TODO => .Some(.Todo)
+        QUOTE => .Some(.Quote)
+        CODE => .Some(.Code)
+        _ => .None
+    }
+}
+
+pub fn mark_of(c: i32) -> u8 {
+    match c {
+        BOLD => potion.doc.BOLD
+        ITALIC => potion.doc.ITALIC
+        UNDERLINE => potion.doc.UNDERLINE
+        STRIKE => potion.doc.STRIKE
+        MONO => potion.doc.CODE
+        _ => 0
+    }
+}
+
+pub fn kind_name(k: potion.doc.Kind) -> str {
+    match k {
+        .Title => "Title"
+        .H1 => "Heading"
+        .H2 => "Subheading"
+        .H3 => "Small Heading"
+        .Body => "Body"
+        .Bullet => "Bulleted List"
+        .Number => "Numbered List"
+        .Todo => "Checklist"
+        .Quote => "Block Quote"
+        .Code => "Code"
+        .Divider => "Divider"
+        .Page => "Page"
+        .Media => "Media"
+    }
+}
+
+/// One menu line, in the form `mac/shell.m` reads.
+pub fn line(mut out: str, id: i32, flags: str, key: str, title: str, symbol: str) {
+    // The menu format splits on these, and a title can be anything a person typed.
+    let safe = title.replace("|", "/").replace("\n", " ")
+    out.push("$id|$flags|$key|$safe|$symbol\n")
+}
+
+/// The menu bar.
+pub fn bar() -> str {
+    let m: str = ">File\n"
+    line(mut m, NEW, "", "c:n", "New Page", "")
+    line(mut m, NEW_TABLE, "", "cs:n", "New Database", "")
+    line(mut m, SUBPAGE, "", "co:n", "New Page Inside This One", "")
+    m.push("-\n")
+    line(mut m, SIGN_IN, "", "", "Sign In to Notion…", "")
+    line(mut m, SIGN_OUT, "", "", "Sign Out of Notion", "")
+    m.push("-\n")
+    line(mut m, PIN, "", "", "Add to or Remove from Favorites", "")
+    line(mut m, EXPORT, "", "cs:e", "Export…", "")
+    line(mut m, REVEAL, "", "cs:r", "Show in Finder", "")
+    m.push("-\n")
+    line(mut m, TRASH, "", "", "Move to Trash", "")
+    m.push("<\n>Edit\n")
+    line(mut m, UNDO, "", "c:z", "Undo", "")
+    line(mut m, REDO, "", "cs:z", "Redo", "")
+    m.push("-\n")
+    line(mut m, CUT, "", "c:x", "Cut", "")
+    line(mut m, COPY, "", "c:c", "Copy", "")
+    line(mut m, PASTE, "", "c:v", "Paste", "")
+    line(mut m, ALL, "", "c:a", "Select All", "")
+    m.push("<\n>Format\n")
+    line(mut m, H1, "", "cs:h", "Heading", "")
+    line(mut m, H2, "", "cs:j", "Subheading", "")
+    line(mut m, H3, "", "cs:k", "Small Heading", "")
+    line(mut m, BODY, "", "cs:b", "Body", "")
+    line(mut m, CODE, "", "cs:m", "Code", "")
+    line(mut m, QUOTE, "", "c:'", "Block Quote", "")
+    m.push("-\n")
+    line(mut m, TODO, "", "cs:l", "Checklist", "")
+    line(mut m, BULLET, "", "cs:7", "Bulleted List", "")
+    line(mut m, NUMBER, "", "cs:9", "Numbered List", "")
+    m.push("-\n>Font\n")
+    marks(mut m, 0, true)
+    m.push("<\n")
+    line(mut m, LINK, "", "c:k", "Link…", "")
+    m.push("-\n")
+    line(mut m, INDENT, "", "c:]", "Increase Indent", "")
+    line(mut m, OUTDENT, "", "c:[", "Decrease Indent", "")
+    line(mut m, UP, "", "c^:\u{f700}", "Move Up", "")
+    line(mut m, DOWN, "", "c^:\u{f701}", "Move Down", "")
+    m.push("<\n>View\n")
+    line(mut m, SIDEBAR, "", "c^:s", "Show or Hide Sidebar", "")
+    line(mut m, FIND, "", "co:f", "Search", "")
+    line(mut m, BACK, "", "co:[", "Back to Parent Page", "")
+    m.push("-\n<\n")
+    m
+}
+
+priv fn marks(mut m: str, on: u8, keys: bool) {
+    mark_line(mut m, on, keys, BOLD, "c:b", "Bold", "bold")
+    mark_line(mut m, on, keys, ITALIC, "c:i", "Italic", "italic")
+    mark_line(mut m, on, keys, UNDERLINE, "c:u", "Underline", "underline")
+    mark_line(mut m, on, keys, STRIKE, "cs:x", "Strikethrough", "strikethrough")
+    mark_line(mut m, on, keys, MONO, "c:e", "Inline Code", "chevron.left.forwardslash.chevron.right")
+}
+
+priv fn mark_line(mut m: str, on: u8, keys: bool, id: i32, key: str, title: str, symbol: str) {
+    line(mut m, id, if (on & mark_of(id)) != 0 { "c" } else { "" }, if keys { key } else { "" }, title, if keys { "" } else { symbol })
+}
+
+/// The pop-up behind the style button.
+pub fn styles(k: potion.doc.Kind) -> str {
+    let m: str = ""
+    for c in [H1, H2, H3, BODY, CODE, QUOTE] { style_line(mut m, c, k) }
+    m.push("-\n")
+    for c in [TODO, BULLET, NUMBER] { style_line(mut m, c, k) }
+    m
+}
+
+priv fn style_line(mut m: str, c: i32, k: potion.doc.Kind) {
+    let .Some(made) = kind_of(c) else { return }
+    line(mut m, c, if made == k { "c" } else { "" }, "", kind_name(made), "")
+}
+
+/// What a right-click on text offers.
+pub fn text_menu(selected: bool, link: bool, on: u8, k: potion.doc.Kind) -> str {
+    let m: str = ""
+    let need = if selected { "" } else { "d" }
+    line(mut m, CUT, need, "", "Cut", "scissors")
+    line(mut m, COPY, need, "", "Copy", "document.on.document")
+    line(mut m, PASTE, "", "", "Paste", "document.on.clipboard")
+    m.push("-\n>Turn Into\n")
+    m.push(styles(k))
+    m.push("<\n>Font\n")
+    marks(mut m, on, false)
+    m.push("<\n")
+    line(mut m, LINK, "", "", if link { "Edit Link…" } else { "Add Link…" }, "link")
+    if link { line(mut m, UNLINK, "", "", "Remove Link", "") }
+    m.push("-\n")
+    line(mut m, UP, "", "", "Move Up", "arrow.up")
+    line(mut m, DOWN, "", "", "Move Down", "arrow.down")
+    m
+}
+
+/// The pop-up behind the … button, also shown for a right-click on a note in the list.
+pub fn note_menu(pinned: bool, trashed: bool, table: bool, notion: bool) -> str {
+    let m: str = ""
+    if trashed {
+        line(mut m, RESTORE, "", "", "Restore", "arrow.uturn.backward")
+        if !notion { line(mut m, ERASE, "", "", "Delete Forever…", "trash") }
+        return m
+    }
+    line(mut m, PIN, "", "", if pinned { "Remove from Favorites" } else { "Add to Favorites" }, if pinned { "star.slash" } else { "star" })
+    if !table { line(mut m, SUBPAGE, "", "", "New Page Inside This One", "document.badge.plus") }
+    m.push("-\n")
+    line(mut m, EXPORT, "", "", if table { "Export as Text…" } else { "Export as Markdown…" }, "square.and.arrow.up")
+    if notion { line(mut m, REVEAL, "", "", "Open in Notion", "arrow.up.forward.app") } else { line(mut m, REVEAL, "", "", "Show in Finder", "folder") }
+    m.push("-\n")
+    line(mut m, TRASH, "", "", "Delete", "trash")
+    m
+}
+
+/// What typing `/` offers.
+pub struct Slash { pub id: i32, pub name: str, pub hint: str, pub symbol: str }
+
+pub fn slashes() -> Vec<Slash> {
+    [
+        Slash { id: BODY, name: "Text", hint: "Plain writing", symbol: "text.alignleft" }
+        Slash { id: H1, name: "Heading", hint: "Large section heading", symbol: "textformat.size.larger" }
+        Slash { id: H2, name: "Subheading", hint: "Medium section heading", symbol: "textformat.size" }
+        Slash { id: H3, name: "Small Heading", hint: "Small section heading", symbol: "textformat.size.smaller" }
+        Slash { id: TODO, name: "Checklist", hint: "Track things to do", symbol: "checklist" }
+        Slash { id: BULLET, name: "Bulleted List", hint: "A simple list", symbol: "list.bullet" }
+        Slash { id: NUMBER, name: "Numbered List", hint: "A list in order", symbol: "list.number" }
+        Slash { id: QUOTE, name: "Quote", hint: "Set words apart", symbol: "text.quote" }
+        Slash { id: CODE, name: "Code", hint: "Code in a fixed-width font", symbol: "curlybraces" }
+        Slash { id: DIVIDER, name: "Divider", hint: "A line across the page", symbol: "minus" }
+        Slash { id: SUBPAGE, name: "Page", hint: "A page inside this one", symbol: "document" }
+        Slash { id: SUBTABLE, name: "Database", hint: "A table or board on its own page", symbol: "tablecells" }
+        Slash { id: TODAY, name: "Date", hint: "Today's date", symbol: "calendar" }
+    ]
+}

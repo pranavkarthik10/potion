@@ -1,0 +1,116 @@
+/// Works out where Notion puts each block of a page: in columns, in callouts, inside toggles.
+/// The note itself stays one list of blocks, so editing knows nothing of this.
+namespace potion.shape
+
+priv const GAP: f32 = 46.0
+/// Room inside a callout: around its text, and for its icon.
+pub const BOX: f32 = 14.0
+pub const BOX_ICON: f32 = 30.0
+
+/// A database or table drawn in the page it is in: how many rows show of how many, and where they start.
+pub struct Inset { pub shown: u64 = 0, pub of: u64 = 0, pub simple: bool = false, pub headed: bool = true }
+
+pub const INSET_ROWS: u64 = 25
+
+pub fn Inset.new(rows: u64, simple: bool, headed: bool) -> Inset { Inset { shown: if simple { rows } else { std.num.min(rows, INSET_ROWS) }, of: rows, simple, headed } }
+
+/// Where its first row starts, from the top of the block.
+pub fn Inset.first(n: Inset) -> f32 { (if n.simple { 6.0 } else { 46.0 }) + (if n.headed { potion.grid.HEAD } else { 0.0 }) }
+
+pub fn Inset.tall(n: Inset) -> f32 { n.first() + n.shown.to_f32() * potion.grid.LINE + (if n.simple { 8.0 } else { potion.grid.LINE + 10.0 }) }
+
+/// What is around one block.
+priv struct Around { col: str = "", inside: str = "", hidden: bool = false }
+
+priv fn around(x: potion.notion.Item, id: str, opened: Map<str, bool>) -> Around {
+    let a = Around {}
+    if x.look.boxes.contains(id) { a.inside = id.clone() }
+    let at = id.clone()
+    for _ in 0..60 {
+        let up = match x.nodes.lookup(at) { .Some(n) => n.up.clone(), .None => x.holders.lookup(at) ?? "" }
+        if up == "" { break }
+        if a.inside == "" && x.look.boxes.contains(up) { a.inside = up.clone() }
+        if x.look.cols.contains(up) { a.col = up.clone() }
+        if x.look.folds.contains(up) && !(opened.lookup(up) ?? false) { a.hidden = true }
+        at = move up
+    }
+    a
+}
+
+/// The toggles around a block, whether open or not.
+pub fn folds_around(x: potion.notion.Item, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = id.clone()
+    for _ in 0..60 {
+        let up = match x.nodes.lookup(at) { .Some(n) => n.up.clone(), .None => x.holders.lookup(at) ?? "" }
+        if up == "" { break }
+        if x.look.folds.contains(up) { out.push(up.clone()) }
+        at = move up
+    }
+    out
+}
+
+/// Height of a picture, bookmark or file, in the width it has.
+pub fn tall(m: potion.notion.Media, wide: f32) -> f32 {
+    match m.kind {
+        "image" => { let (_w, h) = picture(m, wide); h + (if m.note != "" { 28.0 } else { 0.0 }) + 12.0 }
+        "bookmark" => 118.0
+        _ => 46.0
+    }
+}
+
+/// The size a picture is shown at.
+pub fn picture(m: potion.notion.Media, wide: f32) -> (f32, f32) {
+    let w = if m.fill || m.w < 32.0 { wide } else { std.num.min(m.w, wide) }
+    (w, w * (if m.ratio > 0.01 { m.ratio } else { 0.62 }))
+}
+
+pub fn slots(e: potion.doc.Editor, item: Option<view potion.notion.Item>, opened: Map<str, bool>, insets: Map<str, Inset>, width: f32) -> Vec<potion.layout.Slot> {
+    let out: Vec<potion.layout.Slot> = []
+    let .Some(x) = item else { for _ in e.blocks { out.push(potion.layout.Slot { wide: width }) }; return out }
+    let last = Around {}
+    let list: str = ""
+    let group: u32 = 0
+    for i in 0..e.blocks.len() {
+        let b = e.blocks[i]
+        let a = if i == 0 { Around {} } else if b.src != "" && x.nodes.contains(b.src) { around(x, b.src, opened) }
+            // A line Notion hasn't seen yet stays with the one above it.
+            else { Around { col: last.col.clone(), inside: if b.kind is .Quote { last.inside.clone() } else { "" }, hidden: false } }
+        let sl = potion.layout.Slot { wide: width, hidden: a.hidden, inside: a.inside.clone() }
+        let here: str = ""
+        if a.col != "" && width > 460.0 {
+            if x.look.cols.lookup(a.col) is .Some(c) {
+                here = c.list.clone()
+                if here != list { group += 1 }
+                let room = width - GAP * (c.of - 1).to_f32()
+                sl.left = c.before * room + c.at.to_f32() * GAP
+                sl.wide = c.share * room
+                sl.group = group
+                sl.col = c.at
+                sl.of = c.of
+            }
+        }
+        list = move here
+        if a.inside != "" {
+            let icon = x.look.boxes.lookup(a.inside) is .Some(k) && k.icon != ""
+            let pad = BOX + (if icon { BOX_ICON } else { 0.0 }) - (if b.kind is .Quote { 17.0 } else { 0.0 })
+            sl.left += pad
+            sl.wide -= pad + BOX
+        }
+        if b.src != "" && x.look.folds.contains(b.src) && !b.kind.is_list() { sl.nudge = 26.0 }
+        if b.kind is .Media { sl.tall = if x.look.media.lookup(b.src) is .Some(m) { tall(m, sl.wide) } else { 46.0 } }
+        if b.kind is .Page && b.src != "" { if insets.lookup(b.src) is .Some(n) { sl.tall = n.tall() } }
+        last = move a
+        out.push(move sl)
+    }
+    // Boxes need room above their first block and below their last.
+    for i in 0..out.len() {
+        if out[i].hidden || out[i].inside == "" { continue }
+        let first = true
+        let end = true
+        for j in 0..out.len() { if j != i && out[j].inside == out[i].inside && !out[j].hidden { if j < i { first = false } else { end = false } } }
+        if first { out[i].above = BOX + 2.0 }
+        if end { out[i].below = BOX + 2.0 }
+    }
+    out
+}

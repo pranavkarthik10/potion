@@ -1,0 +1,76 @@
+/// Colours, after Notion in light and dark.
+namespace potion.theme
+
+@derive(Copy)
+pub struct Ink {
+    pub paper: ui.Color
+    pub side: ui.Color
+    pub text: ui.Color
+    pub soft: ui.Color
+    pub faint: ui.Color
+    pub rule: ui.Color
+    pub accent: ui.Color
+    pub picked: ui.Color
+    pub select: ui.Color
+    pub hover: ui.Color
+    pub well: ui.Color
+    pub card: ui.Color
+    pub code: ui.Color
+    /// Text styled as code.
+    pub mono: ui.Color
+    pub on_accent: ui.Color
+    pub warn: ui.Color
+    pub bar: ui.Color
+}
+
+priv fn c(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+priv fn a(rgb: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(rgb, alpha) }
+
+pub fn ink(dark: bool) -> Ink {
+    if dark {
+        Ink {
+            paper: c(0x191919), side: c(0x202020), text: c(0xe1e1e0), soft: c(0x9b9b9a), faint: c(0x5f5f5e)
+            rule: c(0x2f2f2e), accent: c(0x2383e2), picked: c(0x2d2d2c), select: c(0x1f3d5c)
+            hover: c(0x282828), well: c(0x2f2f2e), card: c(0x252525), code: c(0x202020), mono: c(0xeb5757), on_accent: c(0xffffff), warn: c(0x3a3222), bar: c(0xe1e1e0)
+        }
+    } else {
+        Ink {
+            paper: c(0xffffff), side: c(0xf8f8f7), text: c(0x32302c), soft: c(0x7d7a75), faint: c(0xb6b4b0)
+            rule: c(0xe9e9e7), accent: c(0x2383e2), picked: c(0xecebe9), select: c(0xc7dff7)
+            hover: c(0xf1f0ef), well: c(0xefeeec), card: c(0xffffff), code: c(0xf7f6f3), mono: c(0xd44c47), on_accent: c(0xffffff), warn: c(0xfbf3db), bar: c(0x32302c)
+        }
+    }
+}
+
+/// The fill and text of a choice, by its colour number.
+pub fn tag(dark: bool, n: u64) -> (ui.Color, ui.Color) {
+    let light: [(u32, u32); 8] = [
+        (0xe9e8e6, 0x32302c), (0xfdecc8, 0x402c1b), (0xdbeddb, 0x1c3829), (0xd3e5ef, 0x183347)
+        (0xffe2dd, 0x5d1715), (0xe8deee, 0x412454), (0xf5e0e9, 0x4c2337), (0xeee0da, 0x442a1e)
+    ]
+    let night: [(u32, u32); 8] = [
+        (0x434343, 0xe1e1e0), (0x89632a, 0xf5ead6), (0x2b593f, 0xdcefe3), (0x28456c, 0xd9e6f7)
+        (0x6e3630, 0xf6dcd8), (0x492f64, 0xe9dcf5), (0x69314c, 0xf6dbe7), (0x603b2c, 0xf1e0d8)
+    ]
+    let (bg, fg) = if dark { night[n % 8] } else { light[n % 8] }
+    (c(bg), c(fg))
+}
+
+/// One of Notion's named colours, for words or for what is behind them.
+pub fn named(dark: bool, name: str) -> Option<ui.Color> {
+    let i: u64 = match name {
+        "gray" => 0, "brown" => 1, "orange" => 2, "yellow" => 3, "teal" | "green" => 4, "blue" => 5, "purple" => 6, "pink" => 7, "red" => 8
+        "gray_background" => 9, "brown_background" => 10, "orange_background" => 11, "yellow_background" => 12, "teal_background" | "green_background" => 13
+        "blue_background" => 14, "purple_background" => 15, "pink_background" => 16, "red_background" => 17
+        _ => return .None
+    }
+    let light: [u32; 18] = [
+        0x787774, 0x9f6b53, 0xd9730d, 0xcb912f, 0x448361, 0x337ea9, 0x9065b0, 0xc14c8a, 0xd44c47
+        0xf1f1ef, 0xf4eeee, 0xfbecdd, 0xfbf3db, 0xedf3ec, 0xe7f3f8, 0xf6f3f9, 0xfaf1f5, 0xfdebec
+    ]
+    let night: [u32; 18] = [
+        0x9b9b9b, 0xba856f, 0xc77d48, 0xca9849, 0x529e72, 0x379ad3, 0x9d68d3, 0xd15796, 0xdf5452
+        0x252525, 0x2e2724, 0x36291f, 0x372e20, 0x242b26, 0x1f282d, 0x2a2430, 0x2e2328, 0x332523
+    ]
+    .Some(c(if dark { night[i] } else { light[i] }))
+}

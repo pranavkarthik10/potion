@@ -1,0 +1,154 @@
+/// The Mac beyond the toolkit: menus, dialogs, clipboard. `mac/shell.m` does the work.
+namespace potion.mac
+
+pub extern service Sys {
+    fn start(spec: [u8]) -> i32 = "rn_start"
+    fn next() -> i32 = "rn_next"
+    fn dark() -> i32 = "rn_dark"
+    fn menu(spec: [u8], x: f32, y: f32) -> i32 = "rn_menu"
+    fn ask(title: [u8], note: [u8], value: [u8], ok: [u8]) -> i32 = "rn_ask"
+    fn confirm(title: [u8], note: [u8], ok: [u8]) -> i32 = "rn_confirm"
+    fn date(value: [u8]) -> i32 = "rn_date"
+    fn save_to(name: [u8]) -> i32 = "rn_save_to"
+    fn result(mut out: [u8]) -> u64 = "rn_result"
+    fn open_url(url: [u8]) -> i32 = "rn_open_url"
+    fn reveal(path: [u8]) = "rn_reveal"
+    fn copy(text: [u8]) -> i32 = "rn_copy"
+    fn paste() -> i32 = "rn_paste"
+    fn beep() = "rn_beep"
+    fn sql(path: [u8], query: [u8]) -> i32 = "rn_sql"
+    fn notion_ready() -> i32 = "rn_notion_ready"
+    fn notion_sign_in() = "rn_notion_sign_in"
+    fn notion_sign_out() = "rn_notion_sign_out"
+    fn notion_post(name: [u8], body: [u8], tag: [u8]) -> i32 = "rn_notion_post"
+    fn notion_reply() -> i32 = "rn_notion_reply"
+    fn title_bar(clicks: i32) = "rn_title_bar"
+    fn pic(url: [u8], key: [u8], max: f32, crop: f32, at: f32) = "rn_pic"
+    fn pic_next() -> i32 = "rn_pic_next"
+    fn pic_take() -> i32 = "rn_pic_take"
+    fn trace(label: [u8]) = "rn_trace"
+}
+
+/// The rows of a query, one a line.
+pub enum Rows { Got(str), Missing, Failed(str) }
+
+/// A picture that has arrived, as rows of red, green, blue and alpha.
+pub struct Pic { pub key: str, pub w: u64, pub h: u64, pub px: Vec<u8> }
+
+pub enum DatePick { Set(str), Clear, Keep }
+
+pub service Mac {
+    fn start(menus: str) -> i32
+    fn next() -> i32
+    fn dark() -> bool
+    fn menu(spec: str, x: f32, y: f32) -> i32
+    fn ask(title: str, note: str, value: str, ok: str) -> Option<str>
+    fn confirm(title: str, note: str, ok: str) -> bool
+    fn date(value: str) -> DatePick
+    fn save_to(name: str) -> Option<str>
+    fn open_url(url: str) -> bool
+    fn reveal(path: str)
+    fn copy(text: str)
+    fn paste() -> Option<str>
+    fn beep()
+    /// Prints when it got here, when timing.
+    fn trace(label: str)
+    fn title_bar(clicks: u32)
+    /// Reads another app's SQLite file, without being able to change it.
+    fn query(path: str, sql: str) -> Rows
+    fn notion_ready() -> bool
+    fn notion_sign_in()
+    fn notion_sign_out()
+    /// Asks one of Notion's own endpoints. `notion_reply` gives the answer later, under `tag`.
+    fn notion_post(name: str, body: str, tag: str) -> bool
+    fn notion_reply() -> Option<str>
+    /// Fetches a picture, no larger than `max`, cut to `crop` times its width. `pic_next` gives it later.
+    fn pic(url: str, key: str, max: f32, crop: f32, at: f32)
+    fn pic_next() -> Option<Pic>
+}
+
+priv fn result() -> str needs { Sys } {
+    let none: Vec<u8> = []
+    let n = Sys.result(mut none.slice_mut(0, 0))
+    let out = Vec.filled<u8>(n, 0)
+    let _ = Sys.result(mut out.slice_mut(0, n))
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn bytes() -> Vec<u8> needs { Sys } {
+    let none: Vec<u8> = []
+    let n = Sys.result(mut none.slice_mut(0, 0))
+    let out = Vec.filled<u8>(n, 0)
+    let _ = Sys.result(mut out.slice_mut(0, n))
+    out
+}
+
+pub layer Mac.Live: Mac needs { Sys } {
+    fn start(menus: str) -> i32 { Sys.start(menus) }
+    fn next() -> i32 { Sys.next() }
+    fn dark() -> bool { Sys.dark() != 0 }
+    fn menu(spec: str, x: f32, y: f32) -> i32 { Sys.menu(spec, x, y) }
+    fn ask(title: str, note: str, value: str, ok: str) -> Option<str> {
+        if Sys.ask(title, note, value, ok) == 1 { .Some(result()) } else { .None }
+    }
+    fn confirm(title: str, note: str, ok: str) -> bool { Sys.confirm(title, note, ok) == 1 }
+    fn date(value: str) -> DatePick {
+        let r = Sys.date(value)
+        if r == 1 { .Set(result()) } else if r == 2 { .Clear } else { .Keep }
+    }
+    fn save_to(name: str) -> Option<str> { if Sys.save_to(name) == 1 { .Some(result()) } else { .None } }
+    fn open_url(url: str) -> bool { Sys.open_url(url) == 1 }
+    fn reveal(path: str) { Sys.reveal(path) }
+    fn copy(text: str) { let _ = Sys.copy(text) }
+    fn paste() -> Option<str> { if Sys.paste() == 1 { .Some(result()) } else { .None } }
+    fn beep() { Sys.beep() }
+    fn trace(label: str) { Sys.trace(label) }
+    fn title_bar(clicks: u32) { Sys.title_bar(clicks.to_i32()) }
+    fn query(path: str, sql: str) -> Rows {
+        let r = Sys.sql(path, sql)
+        if r == 1 { .Got(result()) } else if r == 0 { .Missing } else { .Failed(result()) }
+    }
+    fn notion_ready() -> bool { Sys.notion_ready() == 1 }
+    fn notion_sign_in() { Sys.notion_sign_in() }
+    fn notion_sign_out() { Sys.notion_sign_out() }
+    fn notion_post(name: str, body: str, tag: str) -> bool { Sys.notion_post(name, body, tag) == 1 }
+    fn notion_reply() -> Option<str> { if Sys.notion_reply() == 1 { .Some(result()) } else { .None } }
+    fn pic(url: str, key: str, max: f32, crop: f32, at: f32) { Sys.pic(url, key, max, crop, at) }
+    fn pic_next() -> Option<Pic> {
+        if Sys.pic_next() == 0 { return .None }
+        let told = result()
+        let a = (try told.find(" ")).ok() ?? 0
+        let b = (try told.find_from(" ", a + 1)).ok() ?? a
+        let w: Option<f64> = try std.num.parse_f64(told[..a])
+        let h: Option<f64> = try std.num.parse_f64(told[a + 1..b])
+        let _ = Sys.pic_take()
+        .Some(Pic { key: told[b + 1..].clone(), w: (w ?? 0.0).to_u64(), h: (h ?? 0.0).to_u64(), px: bytes() })
+    }
+}
+
+/// No Mac at all: every menu is dismissed and every dialog cancelled. For tests and snapshots.
+pub layer Mac.Absent: Mac {
+    fn start(_menus: str) -> i32 { -1 }
+    fn next() -> i32 { 0 }
+    fn dark() -> bool { false }
+    fn menu(_spec: str, _x: f32, _y: f32) -> i32 { 0 }
+    fn ask(_title: str, _note: str, _value: str, _ok: str) -> Option<str> { .None }
+    fn confirm(_title: str, _note: str, _ok: str) -> bool { false }
+    fn date(_value: str) -> DatePick { .Keep }
+    fn save_to(_name: str) -> Option<str> { .None }
+    fn open_url(_url: str) -> bool { false }
+    fn reveal(_path: str) {}
+    fn copy(_text: str) {}
+    fn paste() -> Option<str> { .None }
+    fn beep() {}
+    fn trace(_label: str) {}
+    fn title_bar(_clicks: u32) {}
+    fn query(_path: str, _sql: str) -> Rows { .Missing }
+    fn notion_ready() -> bool { false }
+    fn notion_sign_in() {}
+    fn notion_sign_out() {}
+    fn notion_post(_name: str, _body: str, _tag: str) -> bool { false }
+    fn notion_reply() -> Option<str> { .None }
+    fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
+    fn pic_next() -> Option<Pic> { .None }
+}

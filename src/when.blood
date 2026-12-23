@@ -1,0 +1,92 @@
+/// Dates the way Apple Notes writes them.
+namespace potion.when
+
+/// What time it is and how far local time is from UTC, read once per redraw.
+@derive(Copy)
+pub struct Now { pub ns: i64 = 0, pub offset: i64 = 0 }
+
+pub fn now() -> Now needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    Now { ns: t.ns, offset: (try std.sys.Clock.zone_offset(t)).ok() ?? 0 }
+}
+
+priv fn local(n: Now, ns: i64) -> std.time.DateTime {
+    std.time.at_offset(std.time.Timestamp { ns }, n.offset)
+}
+
+priv fn days_ago(n: Now, ns: i64) -> i64 {
+    std.time.days_from_civil(local(n, n.ns).date) - std.time.days_from_civil(local(n, ns).date)
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn clock(n: Now, ns: i64) -> str {
+    let t = local(n, ns).time
+    let h = t.hour.to_u64()
+    let h12 = if h % 12 == 0 { 12u64 } else { h % 12 }
+    "$h12:${two(t.minute.to_u64())} ${if h < 12 { "AM" } else { "PM" }}"
+}
+
+priv fn short(d: std.time.Date) -> str {
+    "${d.month.to_u64()}/${d.day.to_u64()}/${two((d.year % 100).to_u64())}"
+}
+
+/// The label on a row of the list.
+pub fn brief(n: Now, ns: i64) -> str {
+    let ago = days_ago(n, ns)
+    if ago <= 0 { return clock(n, ns) }
+    if ago == 1 { return "Yesterday" }
+    if ago < 7 { return std.time.weekday_long(std.time.weekday(local(n, ns).date)) }
+    short(local(n, ns).date)
+}
+
+/// The heading a note is listed under.
+pub fn group(n: Now, ns: i64) -> str {
+    let ago = days_ago(n, ns)
+    if ago <= 0 { return "Today" }
+    if ago == 1 { return "Yesterday" }
+    if ago <= 7 { return "Previous 7 Days" }
+    if ago <= 30 { return "Previous 30 Days" }
+    let d = local(n, ns).date
+    if d.year == local(n, n.ns).date.year { return std.time.month_long(d.month) }
+    "${d.year}"
+}
+
+/// The line above an open note.
+pub fn full(n: Now, ns: i64) -> str {
+    let d = local(n, ns).date
+    "${std.time.month_long(d.month)} ${d.day.to_u64()}, ${d.year} at ${clock(n, ns)}"
+}
+
+pub fn today(n: Now) -> std.time.Date { local(n, n.ns).date }
+
+/// Reads a typed date: `2026-12-22`, `12/22`, `12/22/26`, `today`, `tomorrow` or `yesterday`.
+pub fn parse(n: Now, text: str) -> Option<std.time.Date> {
+    let t = std.text.lower(text.trim())
+    if t == "today" { return .Some(today(n)) }
+    if t == "tomorrow" { return .Some(std.time.add_days(today(n), 1)) }
+    if t == "yesterday" { return .Some(std.time.add_days(today(n), -1)) }
+    if (try std.time.parse_date(t)) is .Ok(d) { return .Some(d) }
+    let parts: Vec<u64> = []
+    let from: u64 = 0
+    loop {
+        let to = (try t.find_from("/", from)).ok() ?? t.len()
+        let n: Option<u64> = try std.text.parse_u64(t[from..to])
+        let .Some(x) = n else { return .None }
+        parts.push(x)
+        if to == t.len() { break }
+        from = to + 1
+    }
+    if parts.len() < 2 || parts.len() > 3 || parts[0] < 1 || parts[0] > 12 || parts[1] < 1 || parts[1] > 31 { return .None }
+    let year = if parts.len() == 3 { parts[2] } else { today(n).year.to_u64() }
+    if year < 100 { year += 2000 }
+    if year > 9999 { return .None }
+    let iso = "$year-${two(parts[0])}-${two(parts[1])}"
+    (try std.time.parse_date(iso)).ok()
+}
+
+/// `2026-12-22` as `Dec 22, 2026`. Anything else is shown as it is.
+pub fn pretty(iso: str) -> str {
+    let .Ok(d) = (try std.time.parse_date(iso)) else { return iso.clone() }
+    "${std.time.month_short(d.month)} ${d.day.to_u64()}, ${d.year}"
+}

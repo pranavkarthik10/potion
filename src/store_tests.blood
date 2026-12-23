@@ -1,0 +1,96 @@
+namespace potion.store_tests
+
+priv const DAY: i64 = 86400000000000
+
+priv fn note(mut l: potion.store.Library, text: str, now: i64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let id = l.create(false, "", now)
+    put(mut l, id, text, now)?
+    id
+}
+
+priv fn put(mut l: potion.store.Library, id: str, text: str, now: i64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let p = potion.md.read(text, .Note)
+    l.write_note(l.index(id) ?? 99, p.blocks, p.links, .Some(now))?
+}
+
+test "a note survives closing and opening the folder" {
+    provide { std.sys.MemFs } {
+        let l = potion.store.Library.open("/n")?
+        let id = note(mut l, "# Trip\nPack **bags**", DAY)?
+        l.notes[0].pinned = true
+        l.rewrite(0)?
+        let back = potion.store.Library.open("/n")?
+        assert back.notes.len() == 1
+        let m = back.notes[0]
+        assert m.id == id && m.title == "Trip" && m.snippet == "Pack bags" && m.pinned && m.updated == DAY
+        let .Some(p) = back.read_note(0) else { assert false; return }
+        assert potion.md.write(p.blocks, p.links, .Note) == potion.md.write(potion.md.read("# Trip\nPack **bags**", .Note).blocks, [], .Note)
+    }
+}
+
+test "a file changed elsewhere is kept beside the saved one" {
+    provide { std.sys.MemFs } {
+        let l = potion.store.Library.open("/n")?
+        let id = note(mut l, "# Mine", DAY)?
+        std.sys.Fs.write_atomic("/n/$id.md", "# Theirs, and longer")?
+        l.notes[0].seen_at = 1
+        assert put(mut l, id, "# Mine again", 2 * DAY)?
+        let back = potion.store.Library.open("/n")?
+        assert back.notes.len() == 2
+        assert back.listed("theirs", false).len() == 1
+        assert back.listed("mine again", false).len() == 1
+    }
+}
+
+test "deleting moves a note aside and restoring brings it back" {
+    provide { std.sys.MemFs } {
+        let l = potion.store.Library.open("/n")?
+        let _ = note(mut l, "# A", DAY)?
+        l.set_trashed(0, true)?
+        assert l.listed("", false).is_empty() && l.listed("", true).len() == 1
+        let back = potion.store.Library.open("/n")?
+        assert back.notes[0].trashed
+        back.set_trashed(0, false)?
+        assert back.listed("", false).len() == 1
+        back.erase(0)?
+        assert potion.store.Library.open("/n")?.notes.is_empty()
+    }
+}
+
+test "a page lives in its parent until the link to it goes" {
+    provide { std.sys.MemFs } {
+        let l = potion.store.Library.open("/n")?
+        let top = note(mut l, "# Top", DAY)?
+        let sub = l.create(false, top, DAY + 5000000)
+        assert put(mut l, sub, "# Sub", DAY)? == false
+        assert put(mut l, top, "# Top\n[](potion:$sub)", DAY)? == false
+        assert l.listed("", false).len() == 1
+        assert l.listed("sub", false).len() == 1
+        assert put(mut l, top, "# Top", DAY)? == false
+        assert l.listed("", false).len() == 2
+    }
+}
+
+test "plain Markdown files and broken ones are handled" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/n")?
+        std.sys.Fs.write_atomic("/n/plain.md", "---\nnot front matter")?
+        std.sys.Fs.write_atomic("/n/bad.json", "{oops")?
+        let l = potion.store.Library.open("/n")?
+        assert l.notes.len() == 1 && l.unreadable.len() == 1
+    }
+}
+
+test "a database survives closing and opening the folder" {
+    provide { std.sys.MemFs } {
+        let l = potion.store.Library.open("/n")?
+        let _ = l.create(true, "", DAY)
+        let t = potion.table.Table.starter()
+        t.title = "Tasks"
+        t.rows[0].cells[0] = "Paint"
+        let _ = l.write_table(0, t, .Some(DAY))?
+        let back = potion.store.Library.open("/n")?
+        assert back.notes[0].title == "Tasks" && back.notes[0].snippet == "Paint" && back.notes[0].table
+        assert back.read_table(0) is .Some(same) && same == t
+    }
+}

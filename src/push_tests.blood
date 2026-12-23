@@ -1,0 +1,261 @@
+/// Edits checked against a small stand-in for Notion that applies the same operations and refuses
+/// the ones Notion would.
+namespace potion.push_tests
+
+struct Cell { kind: str = "", dead: bool = false, up: str = "", kids: Vec<str> = [], title: str = "[]", checked: str = "", ver: u64 = 1 }
+/// Repeatable chance. The toolkit's own runs only in the slow interpreter.
+struct Dice { seed: u64, n: u64 = 0 }
+priv fn Dice.pick(mut d: Dice, of: u64) -> u64 { d.n += 1; std.hash.xxh64("${d.seed} ${d.n}", 3) % of }
+
+struct World { cells: Map<str, Cell> = Map.new(), bad: str = "", n: u64 = 0 }
+
+priv fn World.add(mut w: World, up: str, kind: str, title: str) -> str {
+    w.n += 1
+    let tail = "${w.n + 1000}"
+    let id = "00000000-0000-4000-8000-00000000$tail"
+    let _ = w.cells.put(id.clone(), Cell { kind: kind.clone(), up: up.clone(), title: title.clone() })
+    if up != "" { w.with(up, { mut c => c.kids.push(id.clone()) }) }
+    id
+}
+
+priv fn World.with(mut w: World, id: str, f: |mut Cell|) {
+    let .Some(c) = w.cells.remove(id) else { w.bad = "no block $id"; return }
+    f(mut c)
+    c.ver += 1
+    let _ = w.cells.put(id.clone(), move c)
+}
+
+priv fn World.place(mut w: World, id: str, kid: str, after: str) -> bool {
+    let .Some(c) = w.cells.lookup(id) else { return false }
+    if c.kids.contains(kid) { return false }
+    let at: u64 = 0
+    if after != "" { let .Some(i) = c.kids.find_index({ k => k == after }) else { return false }; at = i + 1 }
+    let _ = try c.kids.insert(at, kid.clone())
+    c.ver += 1
+    let _ = w.cells.put(id.clone(), move c)
+    true
+}
+
+priv fn World.pull(mut w: World, id: str, kid: str) -> bool {
+    let .Some(c) = w.cells.lookup(id) else { return false }
+    let .Some(i) = c.kids.find_index({ k => k == kid }) else { return false }
+    let _ = c.kids.try_remove(i)
+    c.ver += 1
+    let _ = w.cells.put(id.clone(), move c)
+    true
+}
+
+priv fn World.play(mut w: World, ops: [str]) fails { std.json.Bad } {
+    for text in ops {
+        let o = std.json.Cursor.new(text)
+        let id = o.field("pointer")?.str_or("id", "")?
+        let cmd = o.str_or("command", "")?
+        let a = o.field("args")?
+        if cmd == "set" {
+            if w.cells.contains(id) { w.bad = "made twice"; return }
+            let p = a.field("properties")?
+            let c = Cell { kind: a.str_or("type", "")?, up: a.str_or("parent_id", "")? }
+            if p.opt_field("title")? is .Some(t) { c.title = std.text.from_utf8_lossy(t.raw()?) }
+            if p.opt_field("checked")? is .Some(t) { c.checked = std.text.from_utf8_lossy(t.raw()?) }
+            let _ = w.cells.put(id.clone(), move c)
+        } else if cmd == "update" {
+            let kind = a.str_or("type", "")?
+            let up = a.str_or("parent_id", "")?
+            let alive = a.opt_bool("alive")?
+            w.with(id, { mut c =>
+                if kind != "" { c.kind = kind.clone() }
+                if up != "" { c.up = up.clone() }
+                if alive is .Some(x) { c.dead = !x }
+            })
+        } else if cmd == "replaceTextInBlock" {
+            let t = std.text.from_utf8_lossy(a.field("textValue")?.raw()?)
+            w.with(id, { mut c => c.title = t.clone() })
+        } else if cmd == "updateBlockPropertyValue" {
+            let v = a.field("primitiveOp")?.field("args")?
+            if v.opt_field("checked")? is .Some(t) { let x = std.text.from_utf8_lossy(t.raw()?); w.with(id, { mut c => c.checked = x.clone() }) }
+        } else if cmd == "removeChild" {
+            let kid = a.str_or("id", "")?
+            let there = w.pull(id, kid)
+            if !there { w.bad = "removed a block that wasn't there"; return }
+        } else if cmd == "insertChildrenAfter" || cmd == "insertChildrenBefore" {
+            let kid = a.field("ids")?.index(0)?.as_str()?
+            let after = a.str_or("after", "")?
+            let ok = w.place(id, kid, after)
+            if !ok { w.bad = "put a block after one that isn't there, or twice"; return }
+        } else { w.bad = "unknown $cmd"; return }
+    }
+    for id in w.cells.keys() {
+        let .Some(c) = w.cells.lookup(id) else { continue }
+        for k in c.kids {
+            let .Some(kid) = w.cells.lookup(k) else { w.bad = "lost child"; return }
+            if !c.dead && !kid.dead && kid.up != id { w.bad = "a block's parent and place disagree"; return }
+        }
+    }
+}
+
+priv fn World.answer(w: World) -> str {
+    let out: str = "{\"recordMap\":{\"block\":{"
+    let first = true
+    for id in w.cells.keys() {
+        let .Some(c) = w.cells.lookup(id) else { continue }
+        if !first { out.push(",") }
+        first = false
+        let checked = if c.checked == "" { "" } else { ",\"checked\":${c.checked}" }
+        out.push("\"$id\":{\"value\":{\"value\":{\"id\":\"$id\",\"version\":${c.ver},\"type\":\"${c.kind}\",\"alive\":${!c.dead},\"space_id\":\"s\",\"parent_id\":\"${if c.up == "" { "s" } else { c.up }}\",\"parent_table\":\"${if c.up == "" { "space" } else { "block" }}\",\"content\":${std.json.encode(c.kids.clone())},\"properties\":{\"title\":${c.title}$checked},\"created_time\":5,\"last_edited_time\":6}}}")
+    }
+    out.push("}}}")
+    out
+}
+
+priv fn World.read(w: World) -> potion.notion.Item {
+    let o = potion.notion.Over {}
+    let _ = o.absorb(w.answer())
+    for x in potion.notion.gather("", o, []).items { if x.block.within == "space" { return x.clone() } }
+    potion.notion.Item { id: "none" }
+}
+
+priv const TEXTS: [str; 8] = [
+    "[[\"plain\"]]", "[]", "[[\"a \"],[\"bold\",[[\"b\"]]]]", "[[\"‣\",[[\"u\",\"x1\"]]],[\" hi\"]]", "[[\"red\",[[\"h\",\"red\"]]],[\" end\"]]"
+    "[[\"⁍\",[[\"e\",\"x^2\"]]]]", "[[\"two\\nlines\"]]", "[[\"link\",[[\"a\",\"https://a.b\"]]]]"
+]
+priv const TYPES: [str; 12] = ["text", "text", "text", "header", "bulleted_list", "bulleted_list", "numbered_list", "to_do", "toggle", "quote", "code", "divider"]
+
+priv fn fill(mut w: World, mut r: Dice, up: str, deep: u64) {
+    for _ in 0..r.pick(if deep == 0 { 7 } else { 3 }) {
+        let k = r.pick(16)
+        if k < 12 {
+            let kind = TYPES[k].clone()
+            let id = w.add(up, kind, if kind == "divider" { "[]" } else if kind == "code" { "[[\"let x\"]]" } else { TEXTS[r.pick(8)].clone() })
+            if deep < 3 && kind != "divider" && kind != "code" && kind != "header" { fill(mut w, mut r, id, deep + 1) }
+        } else if k == 12 && deep < 2 {
+            let cols = w.add(up, "column_list", "[]")
+            for _ in 0..2 { let c = w.add(cols, "column", "[]"); fill(mut w, mut r, c, deep + 1) }
+        } else if k == 13 && deep < 3 {
+            let box = w.add(up, "callout", TEXTS[r.pick(2)].clone())
+            fill(mut w, mut r, box, deep + 1)
+        } else if k == 14 { let _ = w.add(up, "page", "[[\"Child\"]]") }
+        else if k == 15 { let _ = w.add(up, "image", "[[\"map.png\"]]") }
+    }
+}
+
+priv const KINDS: [potion.doc.Kind; 9] = [.H1, .H2, .H3, .Body, .Bullet, .Number, .Todo, .Quote, .Code]
+
+priv fn poke(mut e: potion.doc.Editor, mut r: Dice) {
+    let p = potion.doc.Pos { b: r.pick(e.blocks.len() + 1), o: r.pick(12) }
+    match r.pick(13) {
+        0 | 1 => e.go(p, false)
+        2 => e.go(p, true)
+        3 => e.insert("ab")
+        4 => e.newline()
+        5 => e.backspace(.None)
+        6 => e.delete_forward(false)
+        7 => e.toggle_style(potion.doc.ITALIC)
+        8 => e.set_kind(KINDS[r.pick(9)])
+        9 => { let _ = e.indent(r.pick(2) == 0) }
+        10 => e.shift_blocks(r.pick(2) == 0)
+        11 => { let _ = e.undo_once() }
+        _ => e.insert_atom(potion.doc.Block { kind: .Divider })
+    }
+}
+
+/// What a person would see, with the lines that only Notion can change left out of the comparison.
+priv fn seen(blocks: [potion.doc.Block]) -> str {
+    let out: str = ""
+    // A callout with an empty first line shows only what is in it.
+    for b in blocks { if b.kind is .Quote && b.text == "" { continue }; out.push("${b.kind} ${b.done && b.kind is .Todo} ${b.src} ${if b.kind is .Page { "" } else { b.text }}\n") }
+    out
+}
+
+priv fn shape(w: World, id: str, deep: u64) -> str {
+    let .Some(c) = w.cells.lookup(id) else { return "" }
+    let out = "$deep${c.kind[..4]}${id[34..]}${if c.dead { "x" } else { "" }} "
+    for k in c.kids { out.push(shape(w, k, deep + 1)) }
+    out
+}
+
+/// Where two pages part ways.
+priv fn gap(a: [potion.doc.Block], b: [potion.doc.Block]) -> str {
+    let o: str = ""
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i].src != b[i].src || a[i].kind != b[i].kind || a[i].text != b[i].text {
+            for k in (if i > 1 { i - 2 } else { 0 })..std.num.min(i + 3, std.num.min(a.len(), b.len())) { o.push("${a[k].kind}${a[k].src[34..]}'${a[k].text}' vs ${b[k].kind}${b[k].src[34..]}'${b[k].text}' | ") }
+            return o
+        }
+    }
+    "${a.len()} vs ${b.len()}"
+}
+
+priv fn away(b: potion.doc.Block) -> bool { b.text.contains("(in Notion)") }
+
+test "random edits reach Notion exactly" {
+    for seed in 0..3000u64 {
+        let random = Dice { seed }
+        let w = World {}
+        let top = w.add("", "page", "[[\"Top\"]]")
+        fill(mut w, mut random, top, 0)
+        let item = w.read()
+        assert !item.twice && !item.partial
+        let mk = potion.push.Maker { seed: seed + 1 }
+        // An untouched page has nothing to send.
+        let idle = potion.push.page(mut mk, item, item.blocks, item.links, "", 9).ops
+        assert if idle.is_empty() { "" } else { "$seed ${shape(w, top, 0)}" } == ""
+        let e = potion.doc.Editor.new(item.blocks.clone(), item.links.clone())
+        let first = item.blocks.clone()
+        for _ in 0..3 {
+            for _ in 0..random.pick(10) { poke(mut e, mut random) }
+            // Lines standing for pictures and the like can go or move, but not be typed in.
+            for i in 0..e.blocks.len() {
+                if first.find_index({ b => b.src == e.blocks[i].src && away(b) }) is .Some(k) { e.blocks[i] = first[k].clone() }
+            }
+            let at = e.sel.caret
+            e.go(at, false)
+            let p = potion.push.page(mut mk, item, e.blocks, e.links, "", 9)
+            for i in 0..e.blocks.len() { e.blocks[i].src = p.item.blocks[i].src.clone() }
+            let was = shape(w, top, 0)
+            w.play(p.ops)?
+            assert "$seed ${w.bad}" == "$seed "
+            let back = w.read()
+            assert if seen(back.blocks) == seen(p.item.blocks) { "" } else { "$seed ${shape(w, top, 0)}" } == ""
+            // Saying it again changes nothing.
+            assert "${seen(e.blocks)}${potion.push.envelope("again", "", "", potion.push.page(mut mk, p.item, e.blocks, e.links, "", 9).ops)}" == "${seen(e.blocks)}${potion.push.envelope("again", "", "", [])}"
+            for i in 0..std.num.min(back.blocks.len(), e.blocks.len()) { if back.blocks[i].src == e.blocks[i].src && back.blocks[i].indent == e.blocks[i].indent && back.blocks[i].text == e.blocks[i].text { assert potion.push.segments(back.blocks[i], back.links) == potion.push.segments(e.blocks[i], e.links) } }
+            item = p.item.clone()
+        }
+    }
+}
+
+priv fn small() -> (World, potion.notion.Item) {
+    let w = World {}
+    let top = w.add("", "page", "[[\"Top\"]]")
+    let _ = w.add(top, "text", "[[\"with \"],[\"‣\",[[\"d\",{\"type\":\"date\",\"start_date\":\"2026-12-22\"}]]],[\" and \"],[\"red\",[[\"h\",\"red\"]]]]")
+    let a = w.add(top, "bulleted_list", "[[\"a\"]]")
+    let _ = w.add(a, "bulleted_list", "[[\"b\"]]")
+    let _ = w.add(top, "text", "[[\"end\"]]")
+    let item = w.read()
+    (move w, move item)
+}
+
+test "a mention and a colour survive typing beside them" {
+    let (_w, item) = small()
+    let e = potion.doc.Editor.new(item.blocks.clone(), item.links.clone())
+    e.go(potion.doc.Pos { b: 1, o: 5 }, false)
+    e.insert("now ")
+    let mk = potion.push.Maker {}
+    let p = potion.push.page(mut mk, item, e.blocks, e.links, "", 9)
+    assert p.ops.len() == 2
+    assert p.ops[0].contains("\"textValue\":[[\"with now \"],[\"‣\",[[\"d\",{\"type\":\"date\",\"start_date\":\"2026-12-22\"}]]],[\" and \"],[\"red\",[[\"h\",\"red\"]]]]")
+}
+
+test "typing sends one block, and moving a block sends only the move" {
+    let (_w, item) = small()
+    let mk = potion.push.Maker {}
+    let e = potion.doc.Editor.new(item.blocks.clone(), item.links.clone())
+    e.go(potion.doc.Pos { b: 4, o: 3 }, false)
+    e.insert("!")
+    assert potion.push.page(mut mk, item, e.blocks, e.links, "", 9).ops.len() == 2
+    let _ = e.undo_once()
+    e.shift_blocks(true)
+    e.shift_blocks(true)
+    let ops = potion.push.page(mut mk, item, e.blocks, e.links, "", 9).ops
+    assert ops.len() == 3 && ops[0].contains("removeChild") && ops[1].contains("insertChildrenAfter")
+}

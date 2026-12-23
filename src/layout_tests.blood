@@ -1,0 +1,67 @@
+namespace potion.layout_tests
+
+priv fn setup(text: str, width: f32) -> (potion.doc.Editor, potion.layout.Layout) needs { potion.layout.Metrics } {
+    let p = potion.md.read(text, .Note)
+    let blocks = std.mem.take(mut p.blocks)
+    let links = std.mem.take(mut p.links)
+    let e = potion.doc.Editor.new(move blocks, move links)
+    let lay = potion.layout.Layout {}
+    potion.layout.update(mut lay, e, width)
+    (e, lay)
+}
+
+test "long lines wrap at words and very long words break" {
+    provide { potion.layout.Metrics.Fixed } {
+        // 7.75 points a character, so 10 fit.
+        let (e, lay) = setup("# T\none two three four\nabcdefghijklmnopqrstuvwxyz", 78.0)
+        let p = lay.blocks[1]
+        assert p.lines.len() == 2
+        assert e.blocks[1].text[p.lines[0].lo..p.lines[0].hi] == "one two "
+        assert e.blocks[1].text[p.lines[1].lo..p.lines[1].hi] == "three four"
+        assert lay.blocks[2].lines.len() == 3
+    }
+}
+
+test "editing one block measures only that block" {
+    provide { potion.layout.Metrics.Fixed } {
+        let (e, lay) = setup("# T\na\nb", 200.0)
+        let kept = lay.blocks[1].rev
+        e.go(potion.doc.Pos { b: 2, o: 1 }, false)
+        e.insert("c")
+        potion.layout.update(mut lay, e, 200.0)
+        assert lay.blocks[1].rev == kept
+        assert lay.blocks[2].frags[0].w == 15.5
+    }
+}
+
+test "clicking a character and drawing the caret agree everywhere" (seed: u64, mut random: std.Tape) {
+    provide { potion.layout.Metrics.Fixed } {
+        let words: [str; 6] = ["a", "bcd ", "**bold** ", "é👩‍👩‍👧 ", "`x y` ", "longlonglonglong "]
+        let text: str = "# Title here"
+        for _ in 0..random.pick(5) {
+            text.push(if random.pick(2) == 0 { "\n" } else { "\n- " })
+            for _ in 0..random.pick(12) { text.push(words[random.pick(6)]) }
+        }
+        let (e, lay) = setup(text, 60.0 + random.pick(200).to_f32())
+        for b in 0..e.blocks.len() {
+            let o: u64 = 0
+            loop {
+                let at = potion.doc.Pos { b, o }
+                let r = potion.layout.caret(lay, e, at)
+                assert potion.layout.hit(lay, e, r.x + 0.1, r.y + 1.0) == at
+                if o >= e.blocks[b].text.len() { break }
+                o = e.blocks[b].text.next_grapheme(o)
+            }
+        }
+    }
+}
+
+test "arrow keys cross blocks and keep to a column" {
+    provide { potion.layout.Metrics.Fixed } {
+        let (e, lay) = setup("# T\nabcdef\nab\nabcdef", 400.0)
+        let x = potion.layout.caret(lay, e, potion.doc.Pos { b: 1, o: 4 }).x
+        let p = potion.layout.vertical(lay, e, potion.doc.Pos { b: 1, o: 4 }, x, true)
+        assert p == potion.doc.Pos { b: 2, o: 2 }
+        assert potion.layout.vertical(lay, e, p, x, true) == potion.doc.Pos { b: 3, o: 4 }
+    }
+}

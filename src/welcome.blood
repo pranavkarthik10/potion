@@ -1,0 +1,45 @@
+/// What someone sees the first time they open Potion.
+namespace potion.welcome
+
+pub fn write(mut s: potion.app.State) needs { std.sys.Fs } {
+    let now = s.now.ns
+    let note = s.lib.create(false, "", now)
+    let table = s.lib.create(true, note, now)
+    let t = projects()
+    let .Some(ti) = s.lib.index(table) else { return }
+    let _ = try s.lib.write_table(ti, t, .Some(now))
+    let text: str = ""
+    text.push("# Welcome to Potion\n")
+    text.push("Notes, pages and databases, kept as plain files on this Mac.\n")
+    text.push("## Try it\n")
+    text.push("- [x] Open Potion\n")
+    text.push("- [ ] Type `/` on a new line to add a heading, list, page or database\n")
+    text.push("- [ ] Select some words and press ⌘B, ⌘I or ⌘K\n")
+    text.push("- [ ] Open the database below, then switch it from Table to Board\n")
+    text.push("[](potion:$table)\n")
+    text.push("## Shortcuts as you type\n")
+    text.push("- `#` and a space for a heading, `##` for a smaller one\n")
+    text.push("- `-` for a list, `1.` for a numbered one, `[]` for a checklist\n")
+    text.push("- `**bold**`, `*italic*` and `~~struck out~~`\n")
+    text.push("> Your notes are Markdown files. Choose Show in Finder from the File menu to see them.")
+    let p = potion.md.read(text, .Note)
+    let .Some(ni) = s.lib.index(note) else { return }
+    let _ = try s.lib.write_note(ni, p.blocks, p.links, .Some(now))
+}
+
+pub fn projects() -> potion.table.Table {
+    let t = potion.table.Table.starter()
+    t.title = "Projects"
+    t.add_column(3, "Budget", .Number)
+    t.columns[3].width = 110
+    t.add_column(4, "Paid", .Check)
+    t.columns[4].width = 80
+    fill(mut t, 0, "Repaint the kitchen", "In progress", "2027-01-16", "420", "")
+    fill(mut t, 1, "Book flights to Lisbon", "Done", "2026-12-18", "1180.5", "1")
+    fill(mut t, 2, "Fix the back gate", "Not started", "2027-02-06", "75", "")
+    t
+}
+
+priv fn fill(mut t: potion.table.Table, r: u64, a: str, b: str, c: str, d: str, e: str) {
+    t.rows[r].cells = [a.clone(), b.clone(), c.clone(), d.clone(), e.clone()]
+}

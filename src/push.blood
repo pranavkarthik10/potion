@@ -1,0 +1,716 @@
+/// Works out what to tell Notion after an edit: the note as it was, the note as it is, and the
+/// smallest set of Notion's own operations that takes one to the other. Sends nothing itself.
+namespace potion.push
+
+pub struct Push { pub ops: Vec<str> = [], pub item: potion.notion.Item }
+
+/// Makes ids. The seed comes from the system once, at launch.
+pub struct Maker { pub seed: u64 = 1, n: u64 = 0 }
+
+pub fn Maker.uuid(mut m: Maker) -> str {
+    m.n += 1
+    let hex: view str = "0123456789abcdef"
+    let out: str = ""
+    for half in 0..2u64 {
+        let bits = std.hash.xxh64("${m.seed} ${m.n} $half", m.seed)
+        for i in 0..16u64 {
+            let at = half * 16 + i
+            let d = bits % 16
+            bits /= 16
+            if at == 8 || at == 12 || at == 16 || at == 20 { out.push("-") }
+            if at == 12 { d = 4 }
+            if at == 16 { d = 8 + d % 4 }
+            out.push(hex[d..d + 1])
+        }
+    }
+    out
+}
+
+priv fn q(s: str) -> str { std.json.encode(s.clone()) }
+
+priv fn list(xs: [str]) -> str {
+    let out: str = "["
+    for i in 0..xs.len() { if i > 0 { out.push(",") }; out.push(xs[i]) }
+    out.push("]")
+    out
+}
+
+/// One operation. `path` and `args` are already JSON.
+priv fn op(table: str, id: str, space: str, path: str, command: str, args: str) -> str {
+    "{\"pointer\":{\"table\":${q(table)},\"id\":${q(id)},\"spaceId\":${q(space)}},\"path\":$path,\"command\":${q(command)},\"args\":$args}"
+}
+
+priv fn update(id: str, space: str, args: str) -> str { op("block", id, space, "[]", "update", args) }
+
+priv fn set_text(id: str, space: str, text: str) -> str {
+    "{\"pointer\":{\"table\":\"block\",\"id\":${q(id)},\"spaceId\":${q(space)}},\"path\":[],\"command\":\"replaceTextInBlock\",\"opVersion\":2,\"args\":{\"textValue\":$text}}"
+}
+
+priv fn set_props(id: str, space: str, args: str) -> str {
+    op("block", id, space, "[\"properties\"]", "updateBlockPropertyValue", "{\"primitiveOp\":{\"command\":\"update\",\"args\":$args}}")
+}
+
+priv fn insert(parent: str, id: str, space: str, after: str) -> str {
+    if after == "" { return op("block", parent, space, "[\"content\"]", "insertChildrenBefore", "{\"ids\":[${q(id)}]}") }
+    op("block", parent, space, "[\"content\"]", "insertChildrenAfter", "{\"ids\":[${q(id)}],\"after\":${q(after)}}")
+}
+
+priv fn remove(parent: str, id: str, space: str) -> str { op("block", parent, space, "[\"content\"]", "removeChild", "{\"id\":${q(id)}}") }
+
+/// The start of a new block. `rest` is more fields, each with a comma before it.
+priv fn create(id: str, space: str, kind: str, up: str, within: str, props: str, rest: str, who: str, now: i64) -> str {
+    let by = if who == "" { "" } else { ",\"created_by_table\":\"notion_user\",\"created_by_id\":${q(who)},\"last_edited_by_table\":\"notion_user\",\"last_edited_by_id\":${q(who)}" }
+    op("block", id, space, "[]", "set", "{\"type\":${q(kind)},\"id\":${q(id)},\"version\":1,\"alive\":true,\"space_id\":${q(space)},\"parent_id\":${q(up)},\"parent_table\":${q(within)},\"properties\":$props,\"created_time\":$now,\"last_edited_time\":$now$by$rest}")
+}
+
+// ---- text
+
+priv fn address(url: str) -> str {
+    if url.starts_with(potion.md.PAGE_LINK) {
+        let id = potion.notion.uuid_of(url[potion.md.PAGE_LINK.len()..].clone())
+        if id != "" { return "/${id.replace("-", "")}" }
+    }
+    url.clone()
+}
+
+/// The three parts of a span's `extra`.
+priv fn parts(x: str) -> (str, str, str) {
+    let .Ok(a) = (try x.find("\x01")) else { return ("", "", "") }
+    let .Ok(b) = (try x.find_from("\x01", a + 1)) else { return ("", "", "") }
+    (x[..a].clone(), x[a + 1..b].clone(), x[b + 1..].clone())
+}
+
+/// A block's text the way Notion writes it.
+pub fn segments(b: potion.doc.Block, links: [str]) -> str {
+    if b.kind is .Page {
+        let id = potion.notion.uuid_of(b.target)
+        return if id == "" { "[]" } else { "[[\"‣\",[[\"p\",${q(id)}]]]]" }
+    }
+    if b.kind is .Media {
+        let cut = (try b.target.find("\x01")).ok() ?? b.target.len()
+        return "[[${q(b.target[std.num.min(cut + 1, b.target.len())..])},[[\"a\",${q(b.target[..cut])}]]]]"
+    }
+    let out: Vec<str> = []
+    let runs: Vec<str> = []
+    let hows: Vec<str> = []
+    let fixed = false
+    let at: u64 = 0
+    for s in b.spans {
+        let text = b.text[at..at + s.len].clone()
+        at += s.len
+        let (stand, shown, raw) = if s.extra == 0 { ("", "", "") } else { parts(links[s.extra - 1]) }
+        let sum = raw.starts_with("[\"e\",")
+        let whole = stand != "" && text == shown
+        // Typing in an equation changes it. Typing in a mention leaves only its words.
+        if stand != "" && sum && !whole { raw = "[\"e\",${q(text)}]"; whole = true }
+        let marks: Vec<str> = []
+        if (s.marks & potion.doc.BOLD) != 0 { marks.push("[\"b\"]") }
+        if (s.marks & potion.doc.ITALIC) != 0 { marks.push("[\"i\"]") }
+        if (s.marks & potion.doc.UNDERLINE) != 0 { marks.push("[\"_\"]") }
+        if (s.marks & potion.doc.STRIKE) != 0 { marks.push("[\"s\"]") }
+        if (s.marks & potion.doc.CODE) != 0 && !(stand != "" && sum) { marks.push("[\"c\"]") }
+        if s.link != 0 && !whole { marks.push("[\"a\",${q(address(links[s.link - 1]))}]") }
+        if raw != "" && (whole || stand == "") { marks.push(raw) }
+        if whole { text = stand.clone() }
+        // Neighbours that ended up alike are one run.
+        let how = list(marks)
+        let n = runs.len()
+        if n > 0 && !whole && !fixed && hows[n - 1] == how { runs[n - 1].push(text) } else { runs.push(move text); hows.push(move how) }
+        fixed = whole
+    }
+    for i in 0..runs.len() { out.push(if hows[i] == "[]" { "[${q(runs[i])}]" } else { "[${q(runs[i])},${hows[i]}]" }) }
+    list(out)
+}
+
+// ---- pages
+
+/// Notion types whose text and kind this app can change.
+priv fn textual(wire: str) -> bool {
+    wire == "" || wire == "page" || wire == "text" || wire == "header" || wire == "sub_header" || wire == "sub_sub_header" || wire == "header_4" || wire == "bulleted_list"
+        || wire == "numbered_list" || wire == "to_do" || wire == "toggle" || wire == "quote" || wire == "callout" || wire == "code" || wire == "equation"
+}
+
+priv fn wire_for(k: potion.doc.Kind, quoted: bool) -> str {
+    match k {
+        .H1 => "header"
+        .H2 => "sub_header"
+        .H3 => "sub_sub_header"
+        .Bullet => "bulleted_list"
+        .Number => "numbered_list"
+        .Todo => "to_do"
+        .Quote => if quoted { "text" } else { "quote" }
+        .Code => "code"
+        .Divider => "divider"
+        _ => "text"
+    }
+}
+
+/// Notion's name for a code block's language.
+priv fn language(tag: str) -> str {
+    let t = std.text.lower(tag).replace("-", " ")
+    if t == "" { return "Plain Text" }
+    for (short, name) in [("js", "JavaScript"), ("javascript", "JavaScript"), ("ts", "TypeScript"), ("typescript", "TypeScript"), ("py", "Python"), ("rs", "Rust"), ("sh", "Shell"), ("bash", "Bash"), ("json", "JSON"), ("html", "HTML"), ("css", "CSS"), ("sql", "SQL"), ("yaml", "YAML"), ("xml", "XML"), ("php", "PHP"), ("c++", "C++"), ("cpp", "C++"), ("c#", "C#"), ("objective c", "Objective-C"), ("latex", "LaTeX"), ("graphql", "GraphQL")] {
+        if t == short { return name.clone() }
+    }
+    let n = t.next_grapheme(0)
+    "${std.text.upper(t[0..n].clone())}${t[n..]}"
+}
+
+/// Marks the largest set of `xs` that is already in order.
+priv fn in_order(xs: [u64]) -> Vec<bool> {
+    let out = Vec.filled<bool>(xs.len(), false)
+    let ends: Vec<u64> = []
+    let back = Vec.filled<u64>(xs.len(), 0)
+    for i in 0..xs.len() {
+        let lo: u64 = 0
+        let hi = ends.len()
+        while lo < hi { let m = (lo + hi) / 2; if xs[ends[m]] < xs[i] { lo = m + 1 } else { hi = m } }
+        back[i] = if lo > 0 { ends[lo - 1] } else { i }
+        if lo == ends.len() { ends.push(i) } else { ends[lo] = i }
+    }
+    if ends.is_empty() { return out }
+    let at = ends[ends.len() - 1]
+    loop { out[at] = true; if back[at] == at { break }; at = back[at] }
+    out
+}
+
+/// Something the next block could go inside. `lists` counts the list items around its contents.
+struct Level { id: str, lists: u64 = 0, quoting: bool = false, holds: bool = false }
+
+/// Where `up` is, or the nearest thing around it, with the holders between, outermost first.
+priv fn seek(levels: [Level], old: potion.notion.Item, up: str) -> Option<(u64, Vec<str>)> {
+    let path: Vec<str> = []
+    let at = up.clone()
+    for _ in 0..60 {
+        if levels.find_index({ l => l.id == at }) is .Some(i) { path.reverse(); return .Some((i, move path)) }
+        let .Some(next) = old.holders.lookup(at) else { return .None }
+        path.push(at.clone())
+        at = move next
+    }
+    .None
+}
+
+/// Where a block goes when it has no place of its own yet.
+priv fn best(levels: [Level], b: potion.doc.Block) -> u64 {
+    let top = levels.len() - 1
+    let i = top
+    while i > 0 {
+        let l = levels[i]
+        let fits = if b.kind.is_list() { l.lists <= b.indent && (!l.quoting || i < top) } else { l.lists == 0 && (!l.quoting || (b.kind is .Quote && i < top)) }
+        if l.holds && fits { return i }
+        i -= 1
+    }
+    0
+}
+
+/// These blocks and every holder around them.
+priv fn around(ups: [str], old: potion.notion.Item) -> Map<str, bool> {
+    let out = Map.new<str, bool>()
+    for up in ups {
+        let h = up.clone()
+        while !out.contains(h) {
+            let _ = out.put(h.clone(), true)
+            let .Some(next) = old.holders.lookup(h) else { break }
+            h = move next
+        }
+    }
+    out
+}
+
+@derive(Copy, Eq)
+enum Was { New, Kept, Back }
+
+pub fn page(mut mk: Maker, old: potion.notion.Item, blocks: [potion.doc.Block], links: [str], who: str, now: i64) -> Push {
+    let sp = old.space.clone()
+    let new = blocks.to_vec()
+    let n = new.len()
+    let item = old.clone()
+    let ops: Vec<str> = []
+    let at = Map.new<str, u64>()
+    for i in 0..old.blocks.len() { let _ = at.put(old.blocks[i].src.clone(), i) }
+
+    new[0].src = old.raw.clone()
+    let was: Vec<Was> = [.Kept]
+    let taken = Map.new<str, bool>()
+    let _ = taken.put(old.raw.clone(), true)
+    for i in 1..n {
+        let src = new[i].src.clone()
+        if src == "" || taken.contains(src) { src = mk.uuid(); was.push(.New) } else if at.contains(src) { was.push(.Kept) } else { was.push(.Back) }
+        let _ = taken.put(src.clone(), true)
+        new[i].src = move src
+    }
+
+    // Give every block a parent, reading down the page.
+    let ups: Vec<str> = [""]
+    let wires: Vec<str> = ["page"]
+    let order: Vec<str> = []
+    let kids = Map.new<str, Vec<str>>()
+    let index = Map.new<str, u64>()
+    // A holder's place is that of the first line in it. Once left, it can't be gone back into.
+    let entered = Map.new<str, bool>()
+    let starts = Map.new<str, u64>()
+    for i in 1..old.blocks.len() {
+        let h = (old.nodes.lookup(old.blocks[i].src) ?? potion.notion.Node {}).up.clone()
+        while !starts.contains(h) { let .Some(next) = old.holders.lookup(h) else { break }; let _ = starts.put(h.clone(), i); h = move next }
+    }
+    let levels: Vec<Level> = [Level { id: old.raw.clone(), holds: true }]
+    for i in 1..n {
+        let b = new[i].clone()
+        let into: Option<(u64, Vec<str>)> = .None
+        let node = old.nodes.lookup(b.src) ?? (old.gone.lookup(b.src) ?? potion.notion.Node {})
+        if was[i] != .New && node.up != "" {
+            if seek(levels, old, node.up) is .Some((l, path)) && !path.any({ h => entered.contains(h) }) {
+                let quoted = levels[l].quoting || path.any({ h => old.quoting.contains(h) })
+                let fits = !b.kind.is_list() || std.num.min(levels[l].lists, potion.doc.MAX_INDENT) == b.indent
+                // Text inside a quote is quoted, so plain text has to come out of it.
+                let leaves = quoted && b.kind is .Body && textual(node.wire)
+                if fits && !leaves { into = .Some((l, path.clone())) }
+            }
+        }
+        if into is .None {
+            let l = best(levels, b)
+            // Something typed between two blocks goes in with them.
+            if !b.kind.is_list() && i + 1 < n && was[i + 1] == .Kept {
+                let next = old.nodes.lookup(new[i + 1].src) ?? potion.notion.Node {}
+                if seek(levels, old, next.up) is .Some((k, _p)) { if k > l && (!levels[k].quoting || b.kind is .Quote) { l = k } }
+            }
+            into = .Some((l, []))
+        }
+        let .Some((l, path)) = into else { continue }
+        levels.truncate(l + 1)
+        for h in path {
+            let around = levels[levels.len() - 1].id.clone()
+            if !kids.contains(around) { order.push(around.clone()) }
+            kids.push_entry(move around, h.clone())
+            let _ = entered.put(h.clone(), true)
+            let lists = levels[levels.len() - 1].lists
+            levels.push(Level { id: h.clone(), lists, quoting: levels[levels.len() - 1].quoting || old.quoting.contains(h), holds: true })
+        }
+        let home = levels[levels.len() - 1].clone()
+        let same = was[i] != .New && node.wire != "" && (!textual(node.wire) || (was[i] == .Kept && old.blocks[at.lookup(b.src) ?? 0].kind == b.kind))
+        if b.kind is .Quote && node.wire == "text" && !home.quoting { same = false }
+        let wire = if same { node.wire.clone() } else { wire_for(b.kind, home.quoting) }
+        levels.push(Level { id: b.src.clone(), lists: home.lists + (if b.kind.is_list() { 1u64 } else { 0u64 }), quoting: !b.kind.is_list() && (home.quoting || wire == "quote" || wire == "callout"), holds: b.kind.is_list() })
+        if !kids.contains(home.id) { order.push(home.id.clone()) }
+        kids.push_entry(home.id.clone(), b.src.clone())
+        let _ = index.put(b.src.clone(), i)
+        ups.push(home.id.clone())
+        wires.push(move wire)
+    }
+
+    // What each block says and is.
+    for i in 0..n {
+        let b = new[i].clone()
+        let wire = wires[i].clone()
+        let text = segments(b, links)
+        if was[i] == .New {
+            let props: str = "{\"title\":$text"
+            if wire == "to_do" && b.done { props.push(",\"checked\":[[\"Yes\"]]") }
+            if wire == "code" { props.push(",\"language\":[[${q(language(b.target))}]]") }
+            props.push("}")
+            ops.push(create(b.src, sp, wire, ups[i], "block", if wire == "divider" { "{}" } else { props }, "", who, now))
+            continue
+        }
+        let open = textual(wire)
+        if was[i] == .Back {
+            let had = old.gone.lookup(b.src) ?? potion.notion.Node {}
+            if had.inside { ops.push(remove(had.up, b.src, sp)) }
+            let _ = item.gone.remove(b.src)
+            ops.push(update(b.src, sp, "{\"alive\":true,\"parent_id\":${q(ups[i])},\"parent_table\":\"block\"${if open && !(b.kind is .Page) { ",\"type\":${q(wire)}" } else { "" }}}"))
+            if !open || b.kind.is_atom() { continue }
+            ops.push(set_text(b.src, sp, text))
+            if wire == "to_do" { ops.push(set_props(b.src, sp, "{\"checked\":[[${if b.done { "\"Yes\"" } else { "\"No\"" }}]]}")) }
+            continue
+        }
+        let o = old.blocks[at.lookup(b.src) ?? 0].clone()
+        if !open || b.kind.is_atom() { continue }
+        if i > 0 && wire != (old.nodes.lookup(b.src) ?? potion.notion.Node {}).wire { ops.push(update(b.src, sp, "{\"type\":${q(wire)}}")) }
+        if segments(o, old.links) != text { ops.push(set_text(b.src, sp, text)) }
+        if b.kind is .Todo && (o.done != b.done) { ops.push(set_props(b.src, sp, "{\"checked\":[[${if b.done { "\"Yes\"" } else { "\"No\"" }}]]}")) }
+        if wire == "code" && (o.target != b.target || !(o.kind is .Code)) { ops.push(set_props(b.src, sp, "{\"language\":[[${q(language(b.target))}]]}")) }
+    }
+
+    // Where each block is.
+    for p in order {
+        let mine = kids.lookup(p) ?? []
+        let places: Vec<u64> = []
+        let from: Vec<str> = []
+        let sure: Vec<bool> = []
+        for id in mine {
+            let up = match index.lookup(id) {
+                .Some(i) => if was[i] == .Kept { (old.nodes.lookup(id) ?? potion.notion.Node {}).up.clone() } else { "" }
+                .None => old.holders.lookup(id) ?? ""
+            }
+            // A holder that had no lines could be anywhere, so it is put where it belongs.
+            let known: Option<u64> = if at.lookup(id) is .Some(i) { .Some(i) } else { starts.lookup(id) }
+            sure.push(up == p && !(known is .None))
+            if up == p { if known is .Some(i) { places.push(i) } }
+            from.push(move up)
+        }
+        let firm = in_order(places)
+        let k: u64 = 0
+        let after: str = ""
+        for j in 0..mine.len() {
+            let id = mine[j].clone()
+            let still = false
+            if sure[j] { still = firm[k]; k += 1 }
+            if !still {
+                if from[j] != "" { ops.push(remove(from[j], id, sp)) }
+                if from[j] != "" && from[j] != p { ops.push(update(id, sp, "{\"parent_id\":${q(p)},\"parent_table\":\"block\"}")) }
+                ops.push(insert(p, id, sp, after))
+            }
+            after = move id
+        }
+    }
+
+    // What is gone. Deleting a block takes what is left inside it along.
+    let lost = Map.new<str, bool>()
+    for i in 1..old.blocks.len() { if !taken.contains(old.blocks[i].src) { let _ = lost.put(old.blocks[i].src.clone(), true) } }
+    for i in 1..old.blocks.len() {
+        let id = old.blocks[i].src.clone()
+        if !lost.contains(id) { continue }
+        let node = old.nodes.lookup(id) ?? potion.notion.Node {}
+        let _ = item.gone.put(id.clone(), node.clone())
+        let _ = item.nodes.remove(id)
+        let above = node.up.clone()
+        while !lost.contains(above) { let .Some(next) = old.holders.lookup(above) else { break }; above = move next }
+        if lost.contains(above) { node.inside = true; let _ = item.gone.put(id.clone(), move node); continue }
+        ops.push(remove(node.up, id, sp))
+        ops.push(update(id, sp, "{\"alive\":false}"))
+    }
+
+    // Undo brought a block back, but not everything that was deleted along with it.
+    for id in item.gone.keys() {
+        let node = item.gone.lookup(id) ?? potion.notion.Node {}
+        if !node.inside || taken.contains(id) { continue }
+        let above = node.up.clone()
+        while !index.contains(above) { let .Some(next) = old.holders.lookup(above) else { break }; above = move next }
+        if !index.contains(above) { continue }
+        ops.push(remove(node.up, id, sp))
+        ops.push(update(id, sp, "{\"alive\":false}"))
+        node.inside = false
+        let _ = item.gone.put(id.clone(), move node)
+    }
+    // A callout emptied of its lines would be left behind as a blank box.
+    let used = around(ups, old)
+    let before: Vec<str> = []
+    for b in old.blocks { before.push((old.nodes.lookup(b.src) ?? potion.notion.Node {}).up.clone()) }
+    let had = around(before, old)
+    for h in old.holders.keys() {
+        let up = old.holders.lookup(h) ?? ""
+        let woken = if index.lookup(up) is .Some(i) { was[i] == .Back } else { false }
+        if used.contains(h) || !(had.contains(h) || woken) || !old.quoting.contains(h) || old.partial { continue }
+        let _ = lost.put(h.clone(), true)
+        if lost.contains(up) || (old.quoting.contains(up) && old.holders.contains(up) && !used.contains(up)) { continue }
+        let _ = item.holders.remove(h)
+        ops.push(remove(up, h, sp))
+        ops.push(update(h, sp, "{\"alive\":false}"))
+    }
+
+    if !ops.is_empty() { ops.push(update(old.raw, sp, "{\"last_edited_time\":$now}")); item.edited = now * 1_000_000 }
+    for i in 1..n {
+        let _ = item.nodes.put(new[i].src.clone(), potion.notion.Node { up: ups[i].clone(), wire: wires[i].clone() })
+        if wires[i] == "quote" || wires[i] == "callout" { let _ = item.quoting.put(new[i].src.clone(), true) } else { let _ = item.quoting.remove(new[i].src) }
+    }
+    item.blocks = move new
+    item.links = links.to_vec()
+    item.print = item.printed()
+    Push { ops: move ops, item: move item }
+}
+
+// ---- new pages, and deleting them
+
+/// A page nobody has typed in yet. `up` and `within` say what it is in.
+pub fn blank(mut mk: Maker, space: str, up: str, within: str, parent: str) -> potion.notion.Item {
+    let raw = mk.uuid()
+    let title = potion.doc.Block { kind: .Title, src: raw.clone() }
+    let x = potion.notion.Item { id: potion.notion.note_id(raw), raw: raw.clone(), space: space.clone(), block: potion.notion.Holder { id: move raw, up: up.clone(), within: within.clone() }, blocks: [move title], parent: parent.clone(), fresh: true }
+    x.print = x.printed()
+    x
+}
+
+/// Lists a page in its workspace, for its owner only.
+priv fn listed(space: str, id: str) -> str { op("space", space, space, "[\"pages\"]", "listAfter", "{\"id\":${q(id)}}") }
+
+priv fn mine(within: str, who: str) -> str { if within == "space" { ",\"permissions\":[{\"type\":\"user_permission\",\"role\":\"editor\",\"user_id\":${q(who)}}]" } else { "" } }
+
+/// Puts a page made by `blank` into Notion.
+pub fn begin(x: potion.notion.Item, who: str, now: i64) -> Vec<str> {
+    let ops: Vec<str> = [create(x.raw, x.space, "page", x.block.up, x.block.within, "{}", mine(x.block.within, who), who, now)]
+    if x.block.within == "space" { ops.push(listed(x.space, x.raw)) }
+    ops
+}
+
+/// Moves a page or database to Notion's trash, or back.
+pub fn trash(x: potion.notion.Item, away: bool) -> Vec<str> {
+    let ops: Vec<str> = [update(x.block.id, x.space, "{\"alive\":${if away { "false" } else { "true" }}}")]
+    let id = q(x.block.id)
+    match x.block.within {
+        "block" => ops.push(if away { remove(x.block.up, x.block.id, x.space) } else { op("block", x.block.up, x.space, "[\"content\"]", "insertChildrenAfter", "{\"ids\":[$id]}") })
+        "space" => ops.push(op("space", x.block.up, x.space, "[\"pages\"]", if away { "listRemove" } else { "listAfter" }, "{\"id\":$id}"))
+        "team" => ops.push(op("team", x.block.up, x.space, "[\"team_pages\"]", if away { "listRemove" } else { "listAfter" }, "{\"id\":$id}"))
+        _ => {}
+    }
+    ops
+}
+
+/// Adds a page to the favourites in Notion's sidebar, or takes it out.
+pub fn favor(view_id: str, space: str, id: str, on: bool) -> str { op("space_view", view_id, space, "[\"bookmarked_pages\"]", if on { "listBefore" } else { "listRemove" }, "{\"id\":${q(id)}}") }
+
+// ---- databases
+
+priv fn wire_of(k: potion.table.ColKind) -> str { match k { .Text => "text", .Number => "number", .Select => "select", .Check => "checkbox", .Date => "date" } }
+
+priv fn tint(c: u64) -> str { match c { 1 => "yellow", 2 => "green", 3 => "blue", 4 => "red", 5 => "purple", 6 => "pink", 7 => "brown", _ => "gray" } }
+
+priv fn choices(c: potion.table.Column) -> str {
+    let out: Vec<str> = []
+    for o in c.options { if o.id != "" { out.push("{\"id\":${q(o.id)},\"value\":${q(o.name)},\"color\":${q(if o.tint == "" { "default" } else { o.tint })}}") } }
+    list(out)
+}
+
+priv fn define(c: potion.table.Column) -> str {
+    let more = if c.kind is .Select { ",\"options\":${choices(c)}" } else { "" }
+    "{\"name\":${q(c.name)},\"type\":${q(c.wire)}$more}"
+}
+
+/// A cell the way Notion writes it.
+priv fn value(c: potion.table.Column, cell: str) -> str {
+    if c.wire == "checkbox" { return if cell == "1" { "[[\"Yes\"]]" } else { "[[\"No\"]]" } }
+    if cell == "" { return "null" }
+    if c.wire == "date" { return "[[\"‣\",[[\"d\",{\"type\":\"date\",\"start_date\":${q(cell)}}]]]]" }
+    if c.wire == "multi_select" { return "[[${q(cell.replace(", ", ","))}]]" }
+    "[[${q(cell)}]]"
+}
+
+priv fn schema(db: str, space: str, path: str, command: str, args: str) -> str {
+    op("collection", db, space, path, "updateCollectionPropertySchema", "{\"primitiveOp\":{\"command\":${q(command)},\"args\":$args}}")
+}
+
+/// Gives new columns and choices the ids Notion will know them by.
+priv fn name_columns(mut mk: Maker, mut t: potion.table.Table) {
+    for c in mut t.columns {
+        if c.id == "" { c.id = mk.uuid()[0..4].clone(); c.wire = wire_of(c.kind) }
+        for o in mut c.options { if o.id == "" { o.id = mk.uuid(); o.tint = tint(o.color) } }
+    }
+}
+
+/// A new database: its block, its first view, and its columns. Rows are sent by `table`.
+pub fn begin_table(mut mk: Maker, space: str, up: str, within: str, parent: str, t: potion.table.Table, who: str, now: i64) -> Push {
+    let x = blank(mut mk, space, up, within, parent)
+    x.blocks = []
+    x.fresh = false
+    let db = x.raw.clone()
+    x.block.id = mk.uuid()
+    x.view_id = mk.uuid()
+    let made = potion.table.Table { rows: [], ..t.clone() }
+    name_columns(mut mk, mut made)
+    made.columns[0].id = "title"
+    made.columns[0].wire = "title"
+    let schema: Vec<str> = []
+    let shown: Vec<str> = []
+    for c in made.columns {
+        schema.push("${q(c.id)}:${define(c)}")
+        shown.push("{\"property\":${q(c.id)},\"visible\":true,\"width\":${c.width}}")
+        x.listed.push(c.id.clone())
+        let _ = x.defs.put(c.id.clone(), define(c))
+    }
+    let fields = list(schema)
+    let point = "{\"table\":\"collection\",\"id\":${q(db)},\"spaceId\":${q(space)}}"
+    let kind = if within == "block" { "collection_view" } else { "collection_view_page" }
+    let ops: Vec<str> = [
+        op("collection", db, space, "[]", "set", "{\"id\":${q(db)},\"version\":1,\"alive\":true,\"space_id\":${q(space)},\"parent_id\":${q(x.block.id)},\"parent_table\":\"block\",\"name\":[[${q(made.title)}]],\"schema\":{${fields[1..fields.len() - 1]}}}")
+        op("collection_view", x.view_id, space, "[]", "set", "{\"id\":${q(x.view_id)},\"version\":1,\"alive\":true,\"space_id\":${q(space)},\"type\":\"table\",\"name\":\"\",\"parent_id\":${q(x.block.id)},\"parent_table\":\"block\",\"format\":{\"collection_pointer\":$point,\"table_properties\":${list(shown)}}}")
+        create(x.block.id, space, kind, up, within, "{}", ",\"collection_id\":${q(db)},\"view_ids\":[${q(x.view_id)}],\"format\":{\"collection_pointer\":$point}${mine(within, who)}", who, now)
+    ]
+    if within == "space" { ops.push(listed(space, x.block.id)) }
+    x.table = .Some(move made)
+    x.print = x.printed()
+    Push { ops: move ops, item: move x }
+}
+
+pub fn table(mut mk: Maker, old: potion.notion.Item, now_is: potion.table.Table, who: str, now: i64) -> Push {
+    let .Some(was) = old.table.clone() else { return Push { item: old.clone() } }
+    if old.simple { return plain(mut mk, old, was, now_is, who, now) }
+    let sp = old.space.clone()
+    let db = old.raw.clone()
+    let t = now_is.clone()
+    let item = old.clone()
+    let ops: Vec<str> = []
+    if t.title != was.title { ops.push(op("collection", db, sp, "[\"name\"]", "set", "[[${q(t.title)}]]")) }
+
+    // Columns.
+    let fresh: Vec<bool> = []
+    for c in t.columns { fresh.push(c.id == "") }
+    name_columns(mut mk, mut t)
+    for k in 0..t.columns.len() {
+        let at = was.columns.find_index({ o => o.id == t.columns[k].id })
+        let .Some(w) = at else {
+            // Undo gives back a column with its old id.
+            if !fresh[k] { ops.push(op("collection", db, sp, "[\"deleted_schema\"]", "updateCollectionDeletedPropertySchema", "{\"primitiveOp\":{\"command\":\"update\",\"args\":{${q(t.columns[k].id)}:null}}}")) }
+            let def = if fresh[k] { define(t.columns[k]) } else { old.defs.lookup(t.columns[k].id) ?? define(t.columns[k]) }
+            ops.push(schema(db, sp, "[\"schema\",${q(t.columns[k].id)}]", "set", def))
+            let _ = item.defs.put(t.columns[k].id.clone(), move def)
+            let before = if k > 0 { t.columns[k - 1].id.clone() } else { "" }
+            if old.view_id != "" && !item.listed.is_empty() && !item.listed.contains(t.columns[k].id) {
+                let place = if item.listed.contains(before) { ",\"after\":{\"property\":${q(before)}}" } else { "" }
+                ops.push(op("collection_view", old.view_id, sp, "[\"format\",\"table_properties\"]", "keyedObjectListAfter", "{\"key\":\"property\",\"value\":{\"property\":${q(t.columns[k].id)},\"visible\":true,\"width\":${t.columns[k].width}}$place}"))
+                item.listed.push(t.columns[k].id.clone())
+            }
+            continue
+        }
+        let c = t.columns[k].clone()
+        let o = was.columns[w].clone()
+        let path = "[\"schema\",${q(c.id)}"
+        if c.name != o.name { ops.push(schema(db, sp, "$path,\"name\"]", "set", q(c.name))) }
+        if c.kind != o.kind {
+            t.columns[k].wire = wire_of(c.kind)
+            ops.push(schema(db, sp, "$path,\"type\"]", "set", q(t.columns[k].wire)))
+        }
+        if c.kind is .Select && choices(c) != choices(o) { ops.push(schema(db, sp, "$path,\"options\"]", "set", choices(c))) }
+        if c.width != o.width && old.view_id != "" && item.listed.contains(c.id) {
+            ops.push(op("collection_view", old.view_id, sp, "[\"format\",\"table_properties\"]", "keyedObjectListUpdate", "{\"key\":\"property\",\"value\":{\"property\":${q(c.id)},\"width\":${c.width}}}"))
+        }
+        if c.name != o.name || c.kind != o.kind || c.options != o.options { let _ = item.defs.put(c.id.clone(), define(t.columns[k])) }
+    }
+    for o in was.columns {
+        if t.columns.any({ c => c.id == o.id }) { continue }
+        let def = old.defs.lookup(o.id) ?? define(o)
+        ops.push(op("collection", db, sp, "[\"deleted_schema\"]", "updateCollectionDeletedPropertySchema", "{\"primitiveOp\":{\"command\":\"update\",\"args\":{${q(o.id)}:$def}}}"))
+        ops.push(schema(db, sp, "[\"schema\"]", "update", "{${q(o.id)}:null}"))
+    }
+
+    // Rows.
+    let places = Map.new<str, u64>()
+    for i in 0..was.rows.len() { let _ = places.put(was.rows[i].id.clone(), i) }
+    let left = Map.new<str, bool>()
+    for r in 0..t.rows.len() {
+        let id = t.rows[r].id.clone()
+        if id == "" || left.contains(id) {
+            t.rows[r].id = mk.uuid()
+            t.rows[r].page = ""
+            let props: Vec<str> = []
+            for k in 0..t.columns.len() {
+                if t.columns[k].locked { t.rows[r].cells[k] = ""; continue }
+                let v = value(t.columns[k], t.rows[r].cells[k])
+                if t.rows[r].cells[k] != "" { props.push("${q(t.columns[k].id)}:$v") }
+            }
+            let all = list(props)
+            ops.push(create(t.rows[r].id, sp, "page", db, "collection", "{${all[1..all.len() - 1]}}", "", who, now))
+            let _ = left.put(t.rows[r].id.clone(), true)
+            continue
+        }
+        let _ = left.put(id.clone(), true)
+        let from = places.lookup(id)
+        if from is .None { ops.push(update(id, sp, "{\"alive\":true}")) }
+        let props: Vec<str> = []
+        for k in 0..t.columns.len() {
+            let c = t.columns[k].clone()
+            if c.locked { continue }
+            let had: str = ""
+            let known = false
+            if from is .Some(f) {
+                if was.columns.find_index({ o => o.id == c.id }) is .Some(w) { known = true; had = value(was.columns[w], was.rows[f].cells[w]) }
+            }
+            let has = value(c, t.rows[r].cells[k])
+            if known && had == has { continue }
+            // Nothing to say about an empty cell of a new column.
+            if !known && t.rows[r].cells[k] == "" { continue }
+            if c.wire == "title" { ops.push(set_text(id, sp, if has == "null" { "[]" } else { has })) } else { props.push("${q(c.id)}:$has") }
+        }
+        if !props.is_empty() { let all = list(props); ops.push(set_props(id, sp, "{${all[1..all.len() - 1]}}")) }
+    }
+    for r in was.rows { if r.id != "" && !left.contains(r.id) { ops.push(update(r.id, sp, "{\"alive\":false}")) } }
+
+    // Their order: what was there as it was, then what is new at the end, needs no saying.
+    let usual: Vec<str> = []
+    for r in was.rows { if left.contains(r.id) { usual.push(r.id.clone()) } }
+    for r in t.rows { if !places.contains(r.id) { usual.push(r.id.clone()) } }
+    let ids: Vec<str> = []
+    for r in t.rows { ids.push(r.id.clone()) }
+    if ids != usual && old.view_id != "" {
+        let each: Vec<str> = []
+        for id in ids { each.push(q(id)) }
+        ops.push(op("collection_view", old.view_id, sp, "[\"page_sort\"]", "set", list(each)))
+    }
+    if !ops.is_empty() { item.edited = now * 1_000_000 }
+    item.table = .Some(move t)
+    item.print = item.printed()
+    Push { ops: move ops, item: move item }
+}
+
+/// A plain table inside a page, whose rows are blocks and whose first row may name the columns.
+priv fn plain(mut mk: Maker, old: potion.notion.Item, was: potion.table.Table, now_is: potion.table.Table, who: str, now: i64) -> Push {
+    let sp = old.space.clone()
+    let t = now_is.clone()
+    let item = old.clone()
+    let ops: Vec<str> = []
+    let columns: Vec<str> = []
+    // Only text here, and the title isn't kept.
+    t.title = was.title.clone()
+    for c in mut t.columns {
+        if c.id == "" { c.id = mk.uuid()[0..4].clone() }
+        c.wire = "text"
+        columns.push(c.id.clone())
+    }
+    if columns != old.listed {
+        let each: Vec<str> = []
+        for c in columns { each.push(q(c)) }
+        ops.push(op("block", old.raw, sp, "[\"format\",\"table_block_column_order\"]", "set", list(each)))
+    }
+    if old.head != "" {
+        let names: Vec<str> = []
+        for c in t.columns {
+            let same = was.columns.any({ o => o.id == c.id && o.name == c.name })
+            if !same { names.push("${q(c.id)}:[[${q(c.name)}]]") }
+        }
+        if !names.is_empty() { let all = list(names); ops.push(set_props(old.head, sp, "{${all[1..all.len() - 1]}}")) }
+    }
+    let places = Map.new<str, u64>()
+    for i in 0..was.rows.len() { let _ = places.put(was.rows[i].id.clone(), i) }
+    let left = Map.new<str, bool>()
+    let stay: Vec<u64> = []
+    for r in 0..t.rows.len() {
+        let known = if left.contains(t.rows[r].id) { Option<u64>.None } else { places.lookup(t.rows[r].id) }
+        let props: Vec<str> = []
+        for k in 0..t.columns.len() {
+            let c = t.columns[k].clone()
+            let had: str = ""
+            if known is .Some(f) { if was.columns.find_index({ o => o.id == c.id }) is .Some(w) { had = was.rows[f].cells[w].clone() } }
+            if had != t.rows[r].cells[k] { props.push("${q(c.id)}:${value(c, t.rows[r].cells[k])}") }
+        }
+        let all = list(props)
+        let body = "{${all[1..all.len() - 1]}}"
+        if known is .Some(f) {
+            stay.push(f)
+            if !props.is_empty() { ops.push(set_props(t.rows[r].id, sp, body)) }
+        } else if t.rows[r].id != "" && !left.contains(t.rows[r].id) {
+            ops.push(update(t.rows[r].id, sp, "{\"alive\":true}"))
+            ops.push(set_props(t.rows[r].id, sp, body))
+        } else {
+            t.rows[r].id = mk.uuid()
+            ops.push(create(t.rows[r].id, sp, "table_row", old.raw, "block", body, "", who, now))
+        }
+        let _ = left.put(t.rows[r].id.clone(), true)
+    }
+    let firm = in_order(stay)
+    let k: u64 = 0
+    let after = old.head.clone()
+    for r in t.rows {
+        let still = false
+        if places.contains(r.id) { still = firm[k]; k += 1; if !still { ops.push(remove(old.raw, r.id, sp)) } }
+        if !still { ops.push(insert(old.raw, r.id, sp, after)) }
+        after = r.id.clone()
+    }
+    for r in was.rows { if !left.contains(r.id) { ops.push(remove(old.raw, r.id, sp)); ops.push(update(r.id, sp, "{\"alive\":false}")) } }
+    if !ops.is_empty() { item.edited = now * 1_000_000 }
+    item.listed = move columns
+    item.table = .Some(move t)
+    item.print = item.printed()
+    Push { ops: move ops, item: move item }
+}
+
+/// Everything one save says, ready to send. Notion takes all of it or none.
+pub fn envelope(request: str, id: str, space: str, ops: [str]) -> str {
+    "{\"requestId\":${q(request)},\"transactions\":[{\"id\":${q(id)},\"spaceId\":${q(space)},\"debug\":{\"userAction\":\"potion\"},\"operations\":${list(ops)}}]}"
+}

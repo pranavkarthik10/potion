@@ -1,0 +1,38 @@
+/// One line of editable text, for table cells and names.
+namespace potion.field
+
+pub struct Field { pub text: str = "", pub anchor: u64 = 0, pub caret: u64 = 0 }
+
+pub fn Field.new(text: str) -> Field { Field { text: text.clone(), anchor: 0, caret: text.len() } }
+pub fn Field.lo(f: Field) -> u64 { std.num.min(f.anchor, f.caret) }
+pub fn Field.hi(f: Field) -> u64 { std.num.max(f.anchor, f.caret) }
+
+pub fn Field.go(mut f: Field, to: u64, extend: bool) {
+    f.caret = to
+    if !extend { f.anchor = to }
+}
+
+pub fn Field.insert(mut f: Field, text: str) {
+    let lo = f.lo()
+    let hi = f.hi()
+    let clean = text.replace("\r\n", " ").replace("\n", " ").replace("\t", " ")
+    f.text = "${f.text[0..lo]}$clean${f.text[hi..f.text.len()]}"
+    f.go(lo + clean.len(), false)
+}
+
+pub fn Field.left(mut f: Field, word: bool, extend: bool) {
+    if !extend && f.lo() != f.hi() { f.go(f.lo(), false); return }
+    f.go(if word { potion.doc.word_left(f.text, f.caret) } else { f.text.prev_grapheme(f.caret) }, extend)
+}
+
+pub fn Field.right(mut f: Field, word: bool, extend: bool) {
+    if !extend && f.lo() != f.hi() { f.go(f.hi(), false); return }
+    f.go(if word { potion.doc.word_right(f.text, f.caret) } else { f.text.next_grapheme(f.caret) }, extend)
+}
+
+pub fn Field.erase(mut f: Field, back: bool, word: bool) {
+    if f.lo() == f.hi() { if back { f.left(word, true) } else { f.right(word, true) } }
+    f.insert("")
+}
+
+pub fn Field.selected(f: Field) -> str { f.text[f.lo()..f.hi()] }

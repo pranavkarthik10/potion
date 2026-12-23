@@ -1,0 +1,37 @@
+/// Which characters people see as little pictures.
+namespace potion.emoji
+
+/// Characters below the emoji blocks that are pictures without being asked to be.
+priv const OLD: [u32; 47] = [
+    0x231a, 0x231b, 0x23e9, 0x23ea, 0x23eb, 0x23ec, 0x23f0, 0x23f3, 0x25fd, 0x25fe, 0x2614, 0x2615, 0x267f, 0x2693, 0x26a1, 0x26aa
+    0x26ab, 0x26bd, 0x26be, 0x26c4, 0x26c5, 0x26ce, 0x26d4, 0x26ea, 0x26f2, 0x26f3, 0x26f5, 0x26fa, 0x26fd, 0x2705, 0x270a, 0x270b
+    0x2728, 0x274c, 0x274e, 0x2753, 0x2754, 0x2755, 0x2757, 0x2795, 0x2796, 0x2797, 0x27b0, 0x2b1b, 0x2b1c, 0x2b50, 0x2b55
+]
+
+/// Whether any could be here. Quick, as most text has none.
+pub fn any(t: str) -> bool {
+    let near = false
+    for i in 0..t.len() { let b = t.byte(i); if b >= 0xe2 && b != 0xe3 && b != 0xe4 { near = true; break } }
+    if !near { return false }
+    let at: u64 = 0
+    while at < t.len() {
+        let next = t.next_grapheme(at)
+        if next - at > 2 { if is(t[at..next]) { return true } }
+        at = next
+    }
+    false
+}
+
+/// Whether one whole character is an emoji.
+pub fn is(g: str) -> bool {
+    if g.len() < 3 { return false }
+    let a = g.byte(0).to_u32()
+    let c: u32 = if a >= 0xf0 && g.len() >= 4 { ((a & 7) << 18) | ((g.byte(1).to_u32() & 63) << 12) | ((g.byte(2).to_u32() & 63) << 6) | (g.byte(3).to_u32() & 63) }
+        else if a >= 0xe0 { ((a & 15) << 12) | ((g.byte(1).to_u32() & 63) << 6) | (g.byte(2).to_u32() & 63) } else { 0 }
+    if c >= 0x1f000 && c <= 0x1faff { return true }
+    if c >= 0x2648 && c <= 0x2653 { return true }
+    // A trailing mark asks for the picture form.
+    if g.ends_with("\u{fe0f}") { return true }
+    for o in OLD { if o == c { return true } }
+    false
+}

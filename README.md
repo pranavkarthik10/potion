@@ -1,0 +1,55 @@
+# Potion
+
+A native Mac client for Notion that reads and writes your pages live, written in
+[Blood](https://blood-lang.org). It is a from-scratch take on the idea of
+[Runtion](https://github.com/lassejlv/runtion); none of Runtion's code or artwork is used.
+
+## Build
+
+Needs Blood 0.0.19, the Xcode command line tools, and macOS 14 or later.
+
+    sh scripts/bundle.sh      # makes build/Potion.app
+    sh scripts/t.sh           # checks and runs every test
+
+    build/potion --snap "page:Title" out.png [dark]          # draws one of your Notion pages
+    POTION_HOME=/tmp/r POTION_TRACE=1 POTION_BENCH=1 build/potion   # times it on your pages, changing nothing
+
+## Your notes
+
+Notes live in `~/Library/Application Support/Potion`. A note is a Markdown file, a database is a
+JSON file, and deleted ones wait in `Recently Deleted`. Set `POTION_HOME` to use another folder.
+
+## Notion
+
+Potion reads and writes your Notion pages in place; nothing is imported. The list is filled from the
+Notion app's records in `~/Library/Application Support/Notion/notion.db`, which is only opened
+read-only, and from Notion's servers.
+
+**File > Sign In to Notion…** gives Potion a session of its own, for Notion's private web API. The
+Notion app's own login is never read. Edits are sent as small changes to single blocks, rows and
+columns, and wait in `.notion.json` in the notes folder when there is no connection. The open page is
+read again every ten seconds.
+
+Not editable here: pictures, files, relations, formulas and people. They are shown or left alone, and
+**Open in Notion** in the … menu takes you there. If the same block is changed in both places at once,
+the later change wins. Emptying the Trash has to be done in Notion.
+
+Neither the file nor the private API is documented by Notion, so an update could break this.
+
+## Where things are
+
+| File | What it does |
+| --- | --- |
+| `src/doc.blood`, `src/md.blood` | The text being edited; reading and writing Markdown |
+| `src/table.blood`, `src/grid.blood` | Databases; the table and board on screen |
+| `src/store.blood` | The notes folder |
+| `src/notion.blood` | Reading Notion's records |
+| `src/shape.blood`, `src/emoji.blood` | Columns, callouts, toggles and tables in a page; finding emoji |
+| `src/bench.blood` | Timing |
+| `src/push.blood` | Turning an edit into Notion's operations |
+| `src/sync.blood` | Talking to Notion's servers |
+| `src/app.blood`, `src/view.blood` | What each click and key does; drawing |
+| `mac/shell.m` | Menus, dialogs, clipboard and reading SQLite |
+
+`scripts/shots.sh DIR note board:dark "rich@306,160>430,175"` draws scenes to PNGs without opening a
+window, making any clicks or drags after the `@` first.

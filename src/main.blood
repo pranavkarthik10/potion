@@ -1,0 +1,147 @@
+namespace potion
+
+/// Asks the Mac how wide text is.
+priv layer potion.layout.Metrics.Live(host: u64): potion.layout.Metrics needs { ui.WindowHost } {
+    fn width(text: [u8], pt: f32, face: u8) -> f32 { ui.WindowHost.measure_text(host, text, pt, face.to_u64(), "") }
+}
+
+/// Handles one message, measuring text for the window it is in.
+pub fn act(mut s: potion.app.State, move m: potion.app.Msg, mut c: ui.Cmds<potion.app.Msg>)
+    needs { ui.WindowHost, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    provide { potion.layout.Metrics.Live(s.host) } { potion.app.on(mut s, move m, mut c) }
+}
+
+pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let args = std.os.args()
+    let snap = args.len() >= 3 && args[0] == "--snap"
+    let support = "${std.sys.Env.var_non_empty("HOME") ?? "."}/Library/Application Support"
+    let home = std.sys.Env.var_non_empty("POTION_HOME") ?? "$support/Potion"
+    let s = potion.app.State { now: potion.when.now(), notion_db: "$support/Notion/notion.db" }
+    let seed: Option<Vec<u8>> = try std.sys.Random.bytes(8)
+    s.net.maker.seed = std.hash.xxh64(std.json.encode(seed ?? []), s.now.ns.to_u64())
+    // `--snap page:Title out.png` draws one of your own Notion pages.
+    let own: str = ""
+    if snap && args[1].starts_with("page:") {
+        provide { potion.mac.Sys, potion.mac.Mac.Live } { if potion.mac.Mac.query(s.notion_db, potion.notion.QUERY) is .Got(t) { own = t.clone() } }
+        s.lib.root = home.clone()
+        potion.sync.wake(mut s)
+    }
+    if snap { return provide { ui.WindowHost, potion.mac.Mac.Absent } { potion.snap.take(args[1], args[2], args.len() > 3, own, s.net) } }
+    let first = !((try std.sys.Fs.exists(home)) is .Ok(true))
+    let opened = try potion.store.Library.open(home)
+    match opened {
+        .Ok(l) => s.lib = l.clone()
+        .Err(e) => {
+            std.sys.Stdio.eprintln("Potion can't use its notes folder, $home: ${e.kind}")
+            return 1
+        }
+    }
+    provide { ui.WindowHost, potion.mac.Sys, potion.mac.Mac.Live } {
+        if first && !((try std.sys.Fs.exists(s.notion_db)) is .Ok(true)) { potion.welcome.write(mut s) }
+        s.say_unreadable()
+        potion.sync.wake(mut s)
+        s.dark = potion.mac.Mac.dark()
+        potion.mac.Mac.trace("notes folder open")
+        run(mut s, std.sys.Env.var_non_empty("POTION_BENCH") is .Some(_))
+    }
+    0
+}
+
+priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let r = ui.app.Runner.open<ui.app.Main, potion.app.Msg>()
+    defer r.close()
+    fonts(mut r)
+    let pipe: i32 = -1
+    let started = false
+    let turns: u64 = 0
+    let bench = potion.bench.Runs {}
+    potion.mac.Mac.trace("toolkit up")
+    while r.next(mut s,
+            { s, mut sh => shell(s, pipe, timed, mut sh) },
+            { _id, s, mut v => potion.mac.Mac.trace("draw"); potion.view.draw(s, mut v); potion.mac.Mac.trace("drawn") },
+            { mut s, move m, mut c => act(mut s, move m, mut c) })
+    {
+        if !started && r.is_open(ui.app.MAIN) {
+            started = true
+            potion.mac.Mac.trace("window open")
+            pipe = potion.mac.Mac.start(potion.cmd.bar())
+            potion.mac.Mac.trace("menus up")
+            s.host = r.window_handle(ui.app.MAIN)
+            let _ = r.send(mut s, ui.app.MAIN, .Started, { mut s, move m, mut c => act(mut s, move m, mut c) })
+            r.invalidate_all()
+        }
+        turns += 1
+        if turns < 30 { potion.mac.Mac.trace("turn $turns") }
+        if timed && turns > 3 {
+            let now = potion.when.now().ns
+            if turns == 4 {
+                provide { potion.layout.Metrics.Live(s.host) } { potion.bench.steps(mut s); potion.bench.think(mut s); potion.bench.quiet(s) }
+                bench.ids = potion.bench.pages(s)
+            } else if bench.began > 0 { bench.whole.push(now - bench.began) }
+            if bench.at == bench.ids.len() { bench.done(); break }
+            bench.began = potion.when.now().ns
+            let id = bench.ids[bench.at].clone()
+            bench.at += 1
+            let _ = r.send(mut s, ui.app.MAIN, .Open { id }, { mut s, move m, mut c => act(mut s, move m, mut c) })
+            bench.think.push(potion.when.now().ns - bench.began)
+            r.invalidate_all()
+        }
+        // Pictures that have arrived go to the window, which hands back what to draw them by.
+        loop {
+            let .Some(p) = potion.mac.Mac.pic_next() else { break }
+            if p.w == 0 || p.px.len() != p.w * p.h * 4 { continue }
+            let id = ui.ImageId.none()
+            r.with_window(ui.app.MAIN) { mut w => id = w.upload_image(p.px, p.w, p.h) }
+            s.pics_size += p.px.len()
+            let _ = s.pics.put(p.key.clone(), potion.app.Pic { id, w: p.w.to_f32(), h: p.h.to_f32() })
+            r.invalidate_all()
+        }
+        let at = provide { potion.layout.Metrics.Live(s.host) } { caret_rect(s) }
+        let cursor = s.cursor
+        let theirs = s.finding
+        r.with_window(ui.app.MAIN) { mut w =>
+            let _ = w.set_cursor(cursor)
+            // The search field looks after its own input method.
+            if at is .Some(rect) { let _ = w.set_ime_cursor(ui.ImeCursor.at(rect, 0, 0)) } else if !theirs { let _ = w.set_ime_cursor(ui.ImeCursor.inactive()) }
+        }
+    }
+    s.leave()
+}
+
+priv fn shell(s: potion.app.State, pipe: i32, timed: bool, mut sh: ui.app.Shell<ui.app.Main, potion.app.Msg>) {
+    sh.window_with(ui.app.MAIN, "Potion", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: 1080.0, h: 720.0 }
+            min: .Some(ui.app.Size { w: 840.0, h: 480.0 })
+            toolbar: .Unified { sidebar_w: s.side_w() }
+        }
+        theme: if s.dark { .Dark } else { .Light }
+    })
+    sh.on_change { info => .Size { info } }
+    sh.on_quit(.Quit)
+    if pipe >= 0 { sh.fd(pipe, .Wake) }
+    if s.focused || s.dirty || s.notion_db != "" || !potion.sync.idle(s) { sh.every("tick", std.time.millis(if timed { 8 } else { 530 }), .Tick) }
+}
+
+/// Where the input method should show its candidates.
+priv fn caret_rect(s: potion.app.State) -> Option<ui.Rect> needs { potion.layout.Metrics } {
+    if !s.typing || s.open == "" || s.frozen() { return .None }
+    let x = s.side_w()
+    let y = s.top_h()
+    if s.is_table() {
+        let (r, c) = s.cell
+        return .Some(ui.Rect.new(x + potion.grid.col_x(s, c), y + potion.grid.row_y(s, r), 2.0, potion.grid.LINE))
+    }
+    let (cx, _w) = s.column()
+    let at = potion.layout.caret(s.lay, s.ed, s.ed.sel.caret)
+    .Some(at.offset(x + cx, y + s.doc_top() - s.scroll))
+}
+
+pub fn fonts(mut r: ui.app.Runner<ui.app.Main, potion.app.Msg>) needs { ui.WindowHost } {
+    r.font(potion.layout.FACE_ITALIC, ".AppleSystemUIFontItalic", 0)
+    r.font(potion.layout.FACE_BOLD_ITALIC, ".AppleSystemUIFontItalic", 0)
+}
+
+pub fn staged(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { ui.WindowHost, potion.mac.Mac, std.sys.Fs } {
+    provide { potion.layout.Metrics.Live(s.host) } { potion.snap.stage(mut s, scene, mut c) }
+}

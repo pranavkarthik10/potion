@@ -1,0 +1,290 @@
+/// Databases: rows, typed columns, and the table and board that show them.
+/// Every cell is text. A tick is `1`, a date is `2026-12-22`, a choice is its option's name.
+namespace potion.table
+
+@derive(Copy, Eq, std.Json)
+pub enum ColKind { Text, Number, Select, Check, Date }
+
+@derive(Copy, Eq, std.Json)
+pub enum Look { Grid, Board }
+
+/// `color` picks from the palette in `potion.theme`.
+@derive(Eq, std.Json)
+pub struct Choice {
+    pub name: str
+    pub color: u64 = 0
+    /// Its id and colour in Notion.
+    pub id: str = ""
+    pub tint: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct Column {
+    pub name: str
+    pub kind: ColKind
+    pub width: u64 = 0
+    pub options: Vec<Choice> = []
+    /// Its id and type in Notion.
+    pub id: str = ""
+    pub wire: str = ""
+    /// Notion works this column out, or it holds something this app can't write.
+    pub locked: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct Row {
+    pub cells: Vec<str>
+    /// The page opened from this row, when it has one.
+    pub page: str = ""
+    /// Its id in Notion.
+    pub id: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct Table {
+    pub title: str = ""
+    pub columns: Vec<Column> = []
+    pub rows: Vec<Row> = []
+    pub look: Look = .Grid
+}
+
+pub const PALETTE: u64 = 8
+priv const UNDO_LIMIT: u64 = 100
+
+priv fn choice(name: str, color: u64) -> Choice { Choice { name: name.clone(), color } }
+
+/// What a new database starts with.
+pub fn Table.starter() -> Table {
+    let t = Table {
+        columns: [
+            Column { name: "Name", kind: .Text, width: 240 }
+            Column { name: "Status", kind: .Select, width: 140, options: [choice("Not started", 0), choice("In progress", 1), choice("Done", 2)] }
+            Column { name: "Date", kind: .Date, width: 130 }
+        ]
+    }
+    for _ in 0..3 { t.add_row(t.rows.len()) }
+    t
+}
+
+/// Makes a table read from a file safe to use, whatever the file said.
+pub fn Table.settle(mut t: Table) {
+    if t.columns.is_empty() { t.columns.push(Column { name: "Name", kind: .Text }) }
+    let n = t.columns.len()
+    for c in mut t.columns {
+        if c.width < 60 || c.width > 900 { c.width = 150 }
+        for o in mut c.options { o.color %= PALETTE }
+    }
+    for r in mut t.rows {
+        while r.cells.len() < n { r.cells.push("") }
+        r.cells.truncate(n)
+    }
+}
+
+pub fn Table.add_row(mut t: Table, at: u64) {
+    let cells: Vec<str> = []
+    for _ in 0..t.columns.len() { cells.push("") }
+    let _ = try t.rows.insert(std.num.min(at, t.rows.len()), Row { cells: move cells })
+}
+
+pub fn Table.remove_row(mut t: Table, r: u64) { let _ = try t.rows.remove(r) }
+
+/// Moves row `from` so it sits just before the row that was at `to`.
+pub fn Table.move_row(mut t: Table, from: u64, to: u64) {
+    if from >= t.rows.len() || to == from || to == from + 1 { return }
+    let .Some(row) = t.rows.try_remove(from) else { return }
+    let at = if to > from { to - 1 } else { to }
+    let _ = try t.rows.insert(std.num.min(at, t.rows.len()), move row)
+}
+
+pub fn Table.add_column(mut t: Table, at: u64, name: str, kind: ColKind) {
+    let c = std.num.min(at, t.columns.len())
+    let _ = try t.columns.insert(c, Column { name: name.clone(), kind, width: 150 })
+    for r in mut t.rows { let _ = try r.cells.insert(c, "") }
+}
+
+/// The first column names each row, so it always stays.
+pub fn Table.remove_column(mut t: Table, c: u64) {
+    if c == 0 || c >= t.columns.len() { return }
+    let _ = try t.columns.remove(c)
+    for r in mut t.rows { let _ = try r.cells.remove(c) }
+}
+
+pub fn Table.option_index(t: Table, c: u64, name: str) -> Option<u64> {
+    t.columns[c].options.find_index({ o => o.name == name })
+}
+
+/// Adds an option if it is new, in the next unused colour.
+pub fn Table.ensure_option(mut t: Table, c: u64, name: str) {
+    if name == "" || !(t.option_index(c, name) is .None) { return }
+    let color = t.columns[c].options.len() % PALETTE
+    t.columns[c].options.push(choice(name, color))
+}
+
+pub fn Table.rename_option(mut t: Table, c: u64, from: str, to: str) {
+    if to == "" || !(t.option_index(c, to) is .None) { return }
+    for o in mut t.columns[c].options { if o.name == from { o.name = to.clone() } }
+    for r in mut t.rows { if r.cells[c] == from { r.cells[c] = to.clone() } }
+}
+
+pub fn Table.remove_option(mut t: Table, c: u64, name: str) {
+    if t.option_index(c, name) is .Some(i) { let _ = try t.columns[c].options.remove(i) }
+    for r in mut t.rows { if r.cells[c] == name { r.cells[c] = "" } }
+}
+
+/// Turns typed text into what a column of `kind` stores, or `None` when it does not fit.
+pub fn convert(kind: ColKind, text: str, now: potion.when.Now) -> Option<str> {
+    let t = text.trim()
+    if t == "" { return .Some("") }
+    match kind {
+        .Text | .Select => .Some(move t)
+        .Number => match number(t) { .Some(_) => .Some(t.replace(",", "")), .None => .None }
+        .Check => .Some(if truthy(t) { "1" } else { "" })
+        .Date => match potion.when.parse(now, t) { .Some(d) => .Some(std.time.format_date(d)), .None => .None }
+    }
+}
+
+priv fn truthy(t: str) -> bool {
+    let l = std.text.lower(t)
+    l == "1" || l == "yes" || l == "true" || l == "x" || l == "done"
+}
+
+pub fn number(t: str) -> Option<f64> {
+    let .Ok(x) = (try std.num.parse_f64(t.replace(",", ""))) else { return .None }
+    if x.is_finite() { .Some(x) } else { .None }
+}
+
+/// Changes a column's kind, keeping the cells that still make sense. Returns how many would be
+/// cleared; `apply: false` only counts them.
+pub fn Table.set_kind(mut t: Table, c: u64, kind: ColKind, now: potion.when.Now, apply: bool) -> u64 {
+    let lost: u64 = 0
+    let old = t.columns[c].kind
+    if c == 0 || old == kind { return 0 }
+    for i in 0..t.rows.len() {
+        let cell = t.rows[i].cells[c].clone()
+        let shown = if old == .Check && cell != "" && kind != .Number { "Yes" } else { cell.clone() }
+        let next = convert(kind, shown, now)
+        let fits = !(next is .None) && !(kind == .Check && cell != "" && next is .Some(""))
+        if !fits { lost += 1 }
+        if apply { t.rows[i].cells[c] = next ?? "" }
+    }
+    if apply {
+        t.columns[c].kind = kind
+        if kind == .Select {
+            for i in 0..t.rows.len() {
+                let name = t.rows[i].cells[c].clone()
+                t.ensure_option(c, name)
+            }
+        }
+    }
+    lost
+}
+
+priv fn compare(t: Table, c: u64, a: str, b: str) -> Ordering {
+    match t.columns[c].kind {
+        .Number => {
+            let x = number(a) ?? 0.0
+            let y = number(b) ?? 0.0
+            if x < y { .Less } else if x > y { .Greater } else { .Equal }
+        }
+        .Select => {
+            let x = t.option_index(c, a) ?? 0
+            let y = t.option_index(c, b) ?? 0
+            if x < y { .Less } else if x > y { .Greater } else { .Equal }
+        }
+        _ => std.text.cmp(std.text.lower(a), std.text.lower(b))
+    }
+}
+
+/// Puts the rows in order. Empty cells go last either way.
+pub fn Table.sort(mut t: Table, c: u64, down: bool) {
+    let rows = std.mem.take(mut t.rows)
+    rows.sort_by({ a, b =>
+        let x: view str = a.cells[c]
+        let y: view str = b.cells[c]
+        if x == "" || y == "" {
+            if x == y { .Equal } else if x == "" { .Greater } else { .Less }
+        } else if down { compare(t, c, y, x) } else { compare(t, c, x, y) }
+    })
+    t.rows = move rows
+}
+
+/// The column a board groups by: the first choice column.
+pub fn Table.board_column(t: Table) -> Option<u64> { t.columns.find_index({ c => c.kind == .Select }) }
+
+/// Rows in one lane of the board. `name` is empty for rows with no choice.
+pub fn Table.lane(t: Table, c: u64, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..t.rows.len() {
+        let cell: view str = t.rows[i].cells[c]
+        if cell == name || (name == "" && t.option_index(c, cell) is .None) { out.push(i) }
+    }
+    out
+}
+
+pub struct Totals { pub count: u64 = 0, pub sum: f64 = 0.0 }
+
+pub fn Table.totals(t: Table, c: u64) -> Totals {
+    let out = Totals {}
+    for r in t.rows {
+        if number(r.cells[c]) is .Some(x) { out.count += 1; out.sum += x }
+    }
+    out
+}
+
+/// A total with thousands separators and at most two decimals.
+pub fn money(x: f64) -> str {
+    let neg = x < 0.0
+    let cents = ((if neg { -x } else { x }) * 100.0 + 0.5)
+    if !(cents < 1.0e18) { return "$x" }
+    let c = cents.to_u64()
+    let whole = "${c / 100}"
+    let out: str = if neg && c > 0 { "-" } else { "" }
+    for i in 0..whole.len() {
+        if i > 0 && (whole.len() - i) % 3 == 0 { out.push(",") }
+        out.push(whole[i..i + 1])
+    }
+    let r = c % 100
+    if r > 0 { out.push(if r < 10 { ".0$r" } else if r % 10 == 0 { ".${r / 10}" } else { ".$r" }) }
+    out
+}
+
+/// The whole table as tab-separated text, for pasting into a spreadsheet.
+pub fn Table.as_text(t: Table) -> str {
+    let out: str = ""
+    for c in 0..t.columns.len() { if c > 0 { out.push("\t") }; out.push(t.columns[c].name) }
+    for r in t.rows {
+        out.push("\n")
+        for c in 0..r.cells.len() { if c > 0 { out.push("\t") }; out.push(r.cells[c]) }
+    }
+    out
+}
+
+/// A table with its undo history.
+pub struct Desk {
+    pub t: Table = Table {}
+    pub edits: u64 = 0
+    undo: Vec<Table> = []
+    redo: Vec<Table> = []
+}
+
+/// Call before changing `t`.
+pub fn Desk.mark(mut d: Desk) {
+    d.undo.push(d.t.clone())
+    if d.undo.len() > UNDO_LIMIT { let _ = try d.undo.remove(0) }
+    d.redo.clear()
+    d.edits += 1
+}
+
+pub fn Desk.undo_once(mut d: Desk) -> bool {
+    let .Some(back) = d.undo.try_pop() else { return false }
+    d.redo.push(std.mem.replace(mut d.t, move back))
+    d.edits += 1
+    true
+}
+
+pub fn Desk.redo_once(mut d: Desk) -> bool {
+    let .Some(next) = d.redo.try_pop() else { return false }
+    d.undo.push(std.mem.replace(mut d.t, move next))
+    d.edits += 1
+    true
+}

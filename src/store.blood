@@ -1,0 +1,417 @@
+/// The notes folder. A note is `<id>.md`, Markdown under a few lines of front matter; a database
+/// is `<id>.json`. Deleted ones move to `Recently Deleted/`, and only the person removes those.
+namespace potion.store
+
+pub const TRASH: str = "Recently Deleted"
+priv const MAX_FILE: u64 = 32_000_000
+
+/// What the list needs to know about a note without opening it.
+pub struct Meta {
+    pub id: str
+    pub table: bool = false
+    pub title: str = ""
+    pub snippet: str = ""
+    pub created: i64 = 0
+    pub updated: i64 = 0
+    pub pinned: bool = false
+    pub parent: str = ""
+    pub trashed: bool = false
+    /// Everything in the note, for search.
+    pub words: str = ""
+    /// Pages this one links to.
+    pub links: Vec<str> = []
+    /// The file as it was last read or written, to notice changes made elsewhere.
+    pub seen_at: i64 = 0
+    pub seen_len: u64 = 0
+    /// Lives in Notion, so there is no file.
+    pub notion: bool = false
+}
+
+pub struct Library {
+    pub root: str = ""
+    pub notes: Vec<Meta> = []
+    /// Files that could not be read, so the person can be told.
+    pub unreadable: Vec<str> = []
+    /// What Notion holds, by note id.
+    pub live: Map<str, potion.notion.Item> = Map.new()
+}
+
+@derive(std.Json)
+priv struct TableFile {
+    created: str = ""
+    updated: str = ""
+    pinned: bool = false
+    parent: str = ""
+    table: potion.table.Table = potion.table.Table {}
+}
+
+pub fn Meta.path(m: Meta, root: str) -> str {
+    let ext = if m.table { "json" } else { "md" }
+    if m.trashed { "$root/$TRASH/${m.id}.$ext" } else { "$root/${m.id}.$ext" }
+}
+
+pub fn Library.index(l: Library, id: str) -> Option<u64> { l.notes.find_index({ m => m.id == id }) }
+
+priv fn stamp(ns: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns }) }
+priv fn unstamp(s: str, other: i64) -> i64 {
+    if (try std.time.parse_rfc3339(s)) is .Ok(t) { t.ns } else { other }
+}
+
+// ---- reading
+
+priv struct Head { created: str, updated: str, pinned: bool, parent: str, body: u64 }
+
+/// Reads front matter. A file without any is all note.
+priv fn head(text: str) -> Head {
+    let h = Head { created: "", updated: "", pinned: false, parent: "", body: 0 }
+    if !text.starts_with("---\n") { return h }
+    let from: u64 = 4
+    while from < text.len() {
+        let to = (try text.find_from("\n", from)).ok() ?? text.len()
+        let line: view str = text[from..to]
+        from = std.num.min(to + 1, text.len())
+        if line == "---" { h.body = from; return h }
+        if (try line.find(": ")) is .Ok(at) {
+            let key: view str = line[0..at]
+            let value = line[at + 2..line.len()].trim()
+            if key == "created" { h.created = move value }
+            else if key == "updated" { h.updated = move value }
+            else if key == "pinned" { h.pinned = value == "true" }
+            else if key == "parent" { h.parent = move value }
+        }
+    }
+    // The dashes were never closed, so they were part of the note.
+    Head { created: "", updated: "", pinned: false, parent: "", body: 0 }
+}
+
+/// Sets everything the list shows from the note's blocks.
+pub fn Meta.describe(mut m: Meta, blocks: [potion.doc.Block]) {
+    m.title = ""
+    m.snippet = ""
+    m.links = []
+    let words: str = ""
+    for i in 0..blocks.len() {
+        let b = blocks[i]
+        if b.kind is .Page { if b.target != "" { m.links.push(b.target.clone()) }; continue }
+        if b.kind is .Media { let cut = (try b.target.find("\x01")).ok() ?? 0; words.push(b.target[cut..]); words.push("\n"); continue }
+        if b.kind is .Divider { continue }
+        words.push(b.text)
+        words.push("\n")
+        let t = b.text.trim()
+        if i == 0 { m.title = t.replace("\n", " ") } else if m.snippet == "" && t != "" {
+            let one = t.replace("\n", " ")
+            m.snippet = one[0..one.floor_char_boundary(std.num.min(one.len(), 160))].clone()
+        }
+    }
+    m.words = std.text.lower(words)
+}
+
+pub fn Meta.describe_table(mut m: Meta, t: potion.table.Table) {
+    m.title = t.title.trim().replace("\n", " ")
+    m.snippet = ""
+    m.links = []
+    let words: str = "${t.title}\n"
+    for r in t.rows {
+        if r.page != "" { m.links.push(r.page.clone()) }
+        for c in r.cells { words.push(c); words.push("\n") }
+        let name = r.cells[0].trim()
+        if name != "" && m.snippet.len() < 120 {
+            if m.snippet != "" { m.snippet.push(", ") }
+            m.snippet.push(name)
+        }
+    }
+    m.words = std.text.lower(words)
+}
+
+/// When a file was last written. Zero is kept for notes that were never saved.
+priv fn time_of(st: std.sys.Stat) -> i64 { if st.modified.ns == 0 { 1 } else { st.modified.ns } }
+
+priv fn Library.see(l: Library, mut m: Meta) needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(m.path(l.root))) is .Ok(st) { m.seen_at = time_of(st); m.seen_len = st.len }
+}
+
+priv fn read_file(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(st) = (try std.sys.Fs.stat(path)) else { return .None }
+    if st.len > MAX_FILE { return .None }
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text
+}
+
+priv fn Library.load_meta(l: Library, id: str, table: bool, trashed: bool) -> Option<Meta> needs { std.sys.Fs } {
+    let m = Meta { id: id.clone(), table, trashed }
+    l.see(mut m)
+    let .Some(text) = read_file(m.path(l.root)) else { return .None }
+    if table {
+        let .Ok(f) = (try std.json.decode<TableFile>(text)) else { return .None }
+        f.table.settle()
+        m.created = unstamp(f.created, m.seen_at)
+        m.updated = unstamp(f.updated, m.seen_at)
+        m.pinned = f.pinned
+        m.parent = f.parent.clone()
+        m.describe_table(f.table)
+    } else {
+        let h = head(text)
+        m.created = unstamp(h.created, m.seen_at)
+        m.updated = unstamp(h.updated, m.seen_at)
+        m.pinned = h.pinned
+        m.parent = h.parent.clone()
+        let p = potion.md.read(text[h.body..text.len()].clone(), .Note)
+        m.describe(p.blocks)
+    }
+    .Some(move m)
+}
+
+priv fn Library.scan_dir(mut l: Library, dir: str, trashed: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        if e.name.starts_with(".") { continue }
+        let table = e.name.ends_with(".json")
+        if !table && !e.name.ends_with(".md") { continue }
+        let id = e.name[0..e.name.len() - (if table { 5u64 } else { 3u64 })].clone()
+        match l.load_meta(id, table, trashed) {
+            .Some(m) => l.notes.push(m.clone())
+            .None => l.unreadable.push(e.name.clone())
+        }
+    }
+}
+
+pub fn Library.open(root: str) -> Library needs { std.sys.Fs } fails { std.sys.IoError } {
+    let l = Library { root: root.clone() }
+    std.sys.Fs.make_dir_all("$root/$TRASH")?
+    l.scan_dir(root, false)?
+    l.scan_dir("$root/$TRASH", true)?
+    l
+}
+
+/// Picks up notes added, changed or removed by something else. Returns the ids that changed.
+pub fn Library.rescan(mut l: Library) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fresh = Library.open(l.root)?
+    let changed: Vec<str> = []
+    for m in fresh.notes {
+        match l.index(m.id) {
+            .Some(i) => if l.notes[i].seen_at != m.seen_at || l.notes[i].seen_len != m.seen_len || l.notes[i].trashed != m.trashed { changed.push(m.id.clone()) }
+            .None => changed.push(m.id.clone())
+        }
+    }
+    for m in l.notes { if !m.notion && fresh.index(m.id) is .None { changed.push(m.id.clone()) } }
+    if !changed.is_empty() || fresh.unreadable.len() != l.unreadable.len() {
+        for m in l.notes { if m.notion { fresh.notes.push(m.clone()) } }
+        fresh.live = std.mem.take(mut l.live)
+        l = move fresh
+    }
+    changed
+}
+
+/// Replaces what is known of Notion. Returns the ids whose content is different now.
+pub fn Library.set_live(mut l: Library, items: [potion.notion.Item]) -> Vec<str> {
+    let changed: Vec<str> = []
+    let next = Map.new<str, potion.notion.Item>()
+    let notes: Vec<Meta> = []
+    for m in l.notes { if !m.notion { notes.push(m.clone()) } }
+    for x in items {
+        let same = match l.live.lookup(x.id) { .Some(old) => old.print == x.print, .None => false }
+        let m = Meta { id: x.id.clone(), table: !(x.table is .None), notion: true, seen_at: 1 }
+        if same { if l.index(x.id) is .Some(i) { m = l.notes[i].clone() } }
+        else {
+            changed.push(x.id.clone())
+            if x.table is .Some(t) { m.describe_table(t) } else { m.describe(x.blocks) }
+        }
+        m.parent = x.parent.clone()
+        m.created = x.made
+        m.updated = x.edited
+        notes.push(move m)
+        let kept = x.clone()
+        if l.live.lookup(x.id) is .Some(old) {
+            kept.gone = old.gone.clone()
+            // Grid or board is chosen here, not in Notion.
+            if old.table.clone() is .Some(was) { if x.table.clone() is .Some(t) { kept.table = .Some(potion.table.Table { look: was.look, ..t.clone() }) } }
+        }
+        let _ = next.put(x.id.clone(), move kept)
+    }
+    // What isn't in Notion yet, or was just deleted there from here, is only known to us.
+    for m in l.notes {
+        if !m.notion || next.contains(m.id) { continue }
+        if l.live.lookup(m.id) is .Some(old) { if old.fresh || old.dead { notes.push(m.clone()); let _ = next.put(m.id.clone(), old.clone()) } }
+    }
+    for m in l.notes { if m.notion && !next.contains(m.id) { changed.push(m.id.clone()) } }
+    l.notes = move notes
+    l.live = move next
+    changed
+}
+
+/// Replaces what is known of one page with what was just written to it.
+pub fn Library.put_live(mut l: Library, move x: potion.notion.Item) { let _ = l.live.put(x.id.clone(), move x) }
+
+/// Lists a page made here.
+pub fn Library.adopt(mut l: Library, move x: potion.notion.Item, now: i64) {
+    let m = Meta { id: x.id.clone(), table: !(x.table is .None), notion: true, parent: x.parent.clone(), created: now, updated: now }
+    if x.table is .Some(t) { m.describe_table(t) } else { m.describe(x.blocks) }
+    l.notes.push(move m)
+    l.put_live(move x)
+}
+
+/// Makes the next look at Notion count this page as changed.
+pub fn Library.forget_print(mut l: Library, id: str) {
+    if l.live.lookup(id) is .Some(x) { x.print = 0; l.put_live(move x) }
+}
+
+pub fn Library.read_note(l: Library, i: u64) -> Option<potion.md.Parsed> needs { std.sys.Fs } {
+    if l.notes[i].notion {
+        let .Some(x) = l.live.lookup(l.notes[i].id) else { return .None }
+        return .Some(potion.md.Parsed { blocks: x.blocks.clone(), links: x.links.clone() })
+    }
+    let .Some(text) = read_file(l.notes[i].path(l.root)) else { return .None }
+    let h = head(text)
+    let p = potion.md.read(text[h.body..text.len()].clone(), .Note)
+    .Some(move p)
+}
+
+pub fn Library.read_table(l: Library, i: u64) -> Option<potion.table.Table> needs { std.sys.Fs } {
+    if l.notes[i].notion {
+        let .Some(x) = l.live.lookup(l.notes[i].id) else { return .None }
+        return x.table.clone()
+    }
+    let .Some(text) = read_file(l.notes[i].path(l.root)) else { return .None }
+    let .Ok(f) = (try std.json.decode<TableFile>(text)) else { return .None }
+    let t = f.table.clone()
+    t.settle()
+    .Some(move t)
+}
+
+// ---- writing
+
+/// If the file changed since it was last seen, the other version is kept as a note of its own.
+/// Returns true when that happened.
+priv fn Library.keep_other(mut l: Library, i: u64, now: i64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = l.notes[i].path(l.root)
+    let .Ok(st) = (try std.sys.Fs.stat(path)) else { return false }
+    if l.notes[i].seen_at == 0 || (time_of(st) == l.notes[i].seen_at && st.len == l.notes[i].seen_len) { return false }
+    let id = l.fresh_id(now)
+    let table = l.notes[i].table
+    let m = Meta { id: id.clone(), table }
+    std.sys.Fs.rename(path, m.path(l.root))?
+    if l.load_meta(id, table, false) is .Some(other) { l.notes.push(other.clone()) }
+    true
+}
+
+/// Ids are the time in base 36, so files sort by age and never clash.
+pub fn Library.fresh_id(l: Library, now: i64) -> str {
+    let n = (std.num.max(now, 0) / 1000000).to_u64()
+    loop {
+        let id: str = ""
+        let left = n
+        while left > 0 {
+            let d = left % 36
+            let digits: view str = "0123456789abcdefghijklmnopqrstuvwxyz"
+            id = "${digits[d..d + 1]}$id"
+            left /= 36
+        }
+        if id == "" { id = "0" }
+        if l.index(id) is .None { return id }
+        n += 1
+    }
+}
+
+pub fn Library.create(mut l: Library, table: bool, parent: str, now: i64) -> str {
+    let id = l.fresh_id(now)
+    l.notes.push(Meta { id: id.clone(), table, parent: parent.clone(), created: now, updated: now })
+    id
+}
+
+/// Saves a note. `now` is when it was edited, or `None` when only its place in the list changed.
+pub fn Library.write_note(mut l: Library, i: u64, blocks: [potion.doc.Block], links: [str], now: Option<i64>) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let split = l.keep_other(i, now ?? l.notes[i].updated)?
+    if now is .Some(t) { l.notes[i].updated = t }
+    let m = l.notes[i].clone()
+    let out: str = "---\ncreated: ${stamp(m.created)}\nupdated: ${stamp(m.updated)}\n"
+    if m.pinned { out.push("pinned: true\n") }
+    if m.parent != "" { out.push("parent: ${m.parent}\n") }
+    out.push("---\n")
+    out.push(potion.md.write(blocks, links, .Note))
+    std.sys.Fs.write_durable(m.path(l.root), out, .Ordered)?
+    m.describe(blocks)
+    l.see(mut m)
+    l.notes[i] = move m
+    split
+}
+
+pub fn Library.write_table(mut l: Library, i: u64, t: potion.table.Table, now: Option<i64>) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let split = l.keep_other(i, now ?? l.notes[i].updated)?
+    if now is .Some(at) { l.notes[i].updated = at }
+    let m = l.notes[i].clone()
+    let f = TableFile { created: stamp(m.created), updated: stamp(m.updated), pinned: m.pinned, parent: m.parent.clone(), table: t.clone() }
+    std.sys.Fs.write_durable(m.path(l.root), std.json.encode(f), .Ordered)?
+    m.describe_table(t)
+    l.see(mut m)
+    l.notes[i] = move m
+    split
+}
+
+/// Writes a note back with its new pin or parent, leaving its text alone.
+pub fn Library.rewrite(mut l: Library, i: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if l.notes[i].table {
+        if l.read_table(i) is .Some(t) { let _ = l.write_table(i, t, .None)? }
+    } else if l.read_note(i) is .Some(p) {
+        let _ = l.write_note(i, p.blocks, p.links, .None)?
+    }
+}
+
+/// Moves a note to Recently Deleted, or back out of it.
+pub fn Library.set_trashed(mut l: Library, i: u64, trashed: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let m = l.notes[i].clone()
+    let from = m.path(l.root)
+    m.trashed = trashed
+    std.sys.Fs.rename(from, m.path(l.root))?
+    l.see(mut m)
+    l.notes[i] = move m
+}
+
+/// Deletes a note for good.
+pub fn Library.erase(mut l: Library, i: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove(l.notes[i].path(l.root))?
+    let _ = try l.notes.remove(i)
+}
+
+// ---- the list
+
+/// A page sits inside another while that one still links to it. A page whose link was deleted
+/// comes back to the main list, so nothing is ever out of reach.
+pub fn Library.nested(l: Library, i: u64) -> bool {
+    let m = l.notes[i]
+    if m.parent == "" || m.parent == m.id { return false }
+    let .Some(p) = l.index(m.parent) else { return false }
+    !l.notes[p].trashed && l.notes[p].links.contains(m.id)
+}
+
+/// Notes to list, newest first and pinned on top. A search looks inside pages too.
+pub fn Library.listed(l: Library, query: str, trash: bool) -> Vec<u64> {
+    let words = split_words(std.text.lower(query))
+    let out: Vec<u64> = []
+    for i in 0..l.notes.len() {
+        let m = l.notes[i]
+        if m.trashed != trash { continue }
+        if words.is_empty() { if !trash && l.nested(i) { continue } }
+        else if !words.all({ w => m.words.contains(w) }) { continue }
+        out.push(i)
+    }
+    out.sort_by({ a, b =>
+        let x = l.notes[a]
+        let y = l.notes[b]
+        if x.pinned != y.pinned && !trash { if x.pinned { .Less } else { .Greater } }
+        else if x.updated != y.updated { if x.updated > y.updated { .Less } else { .Greater } }
+        else { std.text.cmp(x.id, y.id) }
+    })
+    out
+}
+
+priv fn split_words(q: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while from < q.len() {
+        let to = (try q.find_from(" ", from)).ok() ?? q.len()
+        if to > from { out.push(q[from..to].clone()) }
+        from = to + 1
+    }
+    out
+}

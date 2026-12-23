@@ -1,0 +1,154 @@
+/// Drives the app the way the window does: one message at a time, on a folder in memory.
+namespace potion.app_tests
+
+priv fn send(mut s: potion.app.State, move m: potion.app.Msg) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.app.on(mut s, move m, mut c)
+}
+
+priv fn event(move kind: ui.InputKind, x: f32, y: f32, mods: ui.Mods) -> ui.InputEvent {
+    ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, 832.0, 668.0), mods, time_ns: 0 }
+}
+
+priv fn text(mut s: potion.app.State, t: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    send(mut s, .Body { ev: event(.Text { text: t.clone() }, 0.0, 0.0, ui.Mods {}) })
+}
+
+priv fn key(mut s: potion.app.State, k: ui.KeyIn, shift: bool) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    send(mut s, .Body { ev: event(.Key { key: k, repeat: false }, 0.0, 0.0, ui.Mods { shift }) })
+}
+
+priv fn click(mut s: potion.app.State, x: f32, y: f32, clicks: u32) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    send(mut s, .Body { ev: event(.Down { button: .Left, clicks }, x, y, ui.Mods {}) })
+    send(mut s, .Body { ev: event(.Up { button: .Left }, x, y, ui.Mods {}) })
+}
+
+priv fn begin() -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.app.State {}
+    if (try potion.store.Library.open("/n")) is .Ok(l) { s.lib = l.clone() }
+    send(mut s, .Started)
+    send(mut s, .Body { ev: event(.Focus, 0.0, 0.0, ui.Mods {}) })
+    s
+}
+
+priv fn on_disk(s: potion.app.State) -> str { potion.md.write(s.ed.blocks, s.ed.links, .Note) }
+
+test "typing a note, leaving it and coming back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        send(mut s, .Cmd { id: potion.cmd.NEW })
+        text(mut s, "Trip")
+        key(mut s, .Enter, false)
+        text(mut s, "-")
+        text(mut s, " ")
+        text(mut s, "Pack")
+        key(mut s, .Enter, false)
+        text(mut s, "Go")
+        assert on_disk(s) == "# Trip\n- Pack\n- Go"
+        assert s.dirty
+        let id = s.open.clone()
+        send(mut s, .Cmd { id: potion.cmd.NEW })
+        assert s.open != id && !s.dirty
+        // The empty new note is forgotten when it is left.
+        s.show(id)
+        assert s.lib.notes.len() == 1
+        assert on_disk(s) == "# Trip\n- Pack\n- Go"
+        let back = begin()
+        assert back.open == id && back.lib.notes[0].title == "Trip"
+    }
+}
+
+test "the slash menu filters, and Enter chooses" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        send(mut s, .Cmd { id: potion.cmd.NEW })
+        text(mut s, "T")
+        key(mut s, .Enter, false)
+        text(mut s, "/")
+        assert s.slash is .Some(_)
+        text(mut s, "q")
+        text(mut s, "u")
+        text(mut s, "o")
+        key(mut s, .Enter, false)
+        assert s.slash is .None
+        text(mut s, "Said")
+        assert on_disk(s) == "# T\n> Said"
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        send(mut s, .Cmd { id: potion.cmd.REDO })
+        assert s.ed.blocks.len() == 2
+    }
+}
+
+test "the slash menu can be clicked" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        send(mut s, .Cmd { id: potion.cmd.NEW })
+        key(mut s, .Enter, false)
+        text(mut s, "/")
+        // The second row, "Heading".
+        send(mut s, .Menu { ev: event(.Move, 40.0, 60.0, ui.Mods {}) })
+        assert s.slash is .Some(m) && m.pick == 1
+        send(mut s, .Menu { ev: event(.Down { button: .Left, clicks: 1 }, 40.0, 60.0, ui.Mods {}) })
+        assert s.slash is .None && s.ed.blocks[1].kind is .H1 && s.ed.blocks[1].text == ""
+    }
+}
+
+test "a page made inside a note is linked from it and Back returns" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        send(mut s, .Cmd { id: potion.cmd.NEW })
+        text(mut s, "Home")
+        key(mut s, .Enter, false)
+        let top = s.open.clone()
+        send(mut s, .Cmd { id: potion.cmd.SUBPAGE })
+        assert s.open != top
+        text(mut s, "Inner")
+        send(mut s, .Cmd { id: potion.cmd.BACK })
+        assert s.open == top
+        assert s.lib.listed("", false).len() == 1
+        assert s.lib.notes.len() == 2
+    }
+}
+
+test "cells take typing, move with the keys, and undo" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        send(mut s, .Cmd { id: potion.cmd.NEW_TABLE })
+        assert s.is_table()
+        s.edit = .None
+        click(mut s, 80.0, potion.grid.HEAD + 10.0, 1)
+        assert s.cell == (0, 0)
+        text(mut s, "Paint")
+        key(mut s, .Enter, false)
+        assert s.desk.t.rows[0].cells[0] == "Paint" && s.cell == (1, 0)
+        text(mut s, "Sand")
+        key(mut s, .Tab, false)
+        assert s.desk.t.rows[1].cells[0] == "Sand" && s.cell == (1, 1)
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        assert s.desk.t.rows[1].cells[0] == ""
+        assert s.save()
+        let back = begin()
+        assert back.desk.t.rows[0].cells[0] == "Paint"
+    }
+}
+
+test "deleting shows the next note, and a deleted note can't be typed in" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = begin()
+        send(mut s, .Cmd { id: potion.cmd.NEW })
+        text(mut s, "One")
+        let one = s.open.clone()
+        send(mut s, .Cmd { id: potion.cmd.NEW })
+        text(mut s, "Two")
+        send(mut s, .Cmd { id: potion.cmd.TRASH })
+        assert s.open == one
+        send(mut s, .Cmd { id: potion.cmd.SHOW_TRASH })
+        assert s.frozen()
+        text(mut s, "x")
+        assert s.ed.title() == "Two"
+        send(mut s, .Cmd { id: potion.cmd.RESTORE })
+        assert !s.frozen()
+    }
+}
