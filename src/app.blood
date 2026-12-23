@@ -160,6 +160,7 @@ pub struct State {
 
     pub tabs: potion.strip.Tabs = potion.strip.Tabs {}
     pub around: potion.around.Around = potion.around.Around {}
+    pub copy: potion.copy.Copy = potion.copy.Copy {}
 
     // What `blocks.blood` keeps.
     /// The block whose handle shows, and where what is dragged would go.
@@ -740,6 +741,7 @@ priv fn State.hear_notion(mut s: State) needs { potion.layout.Metrics, potion.ma
     if ready && !s.signed_in { let _ = potion.sync.ask_who() }
     s.signed_in = ready
     while potion.mac.Mac.notion_reply() is .Some(r) { potion.sync.heard(mut s, r) }
+    while potion.mac.Mac.store("reply", "", "", "", "") is .Some(r) { potion.copy.told(mut s, r) }
 }
 
 /// Reads the Notion app's records if they changed. Cheap when they didn't, so it runs on every tick.
@@ -974,7 +976,7 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         potion.cmd.NEW => s.make(false, mut c)
         potion.cmd.NEW_TABLE => s.make(true, mut c)
         potion.cmd.SIGN_IN => if potion.mac.Mac.notion_ready() { let _ = potion.sync.ask_who(); s.notice = "You’re signed in to Notion." } else { potion.mac.Mac.notion_sign_in() }
-        potion.cmd.SIGN_OUT => { potion.mac.Mac.notion_sign_out(); s.signed_in = false; s.net.user = ""; s.notice = "Signed out of Notion." }
+        potion.cmd.SIGN_OUT => { potion.copy.forget(mut s); potion.mac.Mac.notion_sign_out(); s.signed_in = false; s.net.user = ""; s.notice = "Signed out of Notion." }
         potion.cmd.SPACES => s.pick_space()
         potion.cmd.SIDEBAR => { s.side = !s.side }
         potion.cmd.FIND => { s.side = true; s.typing = false; c.focus(ui.key("root").child("side").child("well").child("find")) }
@@ -1721,6 +1723,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             if (s.dirty || s.hub.dirty) && s.now.ns - s.changed_at > SAVE_AFTER { let _ = s.save() }
             potion.strip.keep(mut s)
             potion.page.tick(mut s)
+            potion.copy.pump(mut s)
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at { c.quit() }
         }
         .Wake => {
@@ -1751,6 +1754,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
     }
     s.settle()
     potion.sync.pump(mut s)
+    potion.copy.follow(mut s)
     s.catch_up()
     if s.net.quit_at != 0 && s.net.out.is_empty() { c.quit() }
     if s.pics_due { s.want_pics() }

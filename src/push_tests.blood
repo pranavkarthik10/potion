@@ -340,9 +340,17 @@ priv fn chance(from: u64, to: u64) -> str fails { std.json.Bad } {
             potion.push.dress(mut p, e.look, 9)
             for i in 0..e.blocks.len() { e.blocks[i].src = p.item.blocks[i].src.clone() }
             let was = shape(w, top, 0)
+            // What is shown while the edits still wait is the same page.
+            let o = potion.notion.Over { ahead: p.ops.clone() }
+            let _ = o.absorb(w.answer())
+            for x in potion.notion.gather("", o, []).items { if x.raw == p.item.raw { if print(x) != print(p.item) { return "$seed waiting ${gap(x, p.item)}" } } }
+            // Also when they had arrived already.
             w.play(p.ops)?
             if w.bad != "" { return "$seed ${w.bad}" }
             let back = w.read()
+            let twice = potion.notion.Over { ahead: p.ops.clone() }
+            let _ = twice.absorb(w.answer())
+            for x in potion.notion.gather("", twice, []).items { if x.raw == p.item.raw { if print(x) != print(p.item) { return "$seed twice ${gap(x, p.item)}" } } }
             // Everything the page shows is what Notion now has: words, order, depth, colours and all.
             if print(back) != print(p.item) { return "$seed ${gap(back, p.item)} $was => ${shape(w, top, 0)}" }
             // Saying it again changes nothing.

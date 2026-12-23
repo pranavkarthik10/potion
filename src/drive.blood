@@ -207,4 +207,5 @@ pub layer Agrees: potion.mac.Mac {
     fn put(_file: str, _url: str, _heads: str, _tag: str) -> bool { false }
     fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
     fn pic_next() -> Option<potion.mac.Pic> { .None }
+    fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
 }

@@ -63,6 +63,8 @@ pub struct Over {
     at: Map<str, u64> = Map.new()
     /// The time and zone to show times in.
     pub now: potion.when.Now = potion.when.Now {}
+    /// Operations Notion hasn't had yet, or that weren't read back, to show the records with.
+    pub ahead: Vec<str> = []
 }
 
 /// Where a block of a page sits in Notion, and its type there.
@@ -323,6 +325,7 @@ priv fn index(text: str, over: Over, mut bad: u64) -> Index {
         let _ = used.put(move key, true)
     }
     for r in over.recs { if !used.contains("${r.t} ${r.id}") { ix.recs.push(r.clone()) } }
+    if !over.ahead.is_empty() { go_ahead(mut ix.recs, over.ahead) }
     for i in 0..ix.recs.len() {
         let id = ix.recs[i].id.clone()
         let up = ix.recs[i].up.clone()

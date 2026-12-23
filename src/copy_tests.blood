@@ -1,0 +1,22 @@
+/// The offline copy, with a real file in a temporary folder.
+namespace potion.copy_tests
+
+/// A Mac that is there only as far as the offline copy goes. What is asked of Notion is left in the
+/// folder `NET`, for the test to answer.
+pub layer Kept: potion.mac.Mac needs { potion.mac.Mac, potion.mac.Sys, std.sys.Fs } {
+    fn store(what: str, sql: str, a: str, b: str, c: str) -> Option<str> {
+        if potion.mac.Sys.store(what, sql, a, b, c) != 1 { return .None }
+        // Nothing is left to happen later, so that every run is the same.
+        if what.starts_with("put") || what.starts_with("ask") || what == "open" { let _ = potion.mac.Sys.store("wait", "", "", "", "") ; return .Some("") }
+        .Some(potion.mac.taken())
+    }
+    ..
+}
+
+test "it opens" {
+    provide { std.sys.Host, potion.mac.Sys, potion.mac.Mac.Absent, Kept } {
+        let d = std.test.TempDir.new()?
+        assert potion.mac.Mac.store("open", "create table a(x)", d.path(), "10", "") is .Some(_)
+        d.close()?
+    }
+}

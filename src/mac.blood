@@ -34,6 +34,7 @@ pub extern service Sys {
     fn dropped() -> i32 = "rn_dropped"
     fn put(file: [u8], url: [u8], heads: [u8], tag: [u8]) -> i32 = "rn_put"
     fn pic_file(file: [u8], key: [u8], max: f32, crop: f32) = "rn_pic_file"
+    fn store(what: [u8], sql: [u8], a: [u8], b: [u8], c: [u8]) -> i32 = "rn_store"
 }
 
 /// The rows of a query, one a line.
@@ -85,8 +86,12 @@ pub service Mac {
     fn put(file: str, url: str, heads: str, tag: str) -> bool
     /// The same as `pic`, for a file on this Mac.
     fn pic_file(file: str, key: str, max: f32, crop: f32)
+    /// Reaches the offline copy, as `mac/copy.m` describes. Only `copy.blood` calls it.
+    fn store(what: str, sql: str, a: str, b: str, c: str) -> Option<str>
 }
 
+/// What the last call left.
+pub fn taken() -> str needs { Sys } { result() }
 priv fn result() -> str needs { Sys } {
     let none: Vec<u8> = []
     let n = Sys.result(mut none.slice_mut(0, 0))
@@ -138,6 +143,7 @@ pub layer Mac.Live: Mac needs { Sys } {
     fn dropped() -> Option<str> { if Sys.dropped() == 1 { .Some(result()) } else { .None } }
     fn put(file: str, url: str, heads: str, tag: str) -> bool { Sys.put(file, url, heads, tag) == 1 }
     fn pic_file(file: str, key: str, max: f32, crop: f32) { Sys.pic_file(file, key, max, crop) }
+    fn store(what: str, sql: str, a: str, b: str, c: str) -> Option<str> { if Sys.store(what, sql, a, b, c) == 1 { .Some(result()) } else { .None } }
     fn pic(url: str, key: str, max: f32, crop: f32, at: f32) { Sys.pic(url, key, max, crop, at) }
     fn pdf(html: str, path: str) -> bool { Sys.pdf(html, path) == 1 }
     fn live(keys: str) { Sys.live(keys) }
@@ -185,4 +191,5 @@ pub layer Mac.Absent: Mac {
     fn dropped() -> Option<str> { .None }
     fn put(_file: str, _url: str, _heads: str, _tag: str) -> bool { false }
     fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
+    fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
 }

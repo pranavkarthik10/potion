@@ -1,0 +1,480 @@
+/// The offline copy: every page and database row that can be opened, as Notion last gave it, kept
+/// in Potion's own folder. Notion stays the truth. This is only a cache, for when there is no
+/// connection and for speed, and it can be thrown away at any time.
+///
+/// It fills itself slowly in the background, and later asks only for what changed. Whatever is
+/// fetched to be shown goes in as well.
+namespace potion.copy
+
+pub struct Copy {
+    /// The file is open, or couldn't be.
+    pub ready: bool = false
+    tried: bool = false
+    pub paused: bool = false
+    /// Why it stopped by itself, such as a full disk.
+    pub stuck: str = ""
+    /// How many pages and databases there are, how many are here, and how many were never fetched.
+    pub all: u64 = 0
+    pub got: u64 = 0
+    pub left: u64 = 0
+    /// What it takes: records, pictures, and what the disk has free.
+    pub bytes: u64 = 0
+    pub pics: u64 = 0
+    pub free: u64 = 0
+    /// Requests on their way, and when each was sent.
+    flying: Vec<(str, i64)> = []
+    at: i64 = 0
+    fails: u64 = 0
+    /// When to look for changed pages, and when to go through all versions, again.
+    look_at: i64 = 0
+    sweep_at: i64 = 0
+    idle_at: i64 = 0
+    wide: bool = true
+    want_pics: Vec<str> = []
+    /// Pages read from the copy already, by note.
+    read: Map<str, bool> = Map.new()
+    /// The Notion app's records were compared with the copy.
+    compared: bool = false
+}
+
+priv const SECOND: i64 = 1_000_000_000
+/// Never more than this many requests at once, and this long between two.
+priv const AT_ONCE: u64 = 2
+priv const GAP: i64 = 700_000_000
+/// How much the records may take, in MB. Pictures have a limit of their own in `mac/copy.m`.
+pub const MOST_MB: u64 = 700
+/// It stops when the disk has less than this left.
+pub const KEEP_FREE: u64 = 3_000_000_000
+priv const LOOK_EVERY: i64 = 600
+priv const SWEEP_EVERY: i64 = 86400
+priv const ROWS: u64 = 1000
+priv const MOST_ROWS: u64 = 10000
+
+priv const SCHEMA: str = "
+create table rec(id text primary key, t text, ver int, kind text, up text, within text, space text, dead int, edited int, hide int, json text);
+create index rec_up on rec(up);
+create table page(id text primary key, kind text, space text, got int default 0, tries int default 0, wait int default 0);
+create table col(coll text, id text, name text, kind text, primary key(coll, id));
+create table line(rec text, col text, text text, low text);
+create index line_rec on line(rec);
+create table meta(k text primary key, v text)"
+
+// ---- what goes in
+
+/// Keeps the records of an answer that are newer than what is here. `?1` is the answer.
+priv const TAKE: str = "
+create temp table if not exists ans(id text primary key, t text, v text);
+delete from ans;
+insert or ignore into ans select r.key, k.column2, json_remove(case when json_type(r.value,'$.value.value')='object' then json_extract(r.value,'$.value.value') else json_extract(r.value,'$.value') end,'$.crdt_data','$.crdt_format_version')
+ from (values('block','b'),('collection','c'),('collection_view','v'),('notion_user','u'),('discussion','d'),('comment','m')) k, json_each(?1,'$.recordMap.'||k.column1) r
+ where coalesce(json_extract(r.value,'$.value.value.id'),json_extract(r.value,'$.value.id')) is not null;
+delete from ans where exists(select 1 from rec where rec.id=ans.id and rec.ver>=coalesce(ans.v->>'version',0));
+insert or replace into rec select id, t, coalesce(v->>'version',0), coalesce(v->>'type',''), coalesce(v->>'parent_id',''), coalesce(v->>'parent_table',''), coalesce(v->>'space_id',''), coalesce(v->>'alive',1)=0, coalesce(v->>'last_edited_time',0), coalesce(v->>'is_template',0)=1 or json_type(v,'$.format.system_block_type') is not null, v from ans;
+insert or replace into col select ans.id, s.key, s.value->>'name', s.value->>'type' from ans, json_each(ans.v,'$.schema') s where ans.t='c' and json_type(ans.v,'$.schema')='object';
+insert or ignore into page(id,kind,space) select id, case t when 'c' then 'db' else 'page' end, space from rec where id in (select id from ans) and not dead and not hide and (t='c' or kind='page');
+delete from page where id in (select r.id from rec r join ans on ans.id=r.id where r.dead);
+update page set got=(select edited from rec where rec.id=page.id) where kind='page' and id in (select id from ans where coalesce(json_array_length(v,'$.content'),0)=0);
+delete from line where rec in (select id from ans);
+insert into line(rec,col,text) select a.id, p.key, replace((select group_concat(s.value->>0,'') from json_each(p.value) s),char(0x2023),'') from ans a join rec r on r.id=a.id, json_each(a.v,'$.properties') p left join col on r.within='collection' and col.coll=r.up and col.id=p.key
+ where a.t='b' and not r.dead and not r.hide and json_type(a.v,'$.properties')='object' and p.type='array'
+ and case when r.within='collection' then coalesce(col.kind,'text') in ('title','text','select','multi_select','status','number','url','email','phone_number','file') else r.kind='table_row' or p.key in ('title','caption','description') end;
+insert into line(rec,col,text) select a.id, 'title', (select group_concat(s.value->>0,'') from json_each(a.v,'$.name') s) from ans a join rec r on r.id=a.id where a.t='c' and not r.dead;
+delete from line where rec in (select id from ans) and trim(coalesce(text,''))='';
+update line set low=nullif(fold(text),text) where rec in (select id from ans);
+"
+
+/// What the answer says about pictures and what comes after it, once it is in.
+priv const TOLD: str = "
+select 'p'||coalesce(v->>'$.format.display_source',v->>'$.properties.source[0][0]')||char(9)||id||char(9)||(v->>'space_id') from ans where t='b' and v->>'type'='image';
+select 'p'||(v->>'$.format.page_cover')||char(9)||id||char(9)||(v->>'space_id') from ans where t='b' and v->>'$.format.page_cover' is not null;
+select 'c'||json_extract(?1,'$.cursor') where json_array_length(?1,'$.cursor.stack')>0;
+"
+
+/// The page `?2` is here whole, as of the time its record says. A database is as of now, `?3`.
+priv const WHOLE: str = "update page set tries=0, wait=0, got=case kind when 'db' then cast(?3 as int) else (select edited from rec where rec.id=page.id) end where id=?2;"
+
+/// Asking for `?2` counts as a try, so that one that never works isn't asked for all day long.
+priv const TRY: str = "update page set tries=tries+1, wait=cast(?3 as int)+min(86400000,60000*(1<<(2*min(tries,6)))) where id=?2;"
+
+/// Records Notion says are no longer for us.
+priv const GONE: str = "
+update rec set dead=1 where id in (select r.key from json_each(?1,'$.recordMap.block') r where json_type(r.value,'$.value') is null or json_extract(r.value,'$.value.role')='none' or (json_type(r.value,'$.value.value') is null and json_type(r.value,'$.value.id') is null));
+delete from line where rec in (select id from rec where dead);
+delete from page where id in (select id from rec where dead);
+"
+
+// ---- what comes out
+
+/// The next page to fetch at `?1`: never fetched first, then changed ones, the latest first. One that is being
+/// worked on is left alone until it has been quiet for two minutes. A database doesn't say when its rows change.
+priv const NEXT: str = "
+select json_object('id',p.id,'kind',p.kind,'space',p.space,'block',case p.kind when 'db' then r.up else p.id end,'view',case p.kind when 'db' then coalesce((select b.json->>'$.view_ids[0]' from rec b where b.id=r.up),'') else '' end)
+ from page p join rec r on r.id=p.id where p.wait<=cast(?1 as int) and (p.got=0 or (p.kind='page' and p.got<r.edited and r.edited<cast(?1 as int)-120000) or (p.kind='db' and p.got<cast(?1 as int)-604800000))
+ order by p.got=0 desc, r.edited desc limit 1"
+
+priv const COUNT: str = "select json_object('all',count(*),'got',coalesce(sum(got>0),0),'left',coalesce(sum(got=0 and tries<5),0)) from page"
+
+/// Records with a version, to ask which of them changed: a batch after `?1`.
+priv const SWEEP: str = "select json_object('table',case t when 'c' then 'collection' else 'block' end,'id',id,'space',space,'ver',ver) from rec where id>?1 and not dead and (t='c' or (t='b' and kind in ('page','collection_view','collection_view_page'))) order by id limit 200"
+
+/// Everything needed to show the page or database `?1`: what is in it down to the pages inside, its
+/// databases with their views and rows, comments, people, and the pages around it.
+priv const READ: str = "
+with recursive above(id, n) as (select ?1, 0 union select r.up, n+1 from above join rec r on r.id=above.id where r.up<>'' and n<30),
+need(id) as (select ?1
+ union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.content') j where r.t='b' and (r.kind<>'page' or r.id=?1)
+ union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.view_ids') j where r.t='b'
+ union select coalesce(r.json->>'collection_id',r.json->>'$.format.collection_pointer.id') from need join rec r on r.id=need.id where r.kind in ('collection_view','collection_view_page')
+ union select r.json->>'$.format.transclusion_reference_pointer.id' from need join rec r on r.id=need.id where r.kind='transclusion_reference'
+ union select r.json->>'$.format.alias_pointer.id' from need join rec r on r.id=need.id where r.kind='alias'
+ union select r.up from need join rec r on r.id=need.id where r.t='c'
+ union select w.id from need join rec r on r.id=need.id join rec w on w.up=r.id where r.t='c' and w.within='collection'
+ union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.discussions') j where r.t='b'
+ union select j.value from need join rec r on r.id=need.id, json_each(r.json,'$.comments') j where r.t='d'
+ limit 30000),
+named(id) as (select r.json->>'created_by_id' from need join rec r on r.id=need.id union select r.json->>'last_edited_by_id' from need join rec r on r.id=need.id
+ union select j.atom from need join rec r on r.id=need.id, json_tree(r.json,'$.properties') j where r.t='b' and j.type='text' and length(j.atom)=36)
+select r.t||json_quote(r.id)||':{\"value\":'||r.json||'}' from rec r where r.id in (select id from above union select id from need union select id from named)"
+
+/// Pages, databases and views the Notion app's own records, in the file `?1`, lack or have an older version of.
+priv const NEWER: str = "
+attach ?1 as n;
+select r.t||json_quote(r.id)||':{\"value\":'||r.json||'}' from rec r left join n.block b on b.id=r.id where r.t='b' and ((b.id is null and r.kind in ('page','collection_view','collection_view_page')) or b.version<r.ver) order by r.edited desc limit 5000;
+select r.t||json_quote(r.id)||':{\"value\":'||r.json||'}' from rec r left join n.collection b on b.id=r.id where r.t='c' and (b.id is null or b.version<r.ver);
+select r.t||json_quote(r.id)||':{\"value\":'||r.json||'}' from rec r left join n.collection_view b on b.id=r.id where r.t='v' and (b.id is null or b.version<r.ver);
+detach n"
+
+/// Lines with up to three words, and the page each is on. A line under something deleted has none.
+priv const FIND: str = "
+with hit as (select rec, col, text from line where instr(coalesce(low,text),fold(?1))>0 and instr(coalesce(low,text),fold(?2))>0 and instr(coalesce(low,text),fold(?3))>0 limit 600)
+select json_object('rec',hit.rec,'col',case when r.within='collection' and hit.col<>'title' then coalesce((select name from col where coll=r.up and id=hit.col),'') else '' end,'text',substr(hit.text,1,4000),'page',(
+ with recursive at(id,n) as (select hit.rec,0 union all select x.up,n+1 from at join rec x on x.id=at.id where n<60 and not x.dead and not (x.t='c' or x.kind='page'))
+ select x.id from at join rec x on x.id=at.id where (x.t='c' or x.kind='page') and not x.dead and not x.hide limit 1),'title',hit.col='title')
+ from hit join rec r on r.id=hit.rec where not r.dead"
+
+// ---- the file
+
+priv fn q(t: str) -> str { std.json.encode(t.clone()) }
+priv fn millis(s: potion.app.State) -> str { "${s.now.ns / 1_000_000}" }
+priv fn number(t: str) -> u64 { let n: Option<u64> = try std.text.parse_u64(t.trim()); n ?? 0 }
+
+pub fn folder(s: potion.app.State) -> str { "${s.lib.root}/.offline" }
+
+priv fn put(tag: str, sql: str, a: str, b: str, c: str) needs { potion.mac.Mac } { let _ = potion.mac.Mac.store(if tag == "" { "put" } else { "put $tag" }, sql, a, b, c) }
+priv fn get(sql: str, a: str) -> str needs { potion.mac.Mac } { potion.mac.Mac.store("get", sql, a, "", "") ?? "" }
+
+/// Opens the copy, the first time it is wanted. What another person's sign-in left goes first.
+pub fn ensure(mut s: potion.app.State) -> bool needs { potion.mac.Mac } {
+    if s.copy.tried { return s.copy.ready }
+    if s.lib.root == "" || s.net.user == "" { return false }
+    s.copy.tried = true
+    s.copy.ready = !(potion.mac.Mac.store("open", SCHEMA, folder(s), "$MOST_MB", "") is .None)
+    if !s.copy.ready { return false }
+    let whose = get("select v from meta where k='user'", "").trim()
+    if whose != "" && whose != s.net.user { let _ = potion.mac.Mac.store("clear", "", "", "", "") }
+    if whose != s.net.user { remember("user", s.net.user) }
+    s.copy.paused = get("select v from meta where k='paused'", "").trim() == "yes"
+    s.copy.sweep_at = number(get("select v from meta where k='swept'", "")).to_i64() * SECOND + SWEEP_EVERY * SECOND
+    s.copy.wide = get("select v from meta where k='looked'", "").trim() == ""
+    count(mut s)
+    true
+}
+
+priv fn remember(k: str, v: str) needs { potion.mac.Mac } { put("", "insert or replace into meta values(?1,?2)", k, v, "") }
+
+priv fn count(mut s: potion.app.State) needs { potion.mac.Mac } {
+    let t = potion.tree.parse(get(COUNT, ""))
+    s.copy.all = t.num("all").to_u64()
+    s.copy.got = t.num("got").to_u64()
+    s.copy.left = t.num("left").to_u64()
+}
+
+/// Measures the copy, and stops it when it or the disk is full.
+pub fn weigh(mut s: potion.app.State) needs { potion.mac.Mac } {
+    let .Some(t) = potion.mac.Mac.store("room", "", "", "", "") else { return }
+    let n: Vec<u64> = []
+    for x in t.split(" ") { n.push(number(x)) }
+    if n.len() < 3 { return }
+    s.copy.bytes = n[0]
+    s.copy.pics = n[1]
+    s.copy.free = n[2]
+    s.copy.stuck = if n[2] < KEEP_FREE { "Paused: this Mac is low on space" } else if n[0] > MOST_MB * 950_000 { "Paused: the copy has reached its size limit" } else { "" }
+}
+
+// ---- what is fetched for the screen goes in too
+
+/// Whether an answer has whole records that are worth keeping. Old versions of a page are not.
+priv fn keeps(tag: str) -> bool {
+    if tag.starts_with("around past") || tag.starts_with("around then") || tag.starts_with("around copy") || tag.starts_with("copy ") { return false }
+    tag == "find" || tag == "sync" || tag.starts_with("rows ") || tag.starts_with("page ") || tag.starts_with("around ")
+}
+
+pub fn overheard(mut s: potion.app.State, tag: str, body: str) needs { potion.mac.Mac } {
+    if !s.copy.ready || s.copy.stuck != "" || !keeps(tag) || !body.contains("\"recordMap\"") { return }
+    put("", TAKE, body, "", "")
+}
+
+/// A page was fetched to its end, for the screen.
+pub fn whole(mut s: potion.app.State, id: str) needs { potion.mac.Mac } {
+    if !s.copy.ready { return }
+    let .Some(x) = s.lib.live.get_view(id) else { return }
+    if !x.simple { put("", WHOLE, "", x.raw, millis(s)) }
+}
+
+// ---- filling it
+
+priv fn fly(mut s: potion.app.State, name: str, body: str, tag: str) needs { potion.mac.Mac } {
+    if potion.mac.Mac.notion_post(name, body, "copy $tag") { s.copy.flying.push((tag.clone(), s.now.ns)) }
+    s.copy.at = s.now.ns + GAP
+}
+
+/// Whether anything is still to be fetched.
+pub fn busy(s: potion.app.State) -> bool { s.copy.ready && !s.copy.paused && s.copy.stuck == "" && (s.copy.left > 0 || !s.copy.flying.is_empty()) }
+
+/// Fetches the next thing. Cheap when there is nothing to do, and never in the way of the person: what
+/// they type and open goes first.
+pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if !potion.sync.on(s) || !ensure(mut s) { return }
+    let now = s.now.ns
+    compare(mut s)
+    if s.copy.paused || s.around.live.off || now < s.copy.at { return }
+    // A request that is never answered doesn't hold up the rest.
+    s.copy.flying.retain({ f => now - f.1 < 90 * SECOND })
+    if s.copy.flying.len() >= AT_ONCE || s.net.loading || !potion.sync.quiet(s) || s.dirty || !s.net.files.is_empty() { return }
+    if s.copy.look_at == 0 || now >= s.copy.look_at { look(mut s); return }
+    if now >= s.copy.sweep_at { s.copy.sweep_at = now + SWEEP_EVERY * SECOND; sweep(mut s, ""); return }
+    if s.copy.stuck != "" && now >= s.copy.idle_at { weigh(mut s); s.copy.idle_at = now + 60 * SECOND }
+    if s.copy.stuck != "" { return }
+    if s.copy.want_pics.try_pop() is .Some(p) { picture(mut s, p); return }
+    if now < s.copy.idle_at { return }
+    let t = potion.tree.parse(get(NEXT, millis(s)))
+    let id = t.word("id")
+    if id == "" { s.copy.idle_at = now + 30 * SECOND; weigh(mut s); return }
+    put("", TRY, "", id, millis(s))
+    if t.word("kind") == "db" && t.word("view") != "" { rows(mut s, id, t.word("space"), t.word("view"), ROWS) }
+    else { chunk(mut s, id, t.word("block"), t.word("space"), "{\"stack\":[]}", 0) }
+}
+
+/// Every page by when it was edited: all of them the first time, after that the latest hundred.
+priv fn look(mut s: potion.app.State) needs { potion.mac.Mac } {
+    s.copy.look_at = s.now.ns + LOOK_EVERY * SECOND
+    let ids: str = ""
+    for sp in s.net.spaces {
+        let body = potion.quick.body("", sp, if s.copy.wide { 1000 } else { 100 }, false).replace("{\"field\":\"relevance\"}", "{\"field\":\"lastEdited\",\"direction\":\"desc\"}")
+        fly(mut s, "search", body, "look $sp")
+    }
+    if !s.copy.wide { return }
+    // Pages in the sidebar, in case there are more than one search gives.
+    let seen: Vec<str> = []
+    for p in s.net.order { seen.push(p.clone()) }
+    for p in s.net.shared { seen.push(p.clone()) }
+    for p in s.net.stars { seen.push(p.clone()) }
+    for p in seen { if s.lib.live.get_view(potion.notion.note_id(p)) is .Some(x) { if x.space != "" { if ids != "" { ids.push(",") }; ids.push(pointer("block", p, x.space, -1)) } } }
+    if ids != "" { fly(mut s, "syncRecordValues", "{\"requests\":[$ids]}", "roots") }
+}
+
+priv fn pointer(table: str, id: str, space: str, ver: i64) -> str { "{\"pointer\":{\"table\":${q(table)},\"id\":${q(id)},\"spaceId\":${q(space)}},\"version\":$ver}" }
+
+/// Asks which pages have a newer version than the one here, some at a time.
+priv fn sweep(mut s: potion.app.State, after: str) needs { potion.mac.Mac } {
+    let each: str = ""
+    let last: str = ""
+    for line in get(SWEEP, after).split("\n") {
+        if line == "" { continue }
+        let t = potion.tree.parse(line.clone())
+        last = t.word("id")
+        if each != "" { each.push(",") }
+        each.push(pointer(t.word("table"), last, t.word("space"), t.num("ver").to_i64()))
+    }
+    if each == "" { remember("swept", "${s.now.ns / SECOND}"); return }
+    fly(mut s, "syncRecordValues", "{\"requests\":[$each]}", "sweep $last")
+}
+
+priv fn chunk(mut s: potion.app.State, id: str, block: str, space: str, cursor: str, n: u64) needs { potion.mac.Mac } {
+    fly(mut s, "loadPageChunk", "{\"pageId\":${q(block)},\"spaceId\":${q(space)},\"limit\":100,\"cursor\":$cursor,\"chunkNumber\":$n,\"verticalColumns\":false}", "page $id $block $space $n")
+}
+
+priv fn rows(mut s: potion.app.State, id: str, space: str, view: str, most: u64) needs { potion.mac.Mac } {
+    let sp = q(space)
+    fly(mut s, "queryCollection", "{\"source\":{\"type\":\"collection\",\"id\":${q(id)},\"spaceId\":$sp},\"collectionView\":{\"id\":${q(view)},\"spaceId\":$sp},\"loader\":{\"type\":\"reducer\",\"reducers\":{\"collection_group_results\":{\"type\":\"results\",\"limit\":$most}},\"searchQuery\":\"\",\"userTimeZone\":\"UTC\"}}", "rows $id $space $view $most")
+}
+
+/// Only pictures kept by Notion, never ones from elsewhere, which would tell others what is read here.
+priv fn picture(mut s: potion.app.State, told: str) needs { potion.mac.Mac } {
+    let p = parts(told, "\t")
+    s.copy.at = s.now.ns + GAP
+    if p.len() < 3 { return }
+    let url = potion.app.picture_url(p[0], p[1], p[2])
+    if url.starts_with("/") { potion.mac.Mac.pic(url, "", 1600.0, 0.0, 0.0) }
+}
+
+priv fn parts(t: str, by: str) -> Vec<str> { let out: Vec<str> = []; for x in t.split(by) { out.push(x.clone()) }; out }
+
+/// An answer to a request made here. `tag` is what follows "copy ".
+pub fn heard(mut s: potion.app.State, tag: str, code: str, body: str) needs { potion.mac.Mac } {
+    s.copy.flying.retain({ f => f.0 != tag })
+    if !s.copy.ready { return }
+    if code != "200" {
+        // Refused for good, such as a page we may no longer see. It has been counted as a try.
+        if code == "400" || code == "403" || code == "404" { s.copy.fails = 0; if tag.starts_with("page ") || tag.starts_with("rows ") { put("counted", "update page set tries=9, wait=cast(?3 as int)+86400000 where id=?2", "", parts(tag, " ")[1], millis(s)) }; return }
+        s.copy.fails += 1
+        let wait = std.num.min(600u64, 2u64 << std.num.min(s.copy.fails, 8u64)).to_i64()
+        s.copy.at = s.now.ns + (if code == "429" { std.num.max(wait, 60) } else { wait }) * SECOND
+        // What could not be asked is still to be asked.
+        if tag.starts_with("look ") { s.copy.look_at = s.copy.at }
+        if tag.starts_with("sweep ") { s.copy.sweep_at = s.copy.at }
+        if tag.starts_with("page ") || tag.starts_with("rows ") { put("", "update page set tries=max(tries-1,0), wait=0 where id=?2", "", parts(tag, " ")[1], "") }
+        return
+    }
+    s.copy.fails = 0
+    let p = parts(tag, " ")
+    if p[0] == "sweep" { put("kept $tag", "$TAKE$GONE", body, "", "") }
+    else if p[0] == "rows" && body.contains("\"hasMore\":true") && number(p[4]) < MOST_ROWS { put("", TAKE, body, "", ""); rows(mut s, p[1], p[2], p[3], MOST_ROWS) }
+    else if p[0] == "rows" { put("kept $tag", "$TAKE$TOLD$WHOLE", body, p[1], millis(s)) }
+    else { put("kept $tag", "$TAKE$TOLD", body, "", "") }
+}
+
+/// The copy has done what it was asked. `reply` is its tag and how it went, then a line for each thing it says.
+pub fn told(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let line = (try reply.find("\n")).ok() ?? reply.len()
+    let head = reply[..line].clone()
+    let body: str = if line < reply.len() { reply[line + 1..].clone() } else { "" }
+    let gap = (try std.text.rfind(head, " ")).ok() ?? 0
+    let tag = head[..gap].clone()
+    let code = head[std.num.min(gap + 1, head.len())..].clone()
+    if tag == "compared" {
+        if code != "0" { return }
+        if !s.net.over.absorb(record_map(body)).is_empty() { s.net.stale = true }
+        return
+    }
+    // SQLite says 13 when the file has reached its limit.
+    if code != "0" { if code == "13" { s.copy.stuck = "Paused: the copy has reached its size limit"; s.copy.idle_at = s.now.ns + 600 * SECOND }; return }
+    let p = parts(tag, " ")
+    if p.len() < 2 { count(mut s); return }
+    let cursor: str = ""
+    for l in body.split("\n") {
+        if l.starts_with("c") { cursor = l[1..].clone() }
+        if l.starts_with("p") && s.copy.want_pics.len() < 5000 { s.copy.want_pics.push(l[1..].clone()) }
+    }
+    match p[1] {
+        "look" => { if s.copy.wide { s.copy.wide = false; remember("looked", "yes") }; s.copy.idle_at = 0 }
+        "sweep" => sweep(mut s, p[2])
+        "page" if p.len() >= 6 => {
+            let n = number(p[5])
+            if cursor != "" && n < 200 { chunk(mut s, p[2], p[3], p[4], cursor, n + 1); return }
+            // A database's views are known now, so its rows can be asked for.
+            if p[2] != p[3] {
+                let view = get("select json->>'$.view_ids[0]' from rec where id=?1", p[3]).trim()
+                if view != "" { rows(mut s, p[2], p[4], view, ROWS); return }
+            }
+            put("counted", WHOLE, "", p[2], millis(s))
+        }
+        _ => {}
+    }
+    count(mut s)
+}
+
+// ---- reading it
+
+/// The rows of `READ` and `NEWER` as an answer of Notion's.
+priv fn record_map(rows: str) -> str {
+    let out: str = "{\"recordMap\":{"
+    let first = true
+    for (t, table) in [("b", "block"), ("c", "collection"), ("v", "collection_view"), ("u", "notion_user"), ("d", "discussion"), ("m", "comment")] {
+        if !first { out.push(",") }
+        first = false
+        out.push("\"$table\":{")
+        let some = false
+        for l in rows.split("\n") { if l.starts_with(t) { if some { out.push(",") }; some = true; out.push(l[1..]) } }
+        out.push("}")
+    }
+    out.push("}}")
+    out
+}
+
+/// Once a run, takes in the pages the Notion app doesn't have, or has an older version of.
+priv fn compare(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.copy.compared || s.notion_db == "" { return }
+    s.copy.compared = true
+    let _ = potion.mac.Mac.store("ask compared", NEWER, "file:${s.notion_db.replace("%", "%25").replace("?", "%3f").replace("#", "%23").replace(" ", "%20")}?mode=ro", "", "")
+}
+
+/// Takes a page's records from the copy, unless newer ones are here. Returns whether there were any.
+pub fn read_in(mut s: potion.app.State, raw: str) -> bool needs { potion.mac.Mac } {
+    if !ensure(mut s) || raw == "" { return false }
+    let rows = get(READ, raw)
+    if rows == "" { return false }
+    if !s.net.over.absorb(record_map(rows)).is_empty() { s.net.stale = true }
+    true
+}
+
+/// Reads the open page from the copy when some of it isn't here. It is still asked for from Notion.
+pub fn follow(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.open == "" || !potion.sync.on(s) || s.copy.read.contains(s.open) { return }
+    let .Some(x) = s.lib.live.get_view(s.open) else { return }
+    if x.fresh || x.dead || !(x.partial || x.away) { return }
+    let raw = x.raw.clone()
+    let _ = s.copy.read.put(s.open.clone(), true)
+    let _ = read_in(mut s, raw)
+}
+
+/// Whether the copy has all of a page.
+pub fn has(s: potion.app.State, raw: str) -> bool needs { potion.mac.Mac } { s.copy.ready && get("select 'yes' from page where id=?1 and got>0", raw) != "" }
+
+/// One line of a page, or a cell of a row, that has the words.
+pub struct Line { pub page: str = "", pub block: str = "", pub col: str = "", pub text: str = "", pub title: bool = false }
+
+/// Lines in all pages that have every word, in no order.
+pub fn find(mut s: potion.app.State, words: [str]) -> Vec<Line> needs { potion.mac.Mac } {
+    let out: Vec<Line> = []
+    if words.is_empty() || !ensure(mut s) { return out }
+    // The longest words leave the least to look through.
+    let by = words.to_vec()
+    by.sort_by({ a, b => if a.len() != b.len() { if a.len() > b.len() { .Less } else { .Greater } } else { std.text.cmp(a, b) } })
+    while by.len() < 3 { by.push(by[0].clone()) }
+    for l in (potion.mac.Mac.store("get", FIND, by[0], by[1], by[2]) ?? "").split("\n") {
+        if l == "" { continue }
+        let t = potion.tree.parse(l.clone())
+        let x = Line { page: t.word("page"), block: t.word("rec"), col: t.word("col"), text: t.word("text"), title: t.word("title") == "1" }
+        if x.page != "" { out.push(move x) }
+    }
+    out
+}
+
+// ---- pausing and clearing
+
+pub fn pause(mut s: potion.app.State, on: bool) needs { potion.mac.Mac } {
+    if !ensure(mut s) { return }
+    s.copy.paused = on
+    s.copy.at = 0
+    s.copy.idle_at = 0
+    remember("paused", if on { "yes" } else { "no" })
+}
+
+/// Deletes the copy. It stays paused until someone starts it again, or it would only come back.
+pub fn clear(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if !ensure(mut s) { return }
+    let _ = potion.mac.Mac.store("clear", "", "", "", "")
+    remember("user", s.net.user)
+    s.copy = Copy { ready: true, tried: true, compared: true }
+    pause(mut s, true)
+    weigh(mut s)
+}
+
+/// After signing out nothing of the account stays here but edits it hasn't had yet.
+pub fn forget(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if ensure(mut s) { let _ = potion.mac.Mac.store("clear", "", "", "", "") }
+    s.copy = Copy {}
+}
+
+/// One line on how far it is.
+pub fn state(s: potion.app.State) -> str {
+    let c = s.copy
+    if !c.ready { return "Not available" }
+    let of = if c.all == 0 { "" } else { "${c.got} of ${c.all} pages" }
+    if c.stuck != "" { return c.stuck.clone() }
+    if c.paused { return if of == "" { "Paused" } else { "Paused · $of" } }
+    if s.around.live.off { return if of == "" { "Waiting for a connection" } else { "Waiting for a connection · $of" } }
+    if c.all == 0 { return "Looking for pages…" }
+    if c.left > 0 { "Saving pages · $of" } else { "Up to date · ${c.got} pages" }
+}

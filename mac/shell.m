@@ -26,6 +26,13 @@ static void wake(void) {
     if (g_pipe[1] >= 0) (void)!write(g_pipe[1], "x", 1);
 }
 
+// For copy.m.
+void rn_wake(void) { wake(); }
+void rn_give(NSData *d) { g_result = d; }
+NSData *rn_copy_pic(NSString *url);
+void rn_copy_keep(NSString *url, NSData *data);
+BOOL rn_copy_has(NSString *url);
+
 static void set_result(NSString *s) { g_result = [s dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data]; }
 
 static NSWindow *front(void) { return NSApp.keyWindow ?: NSApp.mainWindow ?: NSApp.windows.firstObject; }
@@ -569,6 +576,34 @@ static NSData *pixels_of(CGImageRef image, CGFloat max, CGFloat crop, CGFloat at
 }
 @end
 
+// Decodes a picture off the main thread, and hands it over there.
+static void show_pic(NSData *data, NSString *key, float max, float crop, float at) {
+    int w = 0, h = 0;
+    NSData *px = nil;
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    if (src) {
+        NSDictionary *o = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(crop > 0 ? 2400 : max)};
+        CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)o);
+        if (image) { px = pixels_of(image, max, crop, at, &w, &h); CGImageRelease(image); }
+        CFRelease(src);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSData *got = px;
+        int gw = w, gh = h;
+        if (!got) {
+            // Notion's own icons are SVG, which only NSImage reads.
+            NSImage *im = [[NSImage alloc] initWithData:data];
+            NSRect box = NSMakeRect(0, 0, max, max);
+            CGImageRef image = [im CGImageForProposedRect:&box context:nil hints:nil];
+            if (image) got = pixels_of(image, max, crop, at, &gw, &gh);
+        }
+        if (!got) return;
+        [g_pics addObject:@{@"key": key, @"w": @(gw), @"h": @(gh), @"px": got}];
+        wake();
+    });
+}
+
+// One without a key is only kept for later, on this Mac.
 // Fetches a picture. An address starting with / is Notion's own. `crop` is height over width, or 0.
 void rn_pic(const uint8_t *u, uint64_t un, const uint8_t *k, uint64_t kn, float max, float crop, float at) {
     static NSURLSession *session;
@@ -584,6 +619,11 @@ void rn_pic(const uint8_t *u, uint64_t un, const uint8_t *k, uint64_t kn, float 
     }
     NSString *where = str(u, un), *key = str(k, kn);
     BOOL own = [where hasPrefix:@"/"];
+    NSString *kept = where;
+    if (own && rn_copy_has(kept)) {
+        if (key.length) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ NSData *d = rn_copy_pic(kept); if (d) show_pic(d, key, max, crop, at); });
+        return;
+    }
     if (own) {
         if (!rn_notion_ready()) return;
         where = [NSString stringWithFormat:@"https://%@%@", g_notion.host, where];
@@ -602,29 +642,8 @@ void rn_pic(const uint8_t *u, uint64_t un, const uint8_t *k, uint64_t kn, float 
     NSURLSessionDataTask *task = [session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
         if (err || code != 200 || !data.length) return;
-        int w = 0, h = 0;
-        NSData *px = nil;
-        CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
-        if (src) {
-            NSDictionary *o = @{(id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES, (id)kCGImageSourceThumbnailMaxPixelSize: @(crop > 0 ? 2400 : max)};
-            CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)o);
-            if (image) { px = pixels_of(image, max, crop, at, &w, &h); CGImageRelease(image); }
-            CFRelease(src);
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            NSData *got = px;
-            int gw = w, gh = h;
-            if (!got) {
-                // Notion's own icons are SVG, which only NSImage reads.
-                NSImage *im = [[NSImage alloc] initWithData:data];
-                NSRect box = NSMakeRect(0, 0, max, max);
-                CGImageRef image = [im CGImageForProposedRect:&box context:nil hints:nil];
-                if (image) got = pixels_of(image, max, crop, at, &gw, &gh);
-            }
-            if (!got) return;
-            [g_pics addObject:@{@"key": key, @"w": @(gw), @"h": @(gh), @"px": got}];
-            wake();
-        });
+        if (own) rn_copy_keep(kept, data);
+        if (key.length) show_pic(data, key, max, crop, at);
     }];
     task.delegate = redirect;
     [task resume];

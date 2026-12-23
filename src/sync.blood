@@ -425,6 +425,8 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
     let code = head[std.num.min(gap + 1, head.len())..].clone()
     let good = code == "200"
     if tag == "live" || tag == "net" { potion.live.heard(mut s, tag, body); return }
+    if tag.starts_with("copy ") { potion.copy.heard(mut s, tag[5..].clone(), code, body); return }
+    if good { potion.copy.overheard(mut s, tag, body) }
     if tag == "who" {
         if !good {
             if code != "0" { s.notice = "Notion didn’t accept this sign-in ($code)." }
@@ -460,6 +462,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
         let _ = s.net.loaded.put(id.clone(), s.now.ns)
         if !good { return }
         if !s.net.over.absorb(body).is_empty() { s.net.stale = true }
+        if !body.contains("\"hasMore\":true") { potion.copy.whole(mut s, id) }
         ask_views(s, id)
         let gone = missing_rows(s, id, body)
         if !gone.is_empty() && s.net.touched.is_empty() && s.net.out.is_empty() { s.net.touched = move gone; s.net.checks = 9 }
@@ -474,6 +477,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
         let .Some(x) = s.lib.live.lookup(id) else { return }
         if (more ?? "") != "" && n < 60 { s.net.loading = chunk(if x.table is .None { x.raw } else { x.block.id }, x.space, more ?? "", n + 1, id); return }
         let _ = s.net.loaded.put(id.clone(), s.now.ns)
+        if x.table is .None { potion.copy.whole(mut s, id) }
         s.net.stale = true
         if id == s.open { for d in s.framed_notes() { if !s.net.line.contains(d) && s.now.ns - (s.net.loaded.lookup(d) ?? 0) > 2 * LOOK_AGAIN * SECOND { s.net.line.push(d.clone()) } } }
         // Now that its view is known, a database can be asked for its rows.
