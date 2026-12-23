@@ -1623,7 +1623,7 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
             potion.grid.commit(mut s)
             return
         }
-        .Cancel => { s.drag = .None; s.over_lane = .None; s.drop = .None; return }
+        .Cancel => { if s.drag is .Grip { .. } { s.rail.aim = .None }; s.drag = .None; s.over_lane = .None; s.drop = .None; return }
         .Mods | .KeyUp { .. } => return
         _ => {}
     }

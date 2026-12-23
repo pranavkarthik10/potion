@@ -390,10 +390,18 @@ pub fn State.block_move(mut s: State, ev: ui.InputEvent) -> bool needs { potion.
         .Grip { b, x, y, moved } => {
             let far = moved || (ev.x - x) * (ev.x - x) + (ev.y - y) * (ev.y - y) > 16.0
             s.drag = .Grip { b, x, y, moved: far }
+            s.cursor = .Default
+            s.rail.aim = .None
+            // Over the sidebar it goes to the end of the page under it, or nowhere.
+            if far && s.side && ev.x < 0.0 {
+                let (a, z) = s.reach(b)
+                s.drop = .None
+                s.rail.aim = s.page_under(a, z, ev.y + s.top_h() - potion.app.BAR - 42.0)
+                return true
+            }
             if ev.y < 24.0 { s.scroll = clamp(s.scroll - 12.0, s.content_h() - s.body_h()) }
             if ev.y > s.body_h() - 24.0 { s.scroll = clamp(s.scroll + 12.0, s.content_h() - s.body_h()) }
             if far { let (a, z) = s.reach(b); s.drop = s.drop_at(ev.x + GRIP_W * 1.5, ev.y, .Some((a, z))) }
-            s.cursor = .Default
             true
         }
         .Split { row, k, from, l, r, moved } => {
@@ -460,9 +468,11 @@ pub fn State.block_up(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) -> b
             s.drag = .None
             let to = s.drop
             s.drop = .None
+            let aim: Option<potion.side.Aim> = .None
+            std.mem.swap(mut aim, mut s.rail.aim)
             if !moved { let (gx, gy) = s.grip_at(b); s.block_menu(b, gx + GRIP_W, gy + GRIP_H + 2.0, mut c); return true }
             let (a, z) = s.reach(b)
-            if to is .Some(d) { s.put_down(a, z, d) }
+            if aim is .Some(n) { s.move_to(a, z, n.parent) } else if to is .Some(d) { s.put_down(a, z, d) }
             s.grip = .None
             s.arrange()
             true
@@ -471,6 +481,20 @@ pub fn State.block_up(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) -> b
         _ => false
     }
 }
+
+/// The page in the sidebar that blocks `a..z` would go to when let go at a height in it.
+priv fn State.page_under(s: State, a: u64, z: u64, y: f32) -> Option<potion.side.Aim> {
+    if y < 0.0 || y > s.side_view_h() { return .None }
+    let .Some(r) = s.row_at(y) else { return .None }
+    let id = s.lib.notes[s.rows[r].note].id.clone()
+    let .Some(x) = s.lib.live.get_view(s.open) else { return .None }
+    let .Some(to) = s.lib.live.get_view(id) else { return .None }
+    if id == s.open || to.space != x.space || !potion.bring.takes(s, id) || s.holds(a, z, id) { return .None }
+    .Some(potion.side.Aim { to: potion.push.Nest { up: to.block.id.clone(), within: "block" }, parent: id, kind: .Into, row: r, y })
+}
+
+/// Whether a page is one of blocks `a..z`, or inside one that is.
+priv fn State.holds(s: State, a: u64, z: u64, page: str) -> bool { s.ed.blocks[a..z].any({ b => b.kind is .Page && b.target != "" && potion.side.inside(s, page, b.target) }) }
 
 /// The whole blocks a handle acts on: everything selected when its block is part of that.
 pub fn State.reach(s: State, b: u64) -> (u64, u64) {
@@ -617,7 +641,7 @@ pub fn State.open_art(mut s: State, b: u64) needs { potion.mac.Mac } {
 /// Moves whole blocks to the end of another page.
 pub fn State.move_to(mut s: State, a: u64, z: u64, page: str) needs { std.sys.Fs } {
     if page == s.open || a == 0 || z > s.ed.blocks.len() { return }
-    for i in a..z { if s.ed.blocks[i].kind is .Page && s.ed.blocks[i].target == page { s.complain("A page can’t go inside itself."); return } }
+    if s.holds(a, z, page) { s.complain("A page can’t go inside itself."); return }
     // Notion has to know the blocks before they can move.
     s.dirty = true
     if !s.save() { return }

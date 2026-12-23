@@ -345,6 +345,44 @@ test "blocks go to another page, and Undo fetches them back" {
     }
 }
 
+test "a block dragged onto a page in the sidebar goes there, and beside the pages it stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin([b(.Body, 0, "There")])
+        let there = s.open.clone()
+        let raw = s.ed.blocks[0].src.clone()
+        potion.showcase.open(mut s, "Here", [b(.Body, 0, "Stays"), b(.Body, 0, "Goes")])
+        let here = s.open.clone()
+        s.arrange()
+        s.list()
+        let to = s.rows.find_index({ x => x.head == "" && s.lib.notes[x.note].id == there }) ?? 999
+        let own = s.rows.find_index({ x => x.head == "" && s.lib.notes[x.note].id == here }) ?? 999
+        assert to != 999 && own != 999
+        // Heights in the sidebar, as the page under the pointer is told them.
+        let off = potion.app.BAR + 42.0 - s.side_scroll - s.top_h() + 5.0
+        let (y, home) = (s.rows[to].y + off, s.rows[own].y + off)
+        let (gx, gy) = s.grip_at(2)
+        go(mut s, gx + potion.app.GRIP_W + 4.0, gy + 6.0)
+        down(mut s, gx + potion.app.GRIP_W + 4.0, gy + 6.0)
+        // Its own page, and nothing at all under the last one.
+        go(mut s, -100.0, home)
+        assert s.rail.aim is .None && s.drop is .None
+        go(mut s, -100.0, y)
+        assert s.rail.aim is .Some(a) && a.row == to && s.drop is .None
+        go(mut s, 200.0, gy)
+        assert s.rail.aim is .None
+        go(mut s, -100.0, s.h)
+        up(mut s, -100.0, s.h)
+        assert drawn(s) == "0 Body Stays, 0 Body Goes"
+        go(mut s, gx + potion.app.GRIP_W + 4.0, gy + 6.0)
+        down(mut s, gx + potion.app.GRIP_W + 4.0, gy + 6.0)
+        go(mut s, -100.0, y)
+        up(mut s, -100.0, y)
+        assert drawn(s) == "0 Body Stays" && s.rail.aim is .None
+        assert sent(s).contains("\"parent_id\":\"$raw\"")
+        assert s.ed.undo_once() && drawn(s) == "0 Body Stays, 0 Body Goes"
+    }
+}
+
 test "a picture goes in, is sized, captioned and filled in when it has been sent" {
     provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
         let s = begin([b(.Body, 0, "Above"), b(.Body, 0, "Below")])
