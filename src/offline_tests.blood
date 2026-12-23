@@ -57,15 +57,18 @@ priv fn four() -> str {
 }
 
 /// The app started anew on what an earlier run left, with the page as some copy on this Mac has it.
-pub fn boot(root: str, records: str, raw: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+pub fn boot(root: str, records: str, raw: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { boot_as(root, records, raw, "me") }
+
+/// The same, as someone, or as whoever it was before.
+priv fn boot_as(root: str, records: str, raw: str, user: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     // What the last run still asked is gone with it.
     let _ = potion.copy_tests.posts()
     let s = potion.app.State {}
     if (try potion.store.Library.open(root)) is .Ok(l) { s.lib = l.clone() }
-    s.net.user = "me"
+    s.net.user = user.clone()
     s.net.spaces = ["sp"]
     potion.sync.wake(mut s)
-    s.net.user = "me"
+    if user != "" { s.net.user = user.clone() }
     s.net.spaces = ["sp"]
     s.signed_in = true
     s.focused = true
@@ -481,5 +484,101 @@ test "a full disk takes nothing from what waits" {
         assert !s.net.unkept && s.notice == ""
         let again = boot("/a", four(), PLAN)
         assert shown(again) == "Plan|alpha beta gamma delta first|one two three four second|red green blue third|over|under"
+    }
+}
+
+priv fn who(id: str) -> str { "who 200\n{\"$id\":{\"space\":{\"sp\":{\"value\":{\"name\":\"Ours\"}}},\"space_view\":{}}}" }
+/// Answers everything the app asks for a while, and says what it tried to save.
+priv fn saves(mut s: potion.app.State, mut w: potion.notion.World) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let out: str = ""
+    for _ in 0..30 {
+        for (name, tag, body) in potion.copy_tests.posts() {
+            if tag == "who" { continue }
+            if name == "saveTransactionsFanout" { out.push(body) }
+            let (code, said) = w.answer(name, body)
+            potion.sync.heard(mut s, "$tag $code\n$said")
+        }
+        potion.around_tests.send(mut s, .Tick)
+    }
+    out
+}
+
+test "what one person hasn't sent never goes out under another, and is there when they are back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(four())
+        let s = boot("/w", four(), PLAN)
+        off(mut s)
+        add(mut s, line_id(0), " of mine")
+        assert s.net.out.len() == 1
+        potion.around_tests.cmd(mut s, potion.cmd.SIGN_OUT)
+        assert s.net.user == "" && s.net.out.is_empty() && s.lib.live.is_empty() && s.open == "" && s.notice.contains("kept here")
+        // Someone else signs in, with a connection. Nothing of the first goes out, not after a restart either.
+        on(mut s)
+        s.signed_in = true
+        potion.sync.heard(mut s, who("them"))
+        assert s.net.user == "them" && s.net.out.is_empty() && saves(mut s, mut w) == ""
+        let two = boot_as("/w", four(), PLAN, "")
+        assert two.net.user == "them" && two.net.out.is_empty()
+        // Signing in as the first without signing out first does as well.
+        potion.sync.heard(mut two, who("me"))
+        assert two.net.user == "me" && two.net.out.len() == 1
+        potion.sync.heard(mut two, "find 200\n${four()}")
+        let sent = saves(mut two, mut w)
+        assert sent.contains("of mine") && two.net.out.is_empty()
+        assert w.prop(line_id(0), "title").contains("of mine")
+        assert !((try std.sys.Fs.exists("/w/.notion-for-me.json")) is .Ok(true))
+    }
+}
+
+test "nothing goes out until Notion has said whose session it is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(four())
+        let s = boot("/x", four(), PLAN)
+        s.signed_in = false
+        potion.around_tests.send(mut s, .Wake)
+        assert s.signed_in && s.net.doubt
+        add(mut s, line_id(0), " soon")
+        assert saves(mut s, mut w) == "" && s.net.out.len() == 1
+        // No answer is not an answer. It is asked again.
+        potion.sync.heard(mut s, "who 0\n")
+        assert saves(mut s, mut w) == ""
+        potion.sync.heard(mut s, who("me"))
+        assert saves(mut s, mut w).contains("soon") && s.net.out.is_empty()
+    }
+}
+
+test "a file changed after it was added isn't sent, and a later choice stands" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let s = boot("/y", four(), PLAN)
+        let _ = try std.sys.Fs.make_dir_all("/big")
+        let _ = try std.sys.Fs.write_atomic("/big/a.mov", "one")
+        // Too large for a copy, or so it says.
+        let f = potion.sync.File { path: "/big/a.mov", name: "a.mov", mime: "video/quicktime", size: 600_000_000 }
+        potion.sync.upload(mut s, s.open.clone(), line_id(2), "art", f, .Some(potion.doc.Art { kind: "video", name: "a.mov" }))
+        assert s.net.files[0].file.path == "/big/a.mov" && s.net.files[0].file.size == 3
+        let _ = try std.sys.Fs.write_atomic("/big/a.mov", "another")
+        let _ = potion.copy_tests.posts()
+        potion.sync.heard(mut s, "upload 1 200\n{\"url\":\"attachment:9:a.mov\",\"signedPutUrl\":\"https://x/1\"}")
+        assert !potion.copy_tests.posts().any({ p => p.0 == "put" }) && s.net.files.is_empty() && s.notice.contains("changed after")
+        // A cover chosen while another is on its way.
+        let _ = try std.sys.Fs.write_atomic("/big/c.png", "cc")
+        let c = potion.sync.File { path: "/big/c.png", name: "c.png", mime: "image/png", size: 2, w: 9.0, h: 9.0 }
+        potion.sync.upload(mut s, s.open.clone(), "", "cover", c, .None)
+        potion.sync.heard(mut s, "upload 2 200\n{\"url\":\"attachment:9:c.png\",\"signedPutUrl\":\"https://x/2\"}")
+        s.ed.wear("cover", "https://a.b/other.png")
+        potion.sync.heard(mut s, "put 2 200\n")
+        assert s.net.files.is_empty() && s.ed.look.cover == "https://a.b/other.png"
+        // Of two for the same place only the last goes.
+        for _ in 0..2 { potion.sync.upload(mut s, s.open.clone(), "", "cover", c, .None) }
+        assert s.net.files.len() == 1 && s.net.files[0].n == 4
+        potion.sync.heard(mut s, "upload 3 200\n{\"url\":\"attachment:9:old.png\",\"signedPutUrl\":\"https://x/3\"}")
+        potion.sync.heard(mut s, "upload 4 200\n{\"url\":\"attachment:9:new.png\",\"signedPutUrl\":\"https://x/4\"}")
+        potion.sync.heard(mut s, "put 4 200\n")
+        assert s.ed.look.cover == "attachment:9:new.png"
     }
 }

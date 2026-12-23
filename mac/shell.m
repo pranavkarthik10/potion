@@ -503,6 +503,9 @@ static int32_t run_sql(NSString *file, NSString *query, NSData **got) {
 @property(strong) NSMutableArray<NSString *> *replies;
 @property(copy) NSString *host;
 @property(copy) NSString *user;
+// Goes up with each sign-out, and is set while its cookies are being deleted.
+@property(assign) NSUInteger turn;
+@property(assign) BOOL leaving;
 @end
 static RNNotion *g_notion;
 
@@ -527,6 +530,8 @@ static BOOL notion_host(NSString *h) {
 }
 - (void)refresh {
     [WKWebsiteDataStore.defaultDataStore.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *all) {
+        // On the way out, cookies that are still being deleted don't count.
+        if (self.leaving) return;
         NSHTTPCookie *token = nil;
         NSMutableArray *mine = [NSMutableArray array];
         for (NSHTTPCookie *k in all) {
@@ -581,10 +586,13 @@ static BOOL notion_host(NSString *h) {
         id source = [[NSJSONSerialization JSONObjectWithData:body options:0 error:nil] valueForKeyPath:@"request.source.spaceId"];
         if ([source isKindOfClass:NSString.class]) [r setValue:source forHTTPHeaderField:@"x-notion-space-id"];
     }
+    NSUInteger turn = self.turn;
     [[self.session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
         NSString *text = err ? err.localizedDescription : ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"");
         on_main(^{
+            // An answer to someone who has signed out is nobody's.
+            if (turn != self.turn) return;
             [self.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, text]];
             wake();
         });
@@ -621,7 +629,19 @@ void rn_notion_sign_out(void) {
     @autoreleasepool {
         (void)rn_notion_ready();
         WKHTTPCookieStore *store = WKWebsiteDataStore.defaultDataStore.httpCookieStore;
-        for (NSHTTPCookie *k in g_notion.cookies) [store deleteCookie:k completionHandler:nil];
+        NSArray<NSHTTPCookie *> *old = g_notion.cookies;
+        g_notion.leaving = YES;
+        g_notion.turn += 1;
+        g_notion.cookies = @[];
+        g_notion.host = nil;
+        g_notion.user = nil;
+        [g_notion.replies removeAllObjects];
+        dispatch_group_t all = dispatch_group_create();
+        for (NSHTTPCookie *k in old) {
+            dispatch_group_enter(all);
+            [store deleteCookie:k completionHandler:^{ dispatch_group_leave(all); }];
+        }
+        dispatch_group_notify(all, dispatch_get_main_queue(), ^{ @autoreleasepool { g_notion.leaving = NO; [g_notion refresh]; } });
     }
 }
 // Sends a request to one of Notion's own endpoints. The answer comes back through rn_notion_reply.

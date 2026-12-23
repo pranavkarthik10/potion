@@ -57,9 +57,72 @@ priv fn kept_in(mut s: potion.app.State) -> Option<Kept> needs { std.sys.Fs } {
     let text: Option<str> = try std.sys.Fs.read_text(path)
     if text is .Some(t) { if (try std.json.decode<Kept>(t)) is .Ok(k) { return .Some(k.clone()) } }
     let aside = "${s.lib.root}/.notion-unread-${s.now.ns / 1_000_000}.json"
-    if (try std.sys.Fs.rename(path, aside)) is .Err(_) { s.net.sealed = true }
-    s.notice = "Potion couldn’t read the changes it had kept for Notion. The file was put aside in the notes folder."
+    if (try std.sys.Fs.rename(path, aside)) is .Err(_) { s.net.sealed = true; s.notice = UNREAD }
+    else { s.notice = "Potion couldn’t read the changes it had kept for Notion. The file was put aside in the notes folder." }
     .None
+}
+
+priv const UNREAD: str = "Potion can’t read or move the file “.notion.json” in the notes folder, so unsent changes can’t be kept there."
+
+/// Tries again to put the file that can't be read out of the way.
+priv fn unseal(mut s: potion.app.State) -> bool needs { std.sys.Fs } {
+    let there = (try std.sys.Fs.exists(file(s))) is .Ok(false)
+    if !there && (try std.sys.Fs.rename(file(s), "${s.lib.root}/.notion-unread-${s.now.ns / 1_000_000}.json")) is .Err(_) { return false }
+    s.net.sealed = false
+    if s.notice == UNREAD { s.notice = "" }
+    true
+}
+
+/// Whether anything would be lost if the app went away without the disk.
+pub fn waits(s: potion.app.State) -> bool { !s.net.out.is_empty() || !s.net.files.is_empty() || !s.net.clash.is_empty() || !s.net.marks.is_empty() || !s.around.page.copying.is_empty() }
+
+// ---- one person's things
+
+/// Where what someone hadn't sent waits until they sign in again.
+priv fn parked(s: potion.app.State, user: str) -> str { "${s.lib.root}/.notion-for-${user.replace("/", "-")}.json" }
+
+/// Puts away everything of the person who was signed in. What wasn't sent is kept under their name, and never goes
+/// out under another. False when it can't be kept, and then nothing changes.
+pub fn part(mut s: potion.app.State) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    s.leave()
+    if s.dirty { return false }
+    if s.net.user != "" && s.lib.root != "" && waits(s) {
+        if (try keep_whole(s.lib.root, parked(s, s.net.user), std.json.encode(all_kept(s)))) is .Err(e) {
+            s.notice = "You’re still signed in, as unsent changes couldn’t be kept on this Mac: ${if full(e) { "its disk is full" } else { "${e.kind}" }}."
+            return false
+        }
+    }
+    potion.copy.forget(mut s)
+    potion.mac.Mac.live("")
+    let n = Net { maker: s.net.maker.clone(), local: s.net.local.clone(), sealed: s.net.sealed, mute: s.net.mute, stale: true }
+    s.net = move n
+    let off = s.around.live.off
+    let next = potion.around.Around { kept: s.around.kept.clone(), tabs_due: true }
+    next.live.off = off
+    s.around = move next
+    s.tabs = potion.strip.Tabs {}
+    s.pop = .None
+    s.previews = Map.new()
+    s.pics = Map.new()
+    s.pics_size = 0
+    s.past = []
+    s.ahead = []
+    let theirs = s.lib.live.contains(s.open)
+    s.lib.live = Map.new()
+    s.lib.notes.retain({ m => !m.notion })
+    if theirs { s.open = ""; s.ed = potion.doc.Editor {} }
+    s.list()
+    if theirs { s.show_first() }
+    keep(mut s)
+    true
+}
+
+/// Picks up what someone hadn't sent when they signed out here.
+priv fn take_back(mut s: potion.app.State, user: str) needs { std.sys.Fs } {
+    if s.lib.root == "" { return }
+    let text: Option<str> = try std.sys.Fs.read_text(parked(s, user))
+    let .Some(t) = text else { return }
+    if (try std.json.decode<Kept>(t)) is .Ok(k) { take_up(mut s, k); s.net.files_seen = false }
 }
 
 priv fn all_ops(txs: [Tx]) -> Vec<str> { let out: Vec<str> = []; for t in txs { for o in t.ops { out.push(o.clone()) } }; out }

@@ -36,7 +36,7 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
 
 /// Remembers the tabs for the next launch, when they changed.
 pub fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
-    if !s.around.tabs_due || s.lib.root == "" { return }
+    if !s.around.tabs_due || s.lib.root == "" || s.net.mute { return }
     s.around.tabs_due = false
     leaving(mut s)
     let _ = try std.sys.Fs.write_durable(file(s), std.json.encode(s.tabs), .Ordered)

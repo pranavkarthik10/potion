@@ -754,8 +754,10 @@ pub fn State.say_unreadable(mut s: State) {
 
 /// Notices signing in and out, and takes in whatever Notion has answered.
 priv fn State.hear_notion(mut s: State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if s.net.mute { return }
     let ready = potion.mac.Mac.notion_ready()
-    if ready && !s.signed_in { let _ = potion.sync.ask_who() }
+    // Until Notion says whose session it is, nothing goes out.
+    if ready && !s.signed_in { s.net.doubt = true; if !potion.sync.ask_who() { s.around.live.who_at = s.now.ns + 1_000_000_000 } }
     s.signed_in = ready
     while potion.mac.Mac.notion_reply() is .Some(r) { potion.sync.heard(mut s, r) }
     while potion.mac.Mac.store("reply", "", "", "", "") is .Some(r) { potion.copy.told(mut s, r) }
@@ -996,7 +998,15 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         potion.cmd.NEW => s.make(false, mut c)
         potion.cmd.NEW_TABLE => s.make(true, mut c)
         potion.cmd.SIGN_IN => if potion.mac.Mac.notion_ready() { let _ = potion.sync.ask_who(); s.notice = "You’re signed in to Notion." } else { potion.mac.Mac.notion_sign_in() }
-        potion.cmd.SIGN_OUT => { potion.copy.forget(mut s); potion.mac.Mac.notion_sign_out(); s.signed_in = false; s.net.user = ""; s.notice = "Signed out of Notion." }
+        potion.cmd.SIGN_OUT => {
+            // What is being typed counts too.
+            s.leave()
+            let left = potion.sync.waits(s)
+            if !potion.sync.part(mut s) { return }
+            potion.mac.Mac.notion_sign_out()
+            s.signed_in = false
+            s.notice = if left { "Signed out of Notion. Changes that weren’t sent yet are kept here until you sign in again." } else { "Signed out of Notion." }
+        }
         potion.cmd.SPACES => s.pick_space(mut c)
         potion.cmd.SETTINGS => if s.around.prefs is .Some(_) { potion.around.shut(mut s, mut c) } else { potion.settings.open(mut s, .Look, mut c) }
         potion.cmd.SIDEBAR => { s.side = !s.side }
@@ -1746,7 +1756,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             s.around.tabs_due = true
             potion.strip.keep(mut s)
             if s.net.unkept { s.net.keep_at = 0; potion.sync.keep_again(mut s) }
-            if s.net.unkept && !s.net.out.is_empty() && !potion.mac.Mac.confirm("Quit without saving?", s.notice, "Quit") { return }
+            if s.net.unkept && potion.sync.waits(s) && !potion.mac.Mac.confirm("Quit without saving?", s.notice, "Quit") { return }
             // Give the last edits a moment to go. They are on disk, so they go next time if not.
             if !s.dirty && potion.sync.on(s) && !s.net.out.is_empty() { s.net.quit_at = s.now.ns + 3_000_000_000 }
             else if !s.dirty || potion.mac.Mac.confirm("Quit without saving?", s.notice, "Quit") { c.quit() }

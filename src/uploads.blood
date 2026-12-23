@@ -11,6 +11,10 @@ pub struct Upload {
     pub n: u64 = 0, pub page: str = "", pub block: str = "", pub what: str = "art", pub file: File = File {}, pub art: Option<potion.doc.Art> = .None, pub url: str = "", sent: bool = false
     /// Where the file came from: `file` is a copy that waits. And the page's block and workspace.
     pub from: str = "", raw: str = "", space: str = "", tries: u64 = 0
+    /// What its place showed when it was added. Once that is something else, the person chose again.
+    was: Option<str> = .None
+    /// When the file was last written, for one that is sent from where it is.
+    stamp: i64 = 0
 }
 
 /// A larger file than this is sent from where it is, not from a copy.
@@ -57,9 +61,56 @@ pub fn upload(mut s: potion.app.State, page: str, block: str, what: str, f: File
     if s.lib.live.get_view(page) is .Some(x) { u.raw = x.raw.clone(); u.space = x.space.clone() }
     let ours = "${waiting_dir(s.lib.root)}/${s.net.maker.uuid()}"
     if s.lib.root != "" && f.size <= COPY_MOST { if (try take_copy(waiting_dir(s.lib.root), f.path, ours)) is .Ok(_) { u.file.path = move ours } }
+    // What is told to Notion and looked at again later is the file as it is now.
+    if (try std.sys.Fs.stat(u.file.path)) is .Ok(st) { u.file.size = st.len; if u.file.path == f.path { u.stamp = st.modified.ns } }
+    u.was = shows(s, u)
+    // Only the last one chosen for a place goes there.
+    let older: Vec<u64> = []
+    for o in s.net.files { if o.page == u.page && o.block == u.block && o.what == u.what { older.push(o.n) } }
+    for n in older { drop_file(mut s, n) }
     s.net.files.push(move u)
     keep(mut s)
 }
+
+/// What the place an upload is for shows now, or nothing when that isn't known here.
+priv fn shows(s: potion.app.State, u: Upload) -> Option<str> {
+    let look = potion.notion.Looks {}
+    let blocks: Vec<potion.doc.Block> = []
+    if u.page == s.open && !potion.page.in_past(s) && !s.is_table() { look = s.ed.look.clone(); blocks = s.ed.blocks.clone() }
+    else {
+        let .Some(x) = s.lib.live.lookup(u.page) else { return .None }
+        if x.partial || x.away { return .None }
+        look = x.look.clone()
+        blocks = x.blocks.clone()
+    }
+    if u.what == "cover" { return .Some(look.cover.clone()) }
+    if u.what == "icon" { return .Some(look.icon.clone()) }
+    let .Some(i) = blocks.find_index({ b => b.src == u.block }) else { return .None }
+    if blocks[i].art is .Some(a) { .Some(a.url.clone()) } else { .None }
+}
+
+/// Whether a file still belongs where it was going: the place wasn't given something else, or deleted.
+priv fn wanted(s: potion.app.State, u: Upload) -> bool {
+    if u.block != "" {
+        if s.lib.live.get_view(u.page) is .Some(x) {
+            let open = u.page == s.open && !potion.page.in_past(s) && !s.is_table()
+            let here = open && s.ed.blocks.any({ b => b.src == u.block })
+            // Deleted, whether that was saved yet or not.
+            if !here && (x.gone.contains(u.block) || (open && x.nodes.contains(u.block))) { return false }
+        }
+    }
+    let .Some(was) = u.was else { return true }
+    let .Some(now) = shows(s, u) else { return true }
+    was == now
+}
+
+/// Whether a file sent from where it is was changed since it was added.
+priv fn altered(u: Upload) -> bool needs { std.sys.Fs } {
+    if u.file.path != u.from { return false }
+    if (try std.sys.Fs.stat(u.file.path)) is .Ok(st) { st.len != u.file.size || (u.stamp != 0 && st.modified.ns != u.stamp) } else { false }
+}
+
+priv const ALTERED: str = ", as the file was changed after you added it"
 
 priv fn take_copy(dir: str, from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 448)? }
@@ -162,6 +213,7 @@ priv fn told_where(mut s: potion.app.State, n: u64, code: str, body: str) needs 
     if code != "200" || url == "" || to == "" { failed(mut s, n, if body.contains("too large") || code == "413" { ", as it is too large for this workspace" } else { "" }); return }
     s.net.files[i].url = url.clone()
     let f = s.net.files[i].file.clone()
+    if altered(s.net.files[i]) { failed(mut s, n, ALTERED); return }
     if !potion.mac.Mac.put(f.path, to, "${heads}Content-Type: ${f.mime}\n", "put $n") { failed(mut s, n, "") }
 }
 
@@ -176,11 +228,15 @@ priv fn told_done(mut s: potion.app.State, n: u64, code: str) needs { std.sys.Fs
         return
     }
     let u = s.net.files[i].clone()
+    // What went may be neither the one nor the other.
+    if altered(u) { failed(mut s, n, ALTERED); return }
     // The picture that is on show already is the same one.
     if s.pics.lookup(local_key(u.from)) is .Some(p) { let _ = s.pics.put(u.url.clone(), p); s.known(u.url) }
     let _ = s.previews.remove(u.block)
     drop_file(mut s, n)
-    give_file(mut s, u)
+    if wanted(s, u) { give_file(mut s, u) }
+    // A block that comes back with Undo has its file.
+    else if u.what == "art" && u.page == s.open && !s.ed.blocks.any({ b => b.src == u.block }) { if u.art is .Some(a) { s.ed.give_art(u.block, potion.doc.Art { url: u.url.clone(), ..a.clone() }) } }
     // What the block says now and the file's leaving the queue were written together, or are now.
     keep(mut s)
     sweep_files(mut s)

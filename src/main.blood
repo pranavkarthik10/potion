@@ -55,6 +55,8 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
     provide { ui.WindowHost, potion.mac.Sys, potion.mac.Mac.Live } {
         if first && !((try std.sys.Fs.exists(s.notion_db)) is .Ok(true)) { potion.welcome.write(mut s) }
         s.say_unreadable()
+        // Timing opens every page, and must neither send nor fetch anything.
+        s.net.mute = std.sys.Env.var_non_empty("POTION_BENCH") is .Some(_)
         potion.sync.wake(mut s)
         potion.strip.wake(mut s)
         potion.side.wake(mut s)

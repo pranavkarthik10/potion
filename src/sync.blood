@@ -50,6 +50,10 @@ pub struct Net {
     keep_at: i64 = 0
     /// What the last run kept can neither be read nor put aside, so it must not be written over.
     sealed: bool = false
+    /// Notion hasn't said yet that the session is still that of `user`, so nothing is sent.
+    pub doubt: bool = false
+    /// Nothing is sent, read or kept, for timing only.
+    pub mute: bool = false
     /// Where each of the Notion app's records is in `local`.
     spots: Map<str, (u64, u64)> = Map.new()
     spots_of: u64 = 0
@@ -124,10 +128,21 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
     take_up(mut s, k)
 }
 
-priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
-    if s.lib.root == "" || s.net.sealed { return }
+priv fn all_kept(s: potion.app.State) -> Kept {
     let k = Kept { user: s.net.user.clone(), spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone(), copying: s.around.page.copying.clone() }
     for (page, block, url) in s.net.marks { k.marks.push([page.clone(), block.clone(), url.clone()]) }
+    k
+}
+
+priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
+    if s.lib.root == "" || s.net.mute { return }
+    if s.net.sealed && !unseal(mut s) {
+        s.net.unkept = true
+        s.net.keep_at = s.now.ns + 5 * SECOND
+        s.notice = UNREAD
+        return
+    }
+    let k = all_kept(s)
     s.net.unkept = false
     if (try keep_whole(s.lib.root, file(s), std.json.encode(k))) is .Err(e) {
         s.net.unkept = true
@@ -181,8 +196,9 @@ priv fn post(name: str, body: str, tag: str) -> bool needs { potion.mac.Mac } { 
 
 /// Starts whatever is due. Cheap when nothing is.
 pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
-    if !on(s) { return }
+    if !on(s) || s.net.mute { return }
     let now = s.now.ns
+    if s.net.doubt { show_waiting(mut s); return }
     show_waiting(mut s)
     if s.around.live.off { return }
     if !s.net.busy && !s.net.out.is_empty() && now >= s.net.retry_at && potion.live.ready(mut s) {
@@ -260,6 +276,13 @@ pub fn ask_who() -> bool needs { potion.mac.Mac } { post("getSpaces", "{}", "who
 priv fn pages_in(r: std.json.Cursor, key: str, mut out: Vec<str>) fails { std.json.Bad } {
     let .Some(b) = r.opt_field(key)? else { return }
     if b.kind()? is .Array { for p in b.decode<Vec<str>>()? { out.push(p.clone()) } }
+}
+
+/// Whose session it is.
+priv fn who_in(body: str) -> str fails { std.json.Bad } {
+    let all = std.json.Cursor.new(body)
+    while all.next_field()? is .Some(f) { if f.value.kind()? is .Object { if f.value.opt_field("space")? is .Some(_) { return f.key_str()? } } }
+    ""
 }
 
 priv fn learn_who(mut s: potion.app.State, body: str) fails { std.json.Bad } {
@@ -461,11 +484,21 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
     if tag == "who" {
         if !good {
             if code != "0" { s.notice = "Notion didn’t accept this sign-in ($code)." }
+            if s.net.doubt { s.around.live.who_at = s.now.ns + (if code == "0" { 5 } else { 60 }) * SECOND }
             return
         }
         let first = s.net.user == ""
+        let one: Option<str> = try who_in(body)
+        let id = one ?? ""
+        if id == "" { return }
+        // Someone else signed in. What the last person hadn't sent waits for them.
+        if !first && id != s.net.user && !part(mut s) { return }
+        if s.net.user == "" { s.net.user = id.clone(); take_back(mut s, id) }
         let _: Option<()> = try learn_who(mut s, body)
+        s.net.doubt = false
         keep(mut s)
+        // The queue has it all now.
+        if !s.net.unkept && s.lib.root != "" { let _ = try std.sys.Fs.remove(parked(s, id)) }
         if first { s.notice = "Signed in to Notion." }
         s.net.stale = true
         find_pages(s)
