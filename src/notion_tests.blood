@@ -81,3 +81,11 @@ test "Notion's pages are in the list, and only what changed there is new" {
         assert l.notes.len() == 4 && potion.store.Library.open("/n")?.notes.is_empty()
     }
 }
+
+test "Notion's own list of members is not a page" {
+    let l = sample()
+    l.push("{\"t\":\"c\",\"id\":\"ppl\",\"up\":\"unseen\",\"name\":\"[[\\\"People\\\"]]\",\"made\":5,\"edited\":6}\n")
+    assert potion.notion.gather(l.clone(), potion.notion.Over {}, []).items.len() == 5
+    l.push("{\"t\":\"b\",\"id\":\"me\",\"kind\":\"page\",\"up\":\"ppl\",\"within\":\"collection\",\"hide\":true,\"format\":\"{\\\"system_block_type\\\":\\\"person_profile_main\\\"}\"}\n")
+    assert potion.notion.gather(l, potion.notion.Over {}, []).items.len() == 4
+}

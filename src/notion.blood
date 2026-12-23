@@ -287,6 +287,10 @@ priv fn index(text: str, over: Over, mut bad: u64) -> Index {
     for i in 0..ix.recs.len() {
         let r = ix.recs[i].clone()
         if r.t == "b" && r.within == "collection" && !r.dead && !r.hide && ix.blocks.lookup(r.id) == .Some(i) { ix.rows.push_entry(r.up.clone(), i) }
+        // Notion keeps a workspace's members in a database of its own, which it never lists.
+        if r.t == "b" && r.within == "collection" && r.hide && said(r.format, "system_block_type") == "person_profile_main" {
+            if ix.colls.lookup(r.up) is .Some(k) { ix.recs[k].hide = true }
+        }
     }
     ix
 }
@@ -307,7 +311,7 @@ priv fn Index.lost(ix: Index, i: u64) -> bool {
 priv fn Index.is_note(ix: Index, i: u64) -> bool {
     let r = ix.recs[i]
     if r.t == "c" {
-        if ix.lost(i) { return false }
+        if r.hide || ix.lost(i) { return false }
         return match ix.blocks.lookup(r.up) { .Some(p) => !ix.recs[p].hide, .None => true }
     }
     if r.t != "b" || r.hide || !(r.kind == "page" || r.kind == "table") || ix.lost(i) { return false }
