@@ -91,6 +91,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/snap.blood` | Draws one scene to a picture without opening a window, to check how things look. |
 | `src/store.blood` | The notes folder. |
 | `src/strip.blood` | Tabs along the top, and the pages each has been to. |
+| `src/sums.blood` | Equations as pictures. |
 | `src/sync.blood` | Keeps this app and Notion the same. |
 | `src/table.blood` | Databases. |
 | `src/tabs.blood` | The tabs of a database and the menus behind its buttons. |
@@ -98,7 +99,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/talk_view.blood` | The part of the view with the comments beside a page. |
 | `src/talks.blood` | Comments as Notion keeps them. |
 | `src/templates.blood` | Templates of a database. |
-| `src/tex.blood` | Formulas as plain characters. |
+| `src/tex.blood` | Formulas as plain characters, for where they can't be drawn. |
 | `src/theme.blood` | Colours, after Notion in light and dark. |
 | `src/tips.blood` | Hover labels, and the card that shows a page before it is opened. |
 | `src/tour.blood` | A small made-up workspace that looks lived in, for the pictures in the README. |
@@ -111,6 +112,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/when.blood` | Dates the way Apple Notes writes them. |
 | `mac/shell.m` | Menus, dialogs, the clipboard, signing in, requests, pictures, reading SQLite. |
 | `mac/live.m` | The socket that says what changed. |
+| `mac/math.m` | Reads, sets and draws equations. |
 | `mac/copy.m` | The offline copy's SQLite file and pictures. |
 | `mac/pdf.m` | Printing a page to PDF. |
 

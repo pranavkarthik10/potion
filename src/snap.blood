@@ -3,13 +3,13 @@ namespace potion.snap
 
 /// A scene can end in clicks and drags to make first: `table@120,205` or `board@400,130>700,130`.
 /// `table@~120,205` only moves the pointer there, and a `!` at the end keeps hold of what is dragged.
-pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> u8 needs { ui.WindowHost, potion.mac.Mac, std.sys.Stdio, std.sys.Clock } {
+pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> u8 needs { ui.WindowHost, potion.mac.Sys, potion.sums.Setter, potion.mac.Mac, std.sys.Stdio, std.sys.Clock } {
     let hold = told.ends_with("!")
     if hold { return run(told[..told.len() - 1], out, dark, own, net, true) }
     run(told, out, dark, own, net, false)
 }
 
-priv fn run(told: str, out: str, dark: bool, own: str, net: potion.sync.Net, hold: bool) -> u8 needs { ui.WindowHost, potion.mac.Mac, std.sys.Stdio, std.sys.Clock } {
+priv fn run(told: str, out: str, dark: bool, own: str, net: potion.sync.Net, hold: bool) -> u8 needs { ui.WindowHost, potion.mac.Sys, potion.sums.Setter, potion.mac.Mac, std.sys.Stdio, std.sys.Clock } {
     let mark = (try told.find("@")).ok() ?? told.len()
     let scene = told[..mark].clone()
     let taps: Vec<(f32, f32)> = []
@@ -51,6 +51,7 @@ priv fn run(told: str, out: str, dark: bool, own: str, net: potion.sync.Net, hol
                 }
                 r.invalidate_all()
             }
+            potion.sums(mut s, mut r)
             if turns > last_turn {
                 r.with_window(ui.app.MAIN) { mut w => if !w.screenshot(out) { std.sys.Stdio.eprintln("no picture") } }
                 break
@@ -156,6 +157,14 @@ priv fn stage_page(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.ap
             if scene == "sum-panel" { s.scroll = 500.0; s.ask(potion.cmd.MATH, 18, s.ed.blocks[18].target.clone()) }
             if scene == "grip" { s.grip = .Some(5); s.drop = .Some(.Beside { near: 7, left: false, x: 600.0, y: 400.0, h: 40.0 }) }
             if scene == "turn" { let b = s.ed.blocks.len() - 1; s.caret_to(potion.doc.Pos { b, o: 7 }, false); s.scroll = 1200.0; s.arrange(); s.ed.newline(); s.type_text("/"); s.update_slash(); s.arrange() }
+        }
+        "sums" | "sums-panel" => {
+            potion.showcase.sign_in(mut s)
+            potion.showcase.open(mut s, "Every kind", potion.showcase.every())
+            potion.showcase.sums(mut s)
+            s.typing = true
+            s.ed.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 3, o: 14 }, caret: potion.doc.Pos { b: 3, o: 60 } })
+            if scene == "sums-panel" { s.ask(potion.cmd.MATH, 2, s.ed.blocks[2].target.clone()) }
         }
         "deep" => {
             // A page a long way in, for the path at the top.

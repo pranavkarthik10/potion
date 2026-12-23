@@ -798,13 +798,23 @@ priv fn between(x: str) -> str {
 
 pub fn sum_of(tex: str) -> str { "⁍\x01${potion.tex.plain(tex)}\x01[\"e\",${std.json.encode(tex.clone())}]" }
 
+/// The formula in what is kept of an equation, or nothing when it is something else.
+pub fn tex_in(kept: str) -> str {
+    if !kept.starts_with("⁍") { return "" }
+    let at = (try std.text.rfind(kept, "\x01")).ok() ?? 0
+    // Comments and colours are kept in the same list.
+    let all = "[${kept[at + 1..]}]"
+    let tex: str = ""
+    let _: Option<()> = try each_mark(all, { m => if m.starts_with("[\"e\"") { let got: Option<str> = try formula(m.clone()); tex = got ?? "" } })
+    tex
+}
+
 /// The formula of the equation at `p`, or nothing if it isn't one.
 pub fn Editor.sum_at(e: Editor, p: Pos) -> Option<str> {
     let x = e.blocks[p.b].span_before(p.o + 1).extra
     if x == 0 || !e.links[x - 1].starts_with("⁍") { return .None }
-    let at = (try std.text.rfind(e.links[x - 1], "\x01")).ok() ?? 0
-    let got: Option<str> = try formula(e.links[x - 1][at + 1..].clone())
-    got
+    let tex = tex_in(e.links[x - 1])
+    if tex == "" { .None } else { .Some(move tex) }
 }
 
 priv fn formula(mark: str) -> str fails { std.json.Bad } { std.json.Cursor.new(mark).index(1)?.as_str()? }

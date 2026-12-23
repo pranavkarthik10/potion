@@ -33,6 +33,7 @@ pub layer Wire: potion.mac.Mac needs { std.sys.Fs } {
     fn notion_reply() -> Option<str> { .None }
     fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
     fn pdf(_html: str, _path: str) -> bool { false }
+    fn sum(_tex: str, _display: bool) -> str { "" }
     fn live(_keys: str) {}
     fn pick(_pictures: bool, _many: bool) -> str { "" }
     fn paste_files() -> str { "" }

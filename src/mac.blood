@@ -28,6 +28,7 @@ pub extern service Sys {
     fn pic_take() -> i32 = "rn_pic_take"
     fn trace(label: [u8]) = "rn_trace"
     fn pdf(html: [u8], path: [u8]) -> i32 = "rn_pdf"
+    fn math_svg(tex: [u8], display: i32) -> i32 = "rn_math_svg"
     fn live(keys: [u8]) = "rn_live"
     fn pick(pictures: i32, many: i32) -> i32 = "rn_pick"
     fn paste_files() -> i32 = "rn_paste_files"
@@ -79,6 +80,8 @@ pub service Mac {
     fn pic_next() -> Option<Pic>
     /// Prints a web page to a file. `notion_reply` tells how it went, as `around printed`.
     fn pdf(html: str, path: str) -> bool
+    /// An equation as an SVG drawing, or nothing when it can't be set.
+    fn sum(tex: str, display: bool) -> str
     /// Which records to hear about when they change, as `key version` lines. `notion_reply` gives the news as `live`.
     fn live(keys: str)
     /// Files someone picks, or has copied. Each is one line, as `potion.sync.files_in` reads it.
@@ -111,6 +114,9 @@ priv fn result() -> str needs { Sys } {
     let _ = Sys.result(mut out.slice_mut(0, n))
     std.text.from_utf8_lossy(out)
 }
+
+/// The same, as it is.
+pub fn taken_bytes() -> Vec<u8> needs { Sys } { bytes() }
 
 priv fn bytes() -> Vec<u8> needs { Sys } {
     let none: Vec<u8> = []
@@ -162,6 +168,7 @@ pub layer Mac.Live: Mac needs { Sys } {
     fn store(what: str, sql: str, a: str, b: str, c: str) -> Option<str> { if Sys.store(what, sql, a, b, c) == 1 { .Some(result()) } else { .None } }
     fn pic(url: str, key: str, max: f32, crop: f32, at: f32) { Sys.pic(url, key, max, crop, at) }
     fn pdf(html: str, path: str) -> bool { Sys.pdf(html, path) == 1 }
+    fn sum(tex: str, display: bool) -> str { if Sys.math_svg(tex, if display { 1 } else { 0 }) == 1 { result() } else { "" } }
     fn live(keys: str) { Sys.live(keys) }
     fn pic_next() -> Option<Pic> {
         if Sys.pic_next() == 0 { return .None }
@@ -200,6 +207,7 @@ pub layer Mac.Absent: Mac {
     fn notion_reply() -> Option<str> { .None }
     fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
     fn pdf(_html: str, _path: str) -> bool { false }
+    fn sum(_tex: str, _display: bool) -> str { "" }
     fn live(_keys: str) {}
     fn pic_next() -> Option<Pic> { .None }
     fn pick(_pictures: bool, _many: bool) -> str { "" }

@@ -150,11 +150,13 @@ pub fn move_to(mut s: potion.app.State, to: potion.strip.Spot) needs { std.sys.F
     s.list()
 }
 
-pub fn web_page(s: potion.app.State, i: u64) -> str needs { std.sys.Fs } {
+pub fn web_page(s: potion.app.State, i: u64) -> str needs { potion.mac.Mac, std.sys.Fs } {
     let m = s.lib.notes[i]
     if m.table { return potion.html.table(s.lib.read_table(i) ?? potion.table.Table {}) }
     let p = s.lib.read_note(i) ?? potion.md.Parsed {}
-    potion.html.page(s.title_of(i), p.blocks, p.links, s.lib.live.get_view(m.id))
+    let sums = Map.new<str, str>()
+    for (tex, big) in potion.html.sums_of(p.blocks, p.links) { let k = potion.html.sum_key(tex, big); if !sums.contains(k) { let _ = sums.put(k, potion.mac.Mac.sum(tex, big)) } }
+    potion.html.page(s.title_of(i), p.blocks, p.links, s.lib.live.get_view(m.id), sums)
 }
 
 priv fn export(mut s: potion.app.State, i: u64, pdf: bool) needs { potion.mac.Mac, std.sys.Fs } {

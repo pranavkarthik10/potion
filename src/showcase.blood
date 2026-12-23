@@ -76,3 +76,40 @@ pub fn open(mut s: potion.app.State, title: str, blocks: [potion.doc.Block]) nee
     s.typing = true
     s.arrange()
 }
+
+/// A page of equations, on lines of their own and in text, where `¤` marks them.
+pub fn sums(mut s: potion.app.State) needs { potion.layout.Metrics } {
+    let e = potion.doc.Editor.new(sum_blocks(), [])
+    e.flat = false
+    for b in 0..e.blocks.len() {
+        if e.blocks[b].kind is .Math { continue }
+        while (try e.blocks[b].text.find("¤")).ok() is .Some(lo) {
+            let hi = (try e.blocks[b].text.find_from("¤", lo + 2)).ok() ?? lo
+            if hi == lo { break }
+            let tex = e.blocks[b].text[lo + 2..hi].clone()
+            e.put_token(b, lo, hi + 2, potion.doc.sum_of(tex), "")
+        }
+    }
+    e.sel = potion.doc.Sel.at(potion.doc.Pos { b: 0, o: 0 })
+    e.look = s.ed.look.clone()
+    s.ed = move e
+    s.lay = potion.layout.Layout {}
+    s.arrange()
+}
+
+priv fn sum_blocks() -> Vec<potion.doc.Block> {
+    let out: Vec<potion.doc.Block> = []
+    out.push(b(.Title, 0, "Notes on waves"))
+    out.push(b(.Body, 0, "The area under ¤e^{-x^2}¤ is ¤\\sqrt{\\pi}¤, which a table of ¤\\int f(x)\\,dx¤ won’t tell you. It comes from squaring it:"))
+    out.push(potion.doc.Block { kind: .Math, target: "\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}" })
+    out.push(b(.Bullet, 0, "A wave has a length ¤\\lambda = \\frac{h}{p}¤ and an energy ¤E = \\hbar\\omega¤, for every one of its ¤n¤ parts, however many of them there are in the box"))
+    out.push(b(.Todo, 0, "Check ¤\\displaystyle\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}¤ by hand"))
+    out.push(b(.H2, 0, "Heat, ¤\\partial_t u = \\alpha \\nabla^2 u¤"))
+    out.push(potion.doc.Block { kind: .Math, target: "\\begin{aligned} \\nabla \\cdot \\mathbf{E} &= \\frac{\\rho}{\\varepsilon_0} & \\nabla \\cdot \\mathbf{B} &= 0 \\\\ \\nabla \\times \\mathbf{E} &= -\\frac{\\partial \\mathbf{B}}{\\partial t} & \\nabla \\times \\mathbf{B} &= \\mu_0\\mathbf{J} + \\mu_0\\varepsilon_0\\frac{\\partial \\mathbf{E}}{\\partial t} \\end{aligned}" })
+    let red = potion.doc.Block { kind: .Math, target: "A = \\begin{bmatrix} a_{11} & \\cdots & a_{1n} \\\\ \\vdots & \\ddots & \\vdots \\\\ a_{m1} & \\cdots & a_{mn} \\end{bmatrix}" }
+    red.tone = "blue"
+    out.push(move red)
+    out.push(potion.doc.Block { kind: .Math, target: "\\unknown{x} + x^2" })
+    out.push(potion.doc.Block { kind: .Math })
+    out
+}

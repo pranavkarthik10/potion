@@ -107,7 +107,7 @@ priv fn render(t: str, deep: u64) -> str {
                 if !known { out.push(name) }
             }
         } else if c == '{' || c == '}' { i += 1 }
-        else if c == '~' { out.push(" "); i += 1 }
+        else if c == '~' || c == '\n' || c == '\r' { out.push(" "); i += 1 }
         else { let n = t.next_grapheme(i); out.push(t[i..n]); i = n }
     }
     out

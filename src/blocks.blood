@@ -56,7 +56,7 @@ pub fn State.grip_at(s: State, b: u64) -> (f32, f32) {
     let p = s.lay.blocks[b]
     let k = s.ed.blocks[b].kind
     let x = cx + sl.left - (if k is .Callout { potion.shape.BOX + (if s.ed.blocks[b].icon != "" { potion.shape.BOX_ICON } else { 0.0 }) } else { 0.0 })
-    let y = if k is .Box { 3.0 } else if k is .Divider { -4.0 } else if k is .Media { 6.0 } else if k is .Code { 8.0 } else { p.l.above + (p.l.line - GRIP_H) / 2.0 }
+    let y = if k is .Box { 3.0 } else if k is .Divider { -4.0 } else if k is .Media { 6.0 } else if k is .Code { 8.0 } else { p.first() + (p.l.line - GRIP_H) / 2.0 }
     (x - GRIP_W * 2.0 - 2.0, s.top_of(b) + y)
 }
 
@@ -349,7 +349,7 @@ pub fn State.token_at(s: State, p: potion.doc.Pos, x: f32, y: f32) -> Option<(u6
     let pl = s.lay.blocks[p.b]
     let py = y - s.top_of(p.b)
     for ln in pl.lines {
-        if py < ln.y || py >= ln.y + pl.l.line { continue }
+        if py < ln.top() || py >= ln.end(pl.l) { continue }
         for k in ln.from..ln.to {
             let f = pl.frags[k]
             if f.extra == 0 || x < cx + pl.x + f.x || x >= cx + pl.x + f.x + f.w { continue }

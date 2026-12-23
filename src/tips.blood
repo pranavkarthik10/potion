@@ -133,7 +133,7 @@ pub fn read(mut s: potion.app.State, x: f32, y: f32, mut c: ui.Cmds<potion.app.M
                 page = url[potion.md.PAGE_LINK.len()..].clone()
                 let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
                 let l = s.lay.blocks[b].l
-                for ln in s.lay.blocks[b].lines { if py >= s.lay.tops[b] + ln.y { at = ui.Rect.new(x - 20.0, s.lay.tops[b] + ln.y, 40.0, l.line) } }
+                for ln in s.lay.blocks[b].lines { if py >= s.lay.tops[b] + ln.top() { at = ui.Rect.new(x - 20.0, s.lay.tops[b] + ln.y, 40.0, l.line) } }
             }
         }
     }

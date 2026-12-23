@@ -6,6 +6,16 @@ priv const SOFT_LINE: f32 = 26.0
 
 // ---- blocks with no text of their own
 
+/// What is being typed in the panel, as it will look. Too large for the panel, it is drawn smaller.
+priv fn sum_shown(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, k: potion.app.Picker, w: f32) {
+    let want = potion.sums.want(k.f.text, potion.sums.PANEL, k.what == potion.cmd.MATH, p.ink.text)
+    let .Some(pic) = s.pics.get_view(want.key) else { write_mid(mut v, potion.tex.plain(k.f.text), 8.0, 0.0, w - 16.0, k.view_h(), p.ink.text, 18.0, potion.layout.FACE_SERIF); return }
+    let pw = pic.w / potion.sums.SCALE
+    let ph = pic.h / potion.sums.SCALE
+    let less = std.num.min(std.num.min((w - 16.0) / pw, k.view_h() / ph), 1.0)
+    picture(mut v, pic, (w - pw * less) / 2.0, (k.view_h() - ph * less) / 2.0, pw * less, ph * less, 0.0)
+}
+
 /// An equation on its own line.
 pub fn math(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u64, x: f32, top: f32, w: f32, on: bool) {
     let tex = s.ed.blocks[b].target.clone()
@@ -18,7 +28,13 @@ pub fn math(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u64,
         mark(mut v, "function", .Symbol, x + 10.0, top + h / 2.0 - 11.0, 22.0, p.ink.soft)
         return
     }
-    write_mid(mut v, potion.tex.plain(tex), x, top, w, h, p.ink.text, 19.0, potion.layout.FACE_SERIF)
+    let pl = s.lay.blocks[b]
+    let ink = potion.sums.tone(s.ed.blocks[b], p.ink, p.dark)
+    if !pl.has_sums { write_mid(mut v, potion.tex.plain(tex), x, top, w, h, ink, 19.0, potion.layout.FACE_SERIF); return }
+    let want = potion.sums.of_block(s, b, p.ink)
+    let .Some(pic) = s.pics.get_view(want.key) else { return }
+    let pad = potion.sums.PAD
+    sum_at(s, mut v, want, x + (w - pic.w / potion.sums.SCALE) / 2.0 + pad, top + (h - pic.h / potion.sums.SCALE) / 2.0 + pad)
 }
 
 /// The page's headings, each a link to its place.
@@ -263,7 +279,7 @@ pub fn asks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, k: poti
                 v.spacer("sp", .Fill, .Fill)
             }
             if k.sums() {
-                v.stack("shown", ui.Box { w: .Fill, h: .Fixed(k.view_h()) }) { mut v => write_mid(mut v, potion.tex.plain(k.f.text), 8.0, 0.0, w - 16.0, k.view_h(), p.ink.text, 18.0, potion.layout.FACE_SERIF); v.spacer("sp", .Fill, .Fill) }
+                v.stack("shown", ui.Box { w: .Fill, h: .Fixed(k.view_h()) }) { mut v => sum_shown(s, p, mut v, k, w); v.spacer("sp", .Fill, .Fill) }
             } else if k.lists() {
                 let clip = v.style(ui.Style { clip_children: true })
                 v.stack("found", ui.Box { w: .Fill, h: .Fixed(k.view_h()), style: clip }) { mut v => found_list(p, mut v, k); v.spacer("sp", .Fill, .Fill) }

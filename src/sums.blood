@@ -1,0 +1,109 @@
+/// Equations as pictures: which ones are on screen, in what size and colour, and what they are called among the
+/// other pictures. `mac/math.m` sets and draws them. One it can't read is shown as plain characters by `tex.blood`.
+namespace potion.sums
+
+/// Pixels to a point, and points left around an equation for what leans out of it.
+pub const SCALE: f32 = 2.0
+pub const PAD: f32 = 3.0
+/// The size in the panel an equation is typed in.
+pub const PANEL: f32 = 18.0
+/// How many are drawn at once. More never fit on a screen, and they share their room with the pictures.
+priv const MOST: u64 = 150
+
+pub struct Want { pub key: str, pub tex: str, pub pt: f32, pub display: bool, pub rgba: u32 }
+
+pub extern service Setter {
+    fn size(tex: [u8], pt: f32, display: i32, mut out: [u8]) -> i32 = "rn_math_size"
+    fn draw(tex: [u8], pt: f32, display: i32, rgba: u32, scale: f32, pad: f32) -> i32 = "rn_math_draw"
+}
+
+/// The room an equation takes, or nothing when it can't be set.
+pub fn measure(tex: [u8], pt: f32, display: bool) -> potion.layout.Sum needs { Setter } {
+    let raw = Vec.filled<u8>(12, 0)
+    if Setter.size(tex, pt, if display { 1 } else { 0 }, mut raw.slice_mut(0, 12)) == 0 { return potion.layout.Sum {} }
+    let v: Vec<f32> = []
+    for i in 0..3u64 {
+        let n: u32 = 0
+        for k in 0..4u64 { n = n | (raw[i * 4 + k].to_u32() << (k * 8).to_u32()) }
+        v.push(f32.from_bits(n))
+    }
+    potion.layout.Sum { w: v[0], up: v[1], down: v[2] }
+}
+
+priv fn channel(x: f32) -> u32 {
+    let v = std.num.clamp(x, 0.0, 1.0)
+    let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * std.f32.pow(v, 1.0 / 2.4) - 0.055 }
+    std.f32.round(s * 255.0).to_u32()
+}
+
+/// A colour as the Mac takes it, a byte each for red, green, blue and how solid it is.
+pub fn rgba(c: ui.Color) -> u32 { (channel(c.r) << 24) | (channel(c.g) << 16) | (channel(c.b) << 8) | std.f32.round(std.num.clamp(c.a, 0.0, 1.0) * 255.0).to_u32() }
+
+pub fn want(tex: str, pt: f32, display: bool, c: ui.Color) -> Want {
+    let ink = rgba(c)
+    Want { key: "sum:${if display { "d" } else { "t" }}$pt:$ink:$tex", tex: tex.clone(), pt, display, rgba: ink }
+}
+
+/// The colour of a block's words.
+pub fn tone(b: potion.doc.Block, ink: potion.theme.Ink, dark: bool) -> ui.Color {
+    if b.kind is .Todo && b.done { ink.soft } else if !b.tone.ends_with("_background") { potion.theme.named(dark, b.tone) ?? ink.text } else { ink.text }
+}
+
+/// The colour of one run in it.
+pub fn shade(e: potion.doc.Editor, f: potion.layout.Frag, tone: ui.Color, dark: bool) -> ui.Color {
+    let c = tone
+    if f.extra != 0 { let hue = potion.view.hue_in(e.links[f.extra.to_u64() - 1]); if !hue.ends_with("_background") { c = potion.theme.named(dark, hue) ?? c } }
+    if f.link != 0 && !e.links[f.link.to_u64() - 1].starts_with(potion.md.PAGE_LINK) { c = c.with_alpha(0.72) }
+    c
+}
+
+/// The equation a run of block `b` stands for.
+pub fn of_frag(s: potion.app.State, b: u64, f: potion.layout.Frag, tone: ui.Color) -> Want {
+    want(potion.doc.tex_in(s.ed.links[f.extra.to_u64() - 1]), potion.layout.sum_pt(s.lay.blocks[b].l, f.marks), false, shade(s.ed, f, tone, s.dark))
+}
+
+/// The equation that is block `b`.
+pub fn of_block(s: potion.app.State, b: u64, ink: potion.theme.Ink) -> Want { want(s.ed.blocks[b].target, s.lay.blocks[b].sum_pt, true, tone(s.ed.blocks[b], ink, s.dark)) }
+
+/// The equations on screen or about to be.
+pub fn wanted(s: potion.app.State) -> Vec<Want> {
+    let out: Vec<Want> = []
+    let ink = potion.theme.ink(s.dark)
+    if s.picker is .Some(k) { if k.sums() && k.f.text.trim() != "" { out.push(want(k.f.text, PANEL, k.what == potion.cmd.MATH, ink.text)) } }
+    if s.open == "" || s.is_table() || s.lay.blocks.len() != s.ed.blocks.len() { return out }
+    let room = s.body_h()
+    for b in 0..s.ed.blocks.len() {
+        let p = s.lay.blocks[b]
+        if p.hidden || !p.has_sums { continue }
+        let top = s.top_of(b)
+        if top + p.h < 0.0 - room / 2.0 || top > room * 1.5 { continue }
+        if s.ed.blocks[b].kind is .Math { out.push(of_block(s, b, ink)) } else {
+            let t = tone(s.ed.blocks[b], ink, s.dark)
+            for f in p.frags { if f.sum { out.push(of_frag(s, b, f, t)) } }
+        }
+        if out.len() >= MOST { break }
+    }
+    out
+}
+
+/// Those of them that have no picture yet, drawn.
+pub fn drawn(mut s: potion.app.State) -> Vec<potion.mac.Pic> needs { potion.mac.Sys, Setter } {
+    let out: Vec<potion.mac.Pic> = []
+    for w in wanted(s) {
+        if s.pics.lookup(w.key) is .Some(p) {
+            s.pics_tick += 1
+            let q = p.clone()
+            q.used = s.pics_tick
+            let _ = s.pics.put(w.key.clone(), move q)
+            continue
+        }
+        let wide = Setter.draw(w.tex, w.pt, if w.display { 1 } else { 0 }, w.rgba, SCALE, PAD)
+        if wide <= 0 { continue }
+        let px = potion.mac.taken_bytes()
+        let row = wide.to_u64()
+        let rows = px.len() / (row * 4)
+        if out.any({ p => p.key == w.key }) { continue }
+        out.push(potion.mac.Pic { key: w.key.clone(), w: row, h: rows, px })
+    }
+    out
+}

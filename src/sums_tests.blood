@@ -1,0 +1,135 @@
+namespace potion.sums_tests
+
+/// Characters as wide as half their size, and every equation 40 wide: a fraction is tall, and one with
+/// `bad` in it can't be set.
+priv layer potion.layout.Metrics.Sums: potion.layout.Metrics {
+    fn width(text: [u8], pt: f32, face: u8) -> f32 {
+        let _ = face
+        let n: u64 = 0
+        for b in text { if (b & 0xc0) != 0x80 { n += 1 } }
+        n.to_f32() * pt * 0.5
+    }
+    fn sum(tex: [u8], pt: f32, display: bool) -> potion.layout.Sum {
+        let t = std.text.from_utf8_lossy(tex)
+        if t.contains("bad") { return potion.layout.Sum {} }
+        let w: f32 = if t.contains("wide") { pt * 60.0 } else { 40.0 }
+        if t.contains("frac") || display { potion.layout.Sum { w, up: 30.0, down: 20.0 } } else { potion.layout.Sum { w, up: 10.0, down: 3.0 } }
+    }
+}
+
+/// A page with one paragraph, in which `tex` stands at byte `at`, and a line after it.
+priv fn page(text: str, at: u64, tex: str, width: f32) -> (potion.doc.Editor, potion.layout.Layout) needs { potion.layout.Metrics } {
+    let e = potion.doc.Editor.new([potion.doc.Block.plain(.Title, "T"), potion.doc.Block.plain(.Bullet, text), potion.doc.Block.plain(.Body, "after")], [])
+    e.flat = false
+    e.put_token(1, at, at, potion.doc.sum_of(tex), "")
+    let lay = potion.layout.Layout {}
+    potion.layout.update(mut lay, e, width)
+    (e, lay)
+}
+
+test "a tall equation gets a taller line, and what is beside it goes along" {
+    provide { potion.layout.Metrics.Sums } {
+        let (_e, low) = page("so  it is", 3, "x", 600.0)
+        let (_f, tall) = page("so  it is", 3, "\\frac{a}{b}", 600.0)
+        let a = low.blocks[1]
+        let b = tall.blocks[1]
+        assert a.has_sums && a.first() == a.l.above && a.h == a.l.above + a.l.line + a.l.below
+        assert b.first() > a.first() && b.h > a.h
+        assert b.h >= 50.0 && tall.tops[2] == tall.tops[1] + b.h
+        // The whole equation is inside its line.
+        let ln = b.lines[0]
+        let base = ln.y + potion.layout.base_of(b.l)
+        assert base - 30.0 >= ln.top() && base + 20.0 <= ln.end(b.l)
+    }
+}
+
+test "an equation is never split over two lines" (seed: u64, mut random: std.Tape) {
+    provide { potion.layout.Metrics.Sums } {
+        let words: [str; 5] = ["a ", "bcd ", "longerword ", "é ", "x"]
+        let text: str = ""
+        for _ in 0..random.pick(12) + 1 { text.push(words[random.pick(5)]) }
+        let at: u64 = 0
+        for _ in 0..random.pick(12) { at = text.next_grapheme(std.num.min(at, text.len())); if at >= text.len() { at = text.len(); break } }
+        let (e, lay) = page(text, at, "a + b + \\frac{c}{d} + e", 60.0 + random.pick(200).to_f32())
+        let p = lay.blocks[1]
+        let n: u64 = 0
+        let end: u64 = 0
+        for f in p.frags {
+            assert f.lo == end
+            end = f.hi
+            if f.sum { n += 1; assert f.w == 40.0 && e.blocks[1].text[f.lo..f.hi] == potion.tex.plain("a + b + \\frac{c}{d} + e") }
+        }
+        assert n == 1 && end == e.blocks[1].text.len()
+        // Lines follow each other without lying over one another.
+        for i in 1..p.lines.len() { assert p.lines[i].top() >= p.lines[i - 1].end(p.l) - 0.01 }
+    }
+}
+
+test "a click goes before or after an equation, and the caret is drawn there" {
+    provide { potion.layout.Metrics.Sums } {
+        let (e, lay) = page("so it", 3, "\\frac{a}{b}", 600.0)
+        let p = lay.blocks[1]
+        let .Some(i) = p.frags.find_index({ f => f.sum }) else { assert false; return }
+        let f = p.frags[i]
+        let y = lay.tops[1] + p.lines[0].top() + 1.0
+        let a = potion.layout.hit(lay, e, p.x + f.x + 5.0, y)
+        let z = potion.layout.hit(lay, e, p.x + f.x + 35.0, y)
+        assert a == (potion.doc.Pos { b: 1, o: f.lo }) && z == (potion.doc.Pos { b: 1, o: f.hi })
+        assert potion.layout.x_of(lay, e, a, 0) == p.x + f.x
+        assert potion.layout.x_of(lay, e, z, 0) == p.x + f.x + 40.0
+    }
+}
+
+test "what can't be set is shown as characters" {
+    provide { potion.layout.Metrics.Sums } {
+        let (_e, lay) = page("so it", 3, "\\bad{x}^2", 600.0)
+        assert !lay.blocks[1].has_sums && !lay.blocks[1].frags.any({ f => f.sum })
+    }
+}
+
+test "an equation wider than the page is made smaller" {
+    provide { potion.layout.Metrics.Sums } {
+        let e = potion.doc.Editor.new([potion.doc.Block.plain(.Title, "T"), potion.doc.Block { kind: .Math, target: "wide" }, potion.doc.Block { kind: .Math, target: "x" }, potion.doc.Block { kind: .Math }], [])
+        let lay = potion.layout.Layout {}
+        potion.layout.update(mut lay, e, 540.0)
+        assert lay.blocks[1].has_sums && lay.blocks[1].sum_pt * 60.0 <= 540.5 && lay.blocks[1].sum_pt > 8.0
+        assert lay.blocks[2].sum_pt == lay.blocks[2].l.pt && lay.blocks[2].h >= 50.0
+        assert !lay.blocks[3].has_sums && lay.blocks[3].h == lay.blocks[3].l.above + lay.blocks[3].l.line + lay.blocks[3].l.below
+    }
+}
+
+test "the formula is found among a colour and comments" {
+    assert potion.doc.tex_in(potion.doc.sum_of("\\frac{a}{b}")) == "\\frac{a}{b}"
+    assert potion.doc.tex_in("⁍\x01x\x01[\"h\",\"red\"],[\"e\",\"x^2\"],[\"m\",\"id\"]") == "x^2"
+    assert potion.doc.tex_in("⁍\x01x\x01[\"e\",\"x^2\"],[\"h\",\"red\"]") == "x^2"
+    assert potion.doc.tex_in("‣\x01@Bo\x01[\"u\",\"1\"]") == "" && potion.doc.tex_in("") == ""
+}
+
+test "a web page gets drawings, or the words when there are none" {
+    provide { potion.layout.Metrics.Sums } {
+        let (e, _lay) = page("so it", 3, "x<y", 600.0)
+        let all = e.blocks.clone()
+        all.push(potion.doc.Block { kind: .Math, target: "z^2" })
+        assert potion.html.sums_of(all, e.links) == [("x<y", false), ("z^2", true)]
+        let sums = Map.new<str, str>()
+        let _ = sums.put(potion.html.sum_key("x<y", false), "<svg>one</svg>")
+        let h = potion.html.page("T", all, e.links, .None, sums)
+        assert h.contains("so <span role=\"img\" aria-label=\"x&lt;y\"><svg>one</svg></span>it") && h.contains("<p class=\"math\">z^2</p>")
+    }
+}
+
+test "a colour is told to the Mac as it is seen" {
+    assert potion.sums.rgba(ui.Color.from_rgb(0x337ea9, 1.0)) == 0x337ea9ff
+    assert potion.sums.rgba(ui.Color.from_rgb(0xffffff, 0.0)) == 0xffffff00
+}
+
+test "the Mac's own engine sets formulas, and says when it can't" {
+    provide { potion.sums.Setter } {
+        let x = potion.sums.measure("x", 20.0, false)
+        let frac = potion.sums.measure("\\frac{x}{y}", 20.0, true)
+        assert x.w > 5.0 && x.w < 20.0 && x.up > 5.0 && frac.up > x.up && frac.down > x.down
+        assert potion.sums.measure("\\sum_{i=1}^n x_i", 20.0, true).up > potion.sums.measure("\\sum_{i=1}^n x_i", 20.0, false).up
+        for good in ["\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}", "\\left(\\frac12\\right]", "\\text{if $$x$$}", "\\newcommand{\\v}[1]{\\mathbf{#1}}\\v{x}", "\\not=", "x''_i", "\\sqrt[3]{x}"] { let w = potion.sums.measure(good, 20.0, true).w; assert w > 0.0 }
+        for bad in ["", "\\frac{a}", "{", "}", "x^a^b", "\\nothing", "\\left(x", "a & b", "\\begin{matrix}a", "\\def\\a{\\a}\\a", "\\"] { let w = potion.sums.measure(bad, 20.0, true).w; assert w == 0.0 }
+    }
+}

@@ -37,13 +37,34 @@ priv fn pic_goes(url: str) -> str {
     ""
 }
 
-priv fn words(b: potion.doc.Block, links: [str]) -> str {
+/// What an equation is called among those drawn for a page.
+pub fn sum_key(tex: str, display: bool) -> str { "${if display { "d" } else { "t" }}$tex" }
+
+/// The equations in a page: each formula, and whether it stands on its own line.
+pub fn sums_of(blocks: [potion.doc.Block], links: [str]) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    for b in blocks {
+        if b.kind is .Math { if b.target != "" { out.push((b.target.clone(), true)) }; continue }
+        for sp in b.spans { if sp.solo && sp.extra > 0 && sp.extra.to_u64() <= links.len() { let tex = potion.doc.tex_in(links[sp.extra.to_u64() - 1]); if tex != "" { out.push((tex, false)) } } }
+    }
+    out
+}
+
+/// A drawn equation, which still says what it is to someone who can't see it.
+priv fn drawn(sums: Map<str, str>, tex: str, display: bool) -> Option<str> {
+    let .Some(svg) = sums.get_view(sum_key(tex, display)) else { return .None }
+    if svg == "" { return .None }
+    .Some("<span role=\"img\" aria-label=\"${safe(tex)}\">$svg</span>")
+}
+
+priv fn words(b: potion.doc.Block, links: [str], sums: Map<str, str>) -> str {
     let out: str = ""
     let at: u64 = 0
     for sp in b.spans {
         let end = std.num.min(at + sp.len, b.text.len())
         let t = broken(b.text[at..end].clone())
         at = end
+        if sp.solo && sp.extra > 0 && sp.extra.to_u64() <= links.len() { t = drawn(sums, potion.doc.tex_in(links[sp.extra.to_u64() - 1]), false) ?? t }
         if sp.marks & potion.doc.CODE != 0 { t = "<code>$t</code>" }
         if sp.marks & potion.doc.BOLD != 0 { t = "<strong>$t</strong>" }
         if sp.marks & potion.doc.ITALIC != 0 { t = "<em>$t</em>" }
@@ -59,7 +80,7 @@ priv fn words(b: potion.doc.Block, links: [str]) -> str {
 priv fn list_of(k: potion.doc.Kind) -> str { match k { .Bullet => "ul", .Todo => "ul class=\"todo\"", .Number => "ol", _ => "" } }
 priv fn shut(tag: str) -> str { if tag == "details" { "</details>" } else if tag == "div" { "</div>" } else if tag.starts_with("ul") { "</li></ul>" } else { "</li></ol>" } }
 
-pub fn page(title: str, blocks: [potion.doc.Block], links: [str], item: Option<view potion.notion.Item>) -> str {
+pub fn page(title: str, blocks: [potion.doc.Block], links: [str], item: Option<view potion.notion.Item>, sums: Map<str, str>) -> str {
     let out: str = ""
     // The lists that are open, each with the depth it is at.
     let open: Vec<(str, u64)> = []
@@ -74,7 +95,7 @@ pub fn page(title: str, blocks: [potion.doc.Block], links: [str], item: Option<v
             if !open.is_empty() && open[open.len() - 1].1 == b.indent { out.push("</li>") } else { out.push("<$tag>"); open.push((tag.clone(), b.indent)) }
             out.push("<li>")
         }
-        let t = words(b, links)
+        let t = words(b, links, sums)
         match b.kind {
             .Title => out.push("<h1 class=\"title\">$t</h1>")
             .Toggle | .H1 | .H2 | .H3 if b.folds() => {
@@ -90,7 +111,7 @@ pub fn page(title: str, blocks: [potion.doc.Block], links: [str], item: Option<v
             }
             .Columns => { out.push("<div class=\"cols\">"); open.push(("div", b.indent)) }
             .Column | .Box | .Group | .Ref => { out.push("<div>"); open.push(("div", b.indent)) }
-            .Math => out.push("<p class=\"math\">${broken(b.target)}</p>")
+            .Math => out.push("<p class=\"math\">${drawn(sums, b.target, true) ?? broken(b.target)}</p>")
             // The page is all there, so it needs no list of its headings, nor the way to it.
             .Toc | .Crumb => {}
             .H1 => out.push("<h1>$t</h1>")

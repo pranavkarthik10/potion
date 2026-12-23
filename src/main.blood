@@ -1,13 +1,14 @@
 namespace potion
 
 /// Asks the Mac how wide text is.
-priv layer potion.layout.Metrics.Live(host: u64): potion.layout.Metrics needs { ui.WindowHost } {
+priv layer potion.layout.Metrics.Live(host: u64): potion.layout.Metrics needs { ui.WindowHost, potion.sums.Setter } {
     fn width(text: [u8], pt: f32, face: u8) -> f32 { ui.WindowHost.measure_text(host, text, pt, face.to_u64(), "") }
+    fn sum(tex: [u8], pt: f32, display: bool) -> potion.layout.Sum { potion.sums.measure(tex, pt, display) }
 }
 
 /// Handles one message, measuring text for the window it is in.
 pub fn act(mut s: potion.app.State, move m: potion.app.Msg, mut c: ui.Cmds<potion.app.Msg>)
-    needs { ui.WindowHost, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    needs { ui.WindowHost, potion.sums.Setter, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     provide { potion.layout.Metrics.Live(s.host) } { potion.app.on(mut s, move m, mut c) }
 }
 
@@ -44,7 +45,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
         let _ = try std.sys.Fs.write_atomic(args[2], said)
         return 0
     }
-    if snap { return provide { ui.WindowHost, potion.mac.Mac.Absent } { potion.snap.take(args[1], args[2], args.len() > 3, own, s.net) } }
+    if snap { return provide { ui.WindowHost, potion.mac.Sys, potion.sums.Setter, potion.mac.Mac.Absent } { potion.snap.take(args[1], args[2], args.len() > 3, own, s.net) } }
     let first = !((try std.sys.Fs.exists(home)) is .Ok(true))
     // What is in it is nobody else's on this Mac.
     if first { let _ = try std.sys.Fs.create_dir_mode(home, 448) }
@@ -56,7 +57,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
             return 1
         }
     }
-    provide { ui.WindowHost, potion.mac.Sys, potion.mac.Mac.Live } {
+    provide { ui.WindowHost, potion.mac.Sys, potion.sums.Setter, potion.mac.Mac.Live } {
         if first && !((try std.sys.Fs.exists(s.notion_db)) is .Ok(true)) { potion.welcome.write(mut s) }
         s.say_unreadable()
         // Timing opens every page, and must neither send nor fetch anything.
@@ -73,7 +74,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
     0
 }
 
-priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.mac.Sys, potion.sums.Setter, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     let r = ui.app.Runner.open<ui.app.Main, potion.app.Msg>()
     defer r.close()
     fonts(mut r)
@@ -117,21 +118,12 @@ priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.
             let drop = std.mem.take(mut s.pics_drop)
             r.with_window(ui.app.MAIN) { mut w => for old in drop { w.release_image(old) } }
         }
-        // Pictures that have arrived go to the window, which hands back what to draw them by.
+        // Pictures that have arrived.
         loop {
             let .Some(p) = potion.mac.Mac.pic_next() else { break }
-            if p.w == 0 || p.px.len() != p.w * p.h * 4 { continue }
-            s.make_pic_room(p.key, p.px.len(), potion.app.MAX_PICS, potion.app.MAX_PIC_BYTES)
-            let drop = std.mem.take(mut s.pics_drop)
-            let id = ui.ImageId.none()
-            r.with_window(ui.app.MAIN) { mut w =>
-                for old in drop { w.release_image(old) }
-                id = w.upload_image(p.px, p.w, p.h)
-            }
-            if id.is_none() { continue }
-            s.put_pic(p.key, id, p.w.to_f32(), p.h.to_f32(), p.px.len())
-            r.invalidate_all()
+            put_up(mut s, mut r, p)
         }
+        sums(mut s, mut r)
         let at = provide { potion.layout.Metrics.Live(s.host) } { caret_rect(s) }
         let cursor = s.cursor
         let theirs = s.finding || !(s.around.field is .None)
@@ -142,6 +134,26 @@ priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.
         }
     }
     s.leave()
+}
+
+/// Draws the equations that have come on screen.
+pub fn sums(mut s: potion.app.State, mut r: ui.app.Runner<ui.app.Main, potion.app.Msg>) needs { ui.WindowHost, potion.mac.Sys, potion.sums.Setter } {
+    for p in potion.sums.drawn(mut s) { put_up(mut s, mut r, p) }
+}
+
+/// Gives a picture to the window, which hands back what to draw it by.
+priv fn put_up(mut s: potion.app.State, mut r: ui.app.Runner<ui.app.Main, potion.app.Msg>, p: potion.mac.Pic) needs { ui.WindowHost } {
+    if p.w == 0 || p.px.len() != p.w * p.h * 4 { return }
+    s.make_pic_room(p.key, p.px.len(), potion.app.MAX_PICS, potion.app.MAX_PIC_BYTES)
+    let drop = std.mem.take(mut s.pics_drop)
+    let id = ui.ImageId.none()
+    r.with_window(ui.app.MAIN) { mut w =>
+        for old in drop { w.release_image(old) }
+        id = w.upload_image(p.px, p.w, p.h)
+    }
+    if id.is_none() { return }
+    s.put_pic(p.key, id, p.w.to_f32(), p.h.to_f32(), p.px.len())
+    r.invalidate_all()
 }
 
 priv fn shell(s: potion.app.State, pipe: i32, timed: bool, mut sh: ui.app.Shell<ui.app.Main, potion.app.Msg>) {
@@ -201,6 +213,6 @@ pub fn sweep_pastes(tmp: str, kept: [potion.sync.Upload]) needs { std.sys.Fs } {
     }
 }
 
-pub fn staged(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { ui.WindowHost, potion.mac.Mac, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn staged(mut s: potion.app.State, scene: str, mut c: ui.Cmds<potion.app.Msg>) needs { ui.WindowHost, potion.sums.Setter, potion.mac.Mac, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     provide { potion.layout.Metrics.Live(s.host) } { potion.snap.stage(mut s, scene, mut c) }
 }

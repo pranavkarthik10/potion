@@ -187,7 +187,7 @@ test "links to a page are found through whatever they sit in" {
 
 test "a page as HTML nests its lists and lets nothing run" {
     let p = potion.md.read("# A <b> & c\n- one\n    - two\n- three\n1. first\n- [x] done\n> said\n```\na < b\n```\n[x](javascript:alert(1)) and [y](https://a.b/?q=1&r=2)\n---", .Note)
-    let h = potion.html.page("A", p.blocks, p.links, .None)
+    let h = potion.html.page("A", p.blocks, p.links, .None, Map.new())
     assert h.contains("<h1 class=\"title\">A &lt;b&gt; &amp; c</h1>")
     assert h.contains("<ul><li>one\n<ul><li>two\n</li></ul></li><li>three\n</li></ul><ol><li>first\n</li></ol><ul class=\"todo\"><li><input type=\"checkbox\" disabled checked>")
     assert h.contains("<pre><code>a &lt; b</code></pre>") && h.contains("<blockquote>said</blockquote>") && h.contains("<hr>")
@@ -217,7 +217,7 @@ test "exported HTML only embeds HTTPS images and Notion picture paths" {
         pic_block("/image/../api/v3/getSpaces", "DotDot"),
         pic_block("//evil.example/x.png", "Proto")
     ]
-    let h = potion.html.page("Pics", blocks, [], .Some(item))
+    let h = potion.html.page("Pics", blocks, [], .Some(item), Map.new())
     assert h.contains("<img src=\"https://www.notion.so/image/attachment")
     assert h.contains("<img src=\"https://www.notion.so/images/page-cover/a.png\"")
     assert h.contains("<img src=\"https://www.notion.so/icons/doc.svg\"")

@@ -42,9 +42,9 @@ Shorter is better. Measured on one Mac, an M5 Pro, on December 23, 2026, against
   <img alt="A database in Potion shown as a board" src="docs/board-light.png" width="860">
 </picture>
 
-Some things aren't there: Notion AI, Notion's Home, making new buttons, and moving a page's cover. Equations
-are shown as plain characters. Potion shows or leaves alone what it can't edit, and **Open in Notion** in the
-`…` menu takes you there.
+Some things aren't there: Notion AI, Notion's Home, making new buttons, and moving a page's cover. An
+equation with a command Potion doesn't know, or in a table's cell, is shown as plain characters. Potion
+shows or leaves alone what it can't edit, and **Open in Notion** in the `…` menu takes you there.
 
 ## Build
 

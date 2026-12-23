@@ -14,7 +14,15 @@ pub struct Set { pub font: u8 = 0, pub small: bool = false }
 
 pub fn Set.of(k: potion.notion.Looks) -> Set { Set { font: if k.font == "serif" { FACE_SERIF } else if k.font == "mono" { FACE_FIXED } else { 0 }, small: k.small } }
 
-pub service Metrics { fn width(text: [u8], pt: f32, face: u8) -> f32 }
+/// The room an equation takes: how wide it is, and how far it goes above and below its baseline.
+@derive(Copy)
+pub struct Sum { pub w: f32 = 0.0, pub up: f32 = 0.0, pub down: f32 = 0.0 }
+
+pub service Metrics {
+    fn width(text: [u8], pt: f32, face: u8) -> f32
+    /// No width when it can't be set, and is to be shown as plain characters.
+    fn sum(tex: [u8], pt: f32, display: bool) -> Sum
+}
 
 /// Every character is half its point size wide.
 pub layer Metrics.Fixed: Metrics {
@@ -23,6 +31,7 @@ pub layer Metrics.Fixed: Metrics {
         for b in text { if (b & 0xc0) != 0x80 { n += 1 } }
         n.to_f32() * pt * 0.5
     }
+    fn sum(_tex: [u8], _pt: f32, _display: bool) -> Sum { Sum {} }
 }
 
 /// How a kind of block is set.
@@ -82,10 +91,16 @@ pub fn face_of(l: Look, marks: u8) -> (u8, f32) {
 
 /// One run of text in one style on one line. `x` is from the block's text edge.
 @derive(Copy)
-pub struct Frag { pub lo: u64, pub hi: u64, pub x: f32, pub w: f32, pub marks: u8, pub link: u32, pub extra: u32 = 0 }
+pub struct Frag { pub lo: u64, pub hi: u64, pub x: f32, pub w: f32, pub marks: u8, pub link: u32, pub extra: u32 = 0,
+    /// An equation, drawn as a picture that goes `up` above the baseline.
+    pub sum: bool = false, pub up: f32 = 0.0 }
 
+/// `y` is the top of its words. A tall equation takes room `over` and `under` them.
 @derive(Copy)
-pub struct Line { pub lo: u64, pub hi: u64, pub y: f32, pub from: u64, pub to: u64 }
+pub struct Line { pub lo: u64, pub hi: u64, pub y: f32, pub from: u64, pub to: u64, pub over: f32 = 0.0, pub under: f32 = 0.0 }
+
+pub fn Line.top(n: Line) -> f32 { n.y - n.over }
+pub fn Line.end(n: Line, l: Look) -> f32 { n.y + l.line + n.under }
 
 pub struct Placed {
     pub rev: u64 = 0
@@ -102,7 +117,38 @@ pub struct Placed {
     pub h: f32 = 0.0
     pub lines: Vec<Line> = []
     pub frags: Vec<Frag> = []
+    /// Has equations that are drawn, and the size of the one that is the whole block.
+    pub has_sums: bool = false
+    pub sum_pt: f32 = 0.0
 }
+
+/// Where its first line of words starts, which marks beside it go by.
+pub fn Placed.first(p: Placed) -> f32 { if p.lines.is_empty() { p.l.above } else { p.lines[0].y } }
+
+/// An equation in a line of text, and its place in the text.
+@derive(Copy)
+priv struct Inline { lo: u64, hi: u64, sum: Sum }
+
+/// How large an equation is in text with these marks, so that its letters are as high as those around it.
+pub fn sum_pt(l: Look, marks: u8) -> f32 { let (_face, pt) = face_of(l, marks); pt * 1.1 }
+
+/// From the top of a line's words down to what they stand on.
+pub fn base_of(l: Look) -> f32 { l.line / 2.0 + l.pt * 0.265 }
+
+priv fn sums_in(b: potion.doc.Block, links: [str], l: Look) -> Vec<Inline> needs { Metrics } {
+    let out: Vec<Inline> = []
+    let at: u64 = 0
+    for s in b.spans {
+        if s.solo && s.extra != 0 && s.extra.to_u64() <= links.len() && links[s.extra.to_u64() - 1].starts_with("⁍") {
+            let sum = Metrics.sum(potion.doc.tex_in(links[s.extra.to_u64() - 1]), sum_pt(l, s.marks), false)
+            if sum.w > 0.0 { out.push(Inline { lo: at, hi: at + s.len, sum }) }
+        }
+        at += s.len
+    }
+    out
+}
+
+priv fn sum_from(sums: [Inline], a: u64) -> Option<Inline> { for i in sums { if i.lo == a { return .Some(i) } }; .None }
 
 /// Where a block goes: the room it has, and what is around it.
 @derive(Copy)
@@ -132,13 +178,14 @@ pub struct Layout {
     pub height: f32 = 0.0
 }
 
-priv fn width_of(b: potion.doc.Block, l: Look, lo: u64, hi: u64) -> f32 needs { Metrics } {
+priv fn width_of(b: potion.doc.Block, l: Look, sums: [Inline], lo: u64, hi: u64) -> f32 needs { Metrics } {
     let w: f32 = 0.0
     let at: u64 = 0
     for s in b.spans {
         let a = std.num.max(at, lo)
         let z = std.num.min(at + s.len, hi)
         if a < z {
+            if s.solo { if sum_from(sums, at) is .Some(i) { if a == i.lo { w += i.sum.w }; at += s.len; if at >= hi { break }; continue } }
             let (face, pt) = face_of(l, s.marks)
             w += Metrics.width(b.text[a..z], pt, face)
         }
@@ -148,14 +195,25 @@ priv fn width_of(b: potion.doc.Block, l: Look, lo: u64, hi: u64) -> f32 needs { 
     w
 }
 
-priv fn close_line(mut p: Placed, b: potion.doc.Block, l: Look, lo: u64, hi: u64) needs { Metrics } {
+priv fn close_line(mut p: Placed, b: potion.doc.Block, l: Look, sums: [Inline], lo: u64, hi: u64) needs { Metrics } {
     let from = p.frags.len()
     let x: f32 = 0.0
     let at: u64 = 0
+    let over: f32 = 0.0
+    let under: f32 = 0.0
+    let base = base_of(l)
     for s in b.spans {
         let a = std.num.max(at, lo)
         let z = std.num.min(at + s.len, hi)
         if a < z {
+            if s.solo { if sum_from(sums, a) is .Some(i) {
+                p.frags.push(Frag { lo: a, hi: z, x, w: i.sum.w, marks: s.marks, link: s.link, extra: s.extra, sum: true, up: i.sum.up })
+                over = std.num.max(over, i.sum.up + 2.0 - base)
+                under = std.num.max(under, i.sum.down + 2.0 - (l.line - base))
+                x += i.sum.w
+                at += s.len
+                continue
+            } }
             let (face, pt) = face_of(l, s.marks)
             let w = Metrics.width(b.text[a..z], pt, face)
             p.frags.push(Frag { lo: a, hi: z, x, w, marks: s.marks, link: s.link, extra: s.extra })
@@ -163,62 +221,82 @@ priv fn close_line(mut p: Placed, b: potion.doc.Block, l: Look, lo: u64, hi: u64
         }
         at += s.len
     }
-    let y = l.above + p.lines.len().to_f32() * l.line
-    p.lines.push(Line { lo, hi, y, from, to: p.frags.len() })
+    over = std.f32.ceil(over)
+    let y = (if p.lines.is_empty() { l.above } else { p.lines[p.lines.len() - 1].end(l) }) + over
+    p.lines.push(Line { lo, hi, y, from, to: p.frags.len(), over, under: std.f32.ceil(under) })
 }
 
-/// The end of the word at `i` and the end of the spaces after it.
-priv fn next_break(t: str, i: u64, end: u64) -> (u64, u64) {
+/// The end of the word at `i` and the end of the spaces after it. An equation is one word, or part of one.
+priv fn next_break(t: str, sums: [Inline], i: u64, end: u64) -> (u64, u64) {
     let w = i
-    while w < end && t.byte(w) != ' ' { w += 1 }
+    while w < end {
+        if !sums.is_empty() { if sum_from(sums, w) is .Some(k) { w = std.num.max(k.hi, w + 1); continue } }
+        if t.byte(w) == ' ' { break }
+        w += 1
+    }
+    w = std.num.min(w, end)
     let s = w
     while s < end && t.byte(s) == ' ' { s += 1 }
     (w, s)
 }
 
-pub fn place(b: potion.doc.Block, width: f32) -> Placed needs { Metrics } { place_in(b, width, Set {}) }
-
-pub fn place_in(b: potion.doc.Block, width: f32, set: Set) -> Placed needs { Metrics } {
+pub fn place_in(b: potion.doc.Block, links: [str], width: f32, set: Set) -> Placed needs { Metrics } {
     let l = look_in(b.kind, set)
     let p = Placed { rev: b.rev, width, kind: b.kind, l, x: l.inset }
     let room = std.num.max(width - p.x - (if b.kind is .Code { l.inset } else { 0.0 }), 40.0)
+    if b.kind is .Math { place_sum(mut p, b, l, room); return p }
+    let sums = sums_in(b, links, l)
+    p.has_sums = !sums.is_empty()
     let n = b.text.len()
     let start: u64 = 0
     loop {
         // One hard line at a time; only code has more than one.
         let end = (try b.text.find_from("\n", start)).ok() ?? n
-        if width_of(b, l, start, end) <= room {
-            close_line(mut p, b, l, start, end)
+        if width_of(b, l, sums, start, end) <= room {
+            close_line(mut p, b, l, sums, start, end)
         } else {
             let lo = start
             let i = start
             let x: f32 = 0.0
             while i < end {
-                let (word, next) = next_break(b.text, i, end)
-                let w = width_of(b, l, i, word)
-                if x + w > room && i > lo { close_line(mut p, b, l, lo, i); lo = i; x = 0.0 }
+                let (word, next) = next_break(b.text, sums, i, end)
+                let w = width_of(b, l, sums, i, word)
+                if x + w > room && i > lo { close_line(mut p, b, l, sums, lo, i); lo = i; x = 0.0 }
                 if w > room {
                     // A word wider than the page breaks wherever it has to.
                     while i < word {
-                        let g = std.num.min(b.text.next_grapheme(i), word)
-                        let gw = width_of(b, l, i, g)
-                        if x + gw > room && i > lo { close_line(mut p, b, l, lo, i); lo = i; x = 0.0 }
+                        let g = std.num.min(if sum_from(sums, i) is .Some(k) { std.num.max(k.hi, i + 1) } else { b.text.next_grapheme(i) }, word)
+                        let gw = width_of(b, l, sums, i, g)
+                        if x + gw > room && i > lo { close_line(mut p, b, l, sums, lo, i); lo = i; x = 0.0 }
                         x += gw
                         i = g
                     }
                 } else {
                     x += w
                 }
-                x += width_of(b, l, word, next)
+                x += width_of(b, l, sums, word, next)
                 i = next
             }
-            close_line(mut p, b, l, lo, end)
+            close_line(mut p, b, l, sums, lo, end)
         }
         if end >= n { break }
         start = end + 1
     }
-    p.h = l.above + p.lines.len().to_f32() * l.line + l.below
+    p.h = p.lines[p.lines.len() - 1].end(l) + l.below
     p
+}
+
+/// An equation on its own: as wide as it is, or smaller when the page is too narrow for it.
+priv fn place_sum(mut p: Placed, b: potion.doc.Block, l: Look, room: f32) needs { Metrics } {
+    p.lines.push(Line { lo: 0, hi: 0, y: l.above, from: 0, to: 0 })
+    p.h = l.above + l.line + l.below
+    if b.target.trim() == "" { return }
+    let sum = Metrics.sum(b.target, l.pt, true)
+    if sum.w <= 0.0 { return }
+    p.sum_pt = l.pt
+    if sum.w > room { p.sum_pt = std.num.max(l.pt * room / sum.w, 6.0); sum = Metrics.sum(b.target, p.sum_pt, true) }
+    p.has_sums = sum.w > 0.0
+    p.h = l.above + std.num.max(l.line, std.f32.ceil(sum.up + sum.down)) + l.below
 }
 
 /// Brings `lay` up to date with the note, measuring only the blocks that changed.
@@ -240,7 +318,7 @@ pub fn update_in(mut lay: Layout, e: potion.doc.Editor, width: f32, move slots: 
         let sl = slots[i]
         let was = seen.lookup(b.rev)
         let keep = match was { .Some(k) => as_was && old[k].width == sl.wide - sl.nudge && old[k].kind == b.kind, .None => false }
-        let p = if keep && was is .Some(k) { std.mem.take(mut old[k]) } else { place_in(b, sl.wide - sl.nudge, set) }
+        let p = if keep && was is .Some(k) { std.mem.take(mut old[k]) } else { place_in(b, e.links, sl.wide - sl.nudge, set) }
         p.x = sl.left + sl.nudge + p.l.inset
         p.left = sl.left
         p.hidden = sl.hidden || b.kind.is_hold()
@@ -314,6 +392,7 @@ pub fn x_of(lay: Layout, e: potion.doc.Editor, at: potion.doc.Pos, line: u64) ->
     for k in ln.from..ln.to {
         let f = p.frags[k]
         if at.o >= f.hi { x = p.x + f.x + f.w; continue }
+        if f.sum { x = p.x + f.x + (if at.o > f.lo { f.w } else { 0.0 }); break }
         if at.o > f.lo {
             let (face, pt) = face_of(l, f.marks)
             x = p.x + f.x + Metrics.width(e.blocks[at.b].text[f.lo..at.o], pt, face)
@@ -342,6 +421,7 @@ pub fn hit_line(lay: Layout, e: potion.doc.Editor, b: u64, line: u64, x: f32) ->
         let f = p.frags[k]
         if want >= f.x + f.w { continue }
         o = f.lo
+        if f.sum { if want >= f.x + f.w / 2.0 { o = f.hi }; break }
         let (face, pt) = face_of(l, f.marks)
         let left: f32 = 0.0
         while o < f.hi {
@@ -392,7 +472,7 @@ pub fn hit(lay: Layout, e: potion.doc.Editor, x: f32, y: f32) -> potion.doc.Pos 
     let b = block_at(lay, e, x, y)
     let p = lay.blocks[b]
     let i = p.lines.len() - 1
-    while i > 0 && lay.tops[b] + p.lines[i].y > y { i -= 1 }
+    while i > 0 && lay.tops[b] + p.lines[i].top() > y { i -= 1 }
     hit_line(lay, e, b, i, x)
 }
 

@@ -1376,7 +1376,8 @@ pub fn State.on_tick(s: State, x: f32, y: f32) -> Option<u64> {
     if py < 0.0 || py > s.lay.height { return .None }
     let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
     let p = s.lay.blocks[b]
-    if !(p.kind is .Todo) || py > s.lay.tops[b] + 26.0 { return .None }
+    let down = py - s.lay.tops[b] - (p.first() - p.l.above)
+    if !(p.kind is .Todo) || down < 0.0 || down > 26.0 { return .None }
     let edge = cx + p.x
     if x >= edge - 30.0 && x < edge - 3.0 { .Some(b) } else { .None }
 }
@@ -1423,7 +1424,7 @@ pub fn State.on_fold(s: State, x: f32, y: f32) -> Option<u64> {
     let b = potion.layout.block_at(s.lay, s.ed, x - cx, py)
     let p = s.lay.blocks[b]
     let l = p.l
-    let top = s.lay.tops[b] + l.above
+    let top = s.lay.tops[b] + p.first()
     if !s.is_fold(b) || py < top || py > top + l.line { return .None }
     if x >= cx + p.x - 28.0 && x < cx + p.x - 1.0 { .Some(b) } else { .None }
 }
@@ -1440,8 +1441,7 @@ pub fn State.on_link(s: State, x: f32, y: f32) -> str {
     let p = s.lay.blocks[b]
     let l = p.l
     for ln in p.lines {
-        let top = s.lay.tops[b] + ln.y
-        if py < top || py >= top + l.line { continue }
+        if py < s.lay.tops[b] + ln.top() || py >= s.lay.tops[b] + ln.end(l) { continue }
         for k in ln.from..ln.to {
             let f = p.frags[k]
             let at = cx + p.x + f.x
