@@ -234,8 +234,8 @@ pub fn command(mut s: potion.app.State, id: i32) -> bool needs { potion.mac.Mac,
     if id != potion.cmd.COPY && id != potion.cmd.CUT && id != potion.cmd.PASTE && id != potion.cmd.ALL { close(mut s); return false }
     let .Some(p) = std.mem.take(mut s.pop) else { return false }
     match id {
-        potion.cmd.COPY => potion.mac.Mac.copy(p.f.selected())
-        potion.cmd.CUT => { potion.mac.Mac.copy(p.f.selected()); p.f.insert("") }
+        potion.cmd.COPY => potion.mac.Mac.copy(p.f.selected().clone())
+        potion.cmd.CUT => { potion.mac.Mac.copy(p.f.selected().clone()); p.f.insert("") }
         potion.cmd.PASTE => if potion.mac.Mac.paste() is .Some(t) { p.f.insert(t) }
         _ => { p.f.go(0, false); let n = p.f.text.len(); p.f.go(n, true) }
     }

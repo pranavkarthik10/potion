@@ -1130,8 +1130,8 @@ pub fn type_in(mut f: potion.field.Field, ev: ui.InputEvent) -> Typed needs { po
             .Char { ch } if m.cmd => {
                 match ch {
                     'a' => { f.anchor = 0; f.caret = f.text.len() }
-                    'c' => potion.mac.Mac.copy(f.selected())
-                    'x' => { potion.mac.Mac.copy(f.selected()); f.insert("") }
+                    'c' => potion.mac.Mac.copy(f.selected().clone())
+                    'x' => { potion.mac.Mac.copy(f.selected().clone()); f.insert("") }
                     'v' => if potion.mac.Mac.paste() is .Some(t) { f.insert(t) }
                     _ => return .No
                 }

@@ -61,6 +61,9 @@ create table meta(k text primary key, v text)"
 
 // ---- what goes in
 
+/// The kinds of columns whose cells are words. The rest hold ticks, times and ids.
+priv const WORDY: str = "('title','text','select','multi_select','status','number','url','email','phone_number','file')"
+
 /// Keeps the records of an answer that are newer than what is here. `?1` is the answer.
 priv const TAKE: str = "
 create temp table if not exists ans(id text primary key, t text, v text);
@@ -77,7 +80,7 @@ update page set got=(select edited from rec where rec.id=page.id) where kind='pa
 delete from line where rec in (select id from ans);
 insert into line(rec,col,text) select a.id, p.key, replace((select group_concat(s.value->>0,'') from json_each(p.value) s),char(0x2023),'') from ans a join rec r on r.id=a.id, json_each(a.v,'$.properties') p left join col on r.within='collection' and col.coll=r.up and col.id=p.key
  where a.t='b' and not r.dead and not r.hide and json_type(a.v,'$.properties')='object' and p.type='array'
- and case when r.within='collection' then coalesce(col.kind,'text') in ('title','text','select','multi_select','status','number','url','email','phone_number','file') else r.kind='table_row' or p.key in ('title','caption','description') end;
+ and case when r.within='collection' then coalesce(col.kind,'text') in $WORDY else r.kind='table_row' or p.key in ('title','caption','description') end;
 insert into line(rec,col,text) select a.id, 'title', (select group_concat(s.value->>0,'') from json_each(a.v,'$.name') s) from ans a join rec r on r.id=a.id where a.t='c' and not r.dead;
 delete from line where rec in (select id from ans) and trim(coalesce(text,''))='';
 update line set low=nullif(fold(text),text) where rec in (select id from ans);
@@ -150,7 +153,7 @@ with hit as (select rec, col, text from line where instr(coalesce(low,text),fold
 select json_object('rec',hit.rec,'col',case when r.within='collection' and hit.col<>'title' then coalesce((select name from col where coll=r.up and id=hit.col),'') else '' end,'text',substr(hit.text,1,4000),'page',(
  with recursive at(id,n) as (select hit.rec,0 union all select x.up,n+1 from at join rec x on x.id=at.id where n<60 and not x.dead and not (x.t='c' or x.kind='page'))
  select x.id from at join rec x on x.id=at.id where (x.t='c' or x.kind='page') and not x.dead and not x.hide limit 1),'title',hit.col='title')
- from hit join rec r on r.id=hit.rec where not r.dead"
+ from hit join rec r on r.id=hit.rec where not r.dead and not exists(select 1 from col where r.within='collection' and coll=r.up and id=hit.col and kind not in $WORDY)"
 
 // ---- the file
 
@@ -173,6 +176,8 @@ pub fn ensure(mut s: potion.app.State) -> bool needs { potion.mac.Mac } {
     let whose = get("select v from meta where k='user'", "").trim()
     if whose != "" && whose != s.net.user { let _ = potion.mac.Mac.store("clear", "", "", "", "") }
     if whose != s.net.user { remember("user", s.net.user) }
+    // What was being fetched when the app went away is asked for again at once.
+    put("", "update page set wait=0 where tries<5", "", "", "")
     s.copy.paused = get("select v from meta where k='paused'", "").trim() == "yes"
     s.copy.sweep_at = number(get("select v from meta where k='swept'", "")).to_i64() * SECOND + SWEEP_EVERY * SECOND
     s.copy.wide = get("select v from meta where k='looked'", "").trim() == ""

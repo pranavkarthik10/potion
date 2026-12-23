@@ -394,7 +394,7 @@ priv fn Index.parent(ix: Index, i: u64) -> str {
 }
 
 /// The database a view block shows.
-priv fn Index.shown(ix: Index, r: Rec) -> str {
+fn Index.shown(ix: Index, r: Rec) -> str {
     if r.coll != "" { return r.coll.clone() }
     let c = std.json.Cursor.new(r.format)
     let p: Option<Option<std.json.Cursor>> = try c.opt_field("collection_pointer")
