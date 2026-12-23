@@ -588,7 +588,7 @@ static BOOL notion_host(NSString *h) {
     }
     NSUInteger turn = self.turn;
     [[self.session dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        NSInteger code = (!err && [resp isKindOfClass:NSHTTPURLResponse.class]) ? ((NSHTTPURLResponse *)resp).statusCode : 0;
         NSString *text = err ? err.localizedDescription : ([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"");
         on_main(^{
             // An answer to someone who has signed out is nobody's.
@@ -948,7 +948,7 @@ int32_t rn_put(const uint8_t *f, uint64_t fn, const uint8_t *u, uint64_t un, con
         NSString *tag = str(t, tn);
         [[NSURLSession.sharedSession uploadTaskWithRequest:r fromFile:file completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
             (void)data;
-            NSInteger code = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+            NSInteger code = (!err && [resp isKindOfClass:NSHTTPURLResponse.class]) ? ((NSHTTPURLResponse *)resp).statusCode : 0;
             on_main(^{
                 [g_notion.replies addObject:[NSString stringWithFormat:@"%@ %ld\n%@", tag, (long)code, err.localizedDescription ?: @""]];
                 wake();
