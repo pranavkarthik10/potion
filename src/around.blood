@@ -15,13 +15,14 @@ pub enum Msg {
     Talk { m: potion.talk.Msg }
     Bin { m: potion.bin.Msg }
     Page { m: potion.page.Msg }
+    Prefs { m: potion.settings.Msg }
     /// A click outside a panel, or Escape.
     Shut
 }
 
 /// Which text field has the keyboard.
 @derive(Copy, Eq)
-pub enum Field { None, Quick, Seek, Talk, Bin }
+pub enum Field { None, Quick, Seek, Talk, Bin, Prefs }
 impl std.Default for Field { fn default() -> Field { .None } }
 
 pub struct Around {
@@ -30,6 +31,10 @@ pub struct Around {
     pub seek: Option<potion.seek.Seek> = .None
     pub talk: potion.talk.Side = potion.talk.Side {}
     pub bin: Option<potion.bin.Panel> = .None
+    /// The settings panel, what was chosen in it, and who is in the workspace.
+    pub prefs: Option<potion.settings.Panel> = .None
+    pub kept: potion.settings.Kept = potion.settings.Kept {}
+    pub folk: potion.people.Folk = potion.people.Folk {}
     pub lately: potion.bin.Lately = potion.bin.Lately {}
     pub page: potion.page.Pages = potion.page.Pages {}
     /// Asked to move the open page, from a menu.
@@ -83,7 +88,7 @@ pub fn visit(mut s: potion.app.State, x: potion.strip.Spot, tab: bool, front: bo
 
 /// Shows the page the front tab was left at.
 pub fn begin(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
-    if s.open != "" || s.tabs.on >= s.tabs.all.len() { return }
+    if s.open != "" || potion.settings.begin(mut s) || s.tabs.on >= s.tabs.all.len() { return }
     let x = s.tabs.all[s.tabs.on].at.clone()
     if x.id == "" { return }
     // A page that can't be fetched, such as a note deleted from the folder, is no place to start.
@@ -117,6 +122,9 @@ priv fn ask_visits(mut s: potion.app.State) needs { potion.mac.Mac } {
 }
 
 pub fn shut(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    // A page picked for the settings goes back to them.
+    if s.around.prefs is .Some(_) && s.around.quick is .Some(_) { s.around.quick = .None; s.around.field = .Prefs; c.focus(ui.key("root").child("prefs").child("in").child("panel").child("page").child("sheet")); return }
+    potion.settings.shut(mut s)
     s.around.quick = .None
     s.around.bin = .None
     s.around.field = .None
@@ -129,6 +137,7 @@ priv fn choose(mut s: potion.app.State, i: u64, tab: bool, mut c: ui.Cmds<potion
     let .Some(p) = s.around.quick.clone() else { return }
     if i >= p.hits.len() { return }
     let x = p.hits[i].at.clone()
+    if p.what == .Start { potion.settings.set_start(mut s, "page", x); shut(mut s, mut c); return }
     if p.what == .Move {
         potion.quick.learn(mut s)
         s.around.quick = .None
@@ -222,6 +231,7 @@ pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) 
         .Talk { m } => potion.talk.on(mut s, move m, mut c)
         .Bin { m } => potion.bin.on(mut s, move m, mut c)
         .Page { m } => potion.page.on(mut s, move m, mut c)
+        .Prefs { m } => potion.settings.on(mut s, move m, mut c)
         .Shut => shut(mut s, mut c)
     }
 }
@@ -283,6 +293,9 @@ pub fn heard(mut s: potion.app.State, tag: str, code: str, body: str) needs { po
     else if tag.starts_with("copy ") || tag == "printed" || tag.starts_with("links ") || tag.starts_with("past ") || tag.starts_with("then ") { potion.page.heard(mut s, tag, good, body) }
     else if tag == "news" { potion.live.read(mut s, good, body) }
     else if tag.starts_with("check ") { potion.live.check(mut s, tag[6..].clone(), code, body) }
+    else if tag == "key" { potion.settings.heard(mut s, body) }
+    else if tag.starts_with("folk ") { potion.people.heard(mut s, tag[5..].clone(), good, body) }
+    else if tag.starts_with("faces ") { potion.people.faces(mut s, tag[6..].clone(), good, body) }
     else if tag == "bin" { potion.bin.heard(mut s, good, body) }
     else if tag.starts_with("back ") { potion.bin.back(mut s, tag[5..].clone(), good, body) }
     else if tag.starts_with("wiped ") { potion.bin.wiped(mut s, tag[6..].clone(), good) }
@@ -329,6 +342,13 @@ pub fn edit(mut s: potion.app.State, id: i32) -> bool needs { potion.mac.Mac, st
         if id == potion.cmd.CUT || id == potion.cmd.PASTE { potion.bin.typed(mut s) }
         return true
     }
+    if s.around.field == .Prefs {
+        let .Some(k) = s.around.prefs.clone() else { return false }
+        if !potion.settings.has_field(k.tab) || !edit_field(mut k.field, id) { return false }
+        k.scroll = 0.0
+        s.around.prefs = .Some(move k)
+        return true
+    }
     if s.around.field == .Talk { return edit_field(mut s.around.talk.field, id) }
     false
 }
@@ -361,6 +381,7 @@ pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>)
         else { let id = if potion.talk.shown(s, false).is_empty() { "" } else { potion.talk.shown(s, false)[0].id.clone() }; potion.talk.open(mut s, if more == "all" { "" } else { id }, mut c) }
         s.arrange()
     }
+    if what == "prefs" { potion.settings.stage(mut s, more, mut c) }
     if what == "bin" {
         // Any pages do for a picture of the Trash.
         potion.bin.open(mut s, mut c)

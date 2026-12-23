@@ -81,6 +81,9 @@ pub const HISTORY: i32 = 379
 pub const COMMENT: i32 = 370
 pub const COMMENTS: i32 = 371
 
+// 430 to 469: settings, templates and buttons.
+pub const SETTINGS: i32 = 430
+
 /// The kind of block a command makes, if it makes one.
 pub fn kind_of(c: i32) -> Option<potion.doc.Kind> {
     match c {
@@ -142,7 +145,9 @@ pub fn line(mut out: str, id: i32, flags: str, key: str, title: str, symbol: str
 
 /// The menu bar.
 pub fn bar() -> str {
-    let m: str = ">File\n"
+    let m: str = ">Potion\n"
+    line(mut m, SETTINGS, "", "c:,", "Settings…", "")
+    m.push("<\n>File\n")
     line(mut m, NEW, "", "c:n", "New Page", "")
     line(mut m, NEW_TABLE, "", "cs:n", "New Database", "")
     line(mut m, SUBPAGE, "", "co:n", "New Page Inside This One", "")
@@ -201,6 +206,8 @@ pub fn bar() -> str {
     line(mut m, OUTDENT, "", "", "Decrease Indent", "")
     line(mut m, UP, "", "c^:\u{f700}", "Move Up", "")
     line(mut m, DOWN, "", "c^:\u{f701}", "Move Down", "")
+    line(mut m, BLOCK_COPY, "", "c:d", "Duplicate Block", "")
+    line(mut m, BLOCK_MENU, "", "c:/", "Block Menu", "")
     m.push("<\n>View\n")
     line(mut m, SIDEBAR, "", "c^:s", "Show or Hide Sidebar", "")
     line(mut m, FIND, "", "co:f", "Search", "")
@@ -253,6 +260,8 @@ pub fn spaces_menu(names: [str], icons: [str], on: Option<u64>) -> str {
     }
     m.push("-\n")
     line(mut m, SPACE_ALL, if on is .None { "c" } else { "" }, "", "All workspaces", "")
+    m.push("-\n")
+    line(mut m, SETTINGS, "", "", "Settings", "gearshape")
     m
 }
 

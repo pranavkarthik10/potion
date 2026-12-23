@@ -1,0 +1,108 @@
+/// Who is in a workspace, only to be looked at. What Notion says about people, such as where to write
+/// to them, is kept in memory while the app runs and nowhere else.
+namespace potion.people
+
+pub struct Person { pub id: str = "", pub name: str = "", pub email: str = "", pub icon: str = "", pub role: str = "" }
+
+pub struct Folk {
+    pub space: str = ""
+    pub all: Vec<Person> = []
+    pub waiting: bool = false
+    pub failed: bool = false
+}
+
+pub fn role_name(role: str) -> str {
+    match role {
+        "owner" => "Workspace owner"
+        "membership_admin" => "Membership admin"
+        "member" => "Member"
+        "guest" | "page_guest" => "Guest"
+        "restricted_member" => "Restricted member"
+        _ => ""
+    }
+}
+
+/// Asks for the people of the workspace on show, or of the one last looked at.
+pub fn ask(mut s: potion.app.State) needs { potion.mac.Mac } {
+    let space = if s.around.folk.space != "" && s.net.spaces.contains(s.around.folk.space) { s.around.folk.space.clone() } else { potion.sync.home(s) }
+    ask_for(mut s, space)
+}
+
+pub fn ask_for(mut s: potion.app.State, space: str) needs { potion.mac.Mac } {
+    if !potion.sync.on(s) || space == "" { return }
+    // Those already known stay on show while they are asked for again.
+    if s.around.folk.space != space { s.around.folk = Folk { space: space.clone() } }
+    s.around.folk.failed = false
+    s.around.folk.waiting = s.around.folk.all.is_empty()
+    if !potion.mac.Mac.notion_post("getVisibleUsers", "{\"spaceId\":${std.json.encode(space.clone())}}", "around folk $space") { s.around.folk.waiting = false; s.around.folk.failed = true }
+}
+
+/// Who there is and what each may do. Their names come with a second answer.
+pub fn heard(mut s: potion.app.State, space: str, good: bool, body: str) needs { potion.mac.Mac } {
+    if space != s.around.folk.space { return }
+    let who: Option<Vec<Person>> = if good { try members(body) } else { .None }
+    let .Some(all) = who else { s.around.folk.waiting = false; s.around.folk.failed = s.around.folk.all.is_empty(); return }
+    let ask: str = ""
+    let kept: Vec<Person> = []
+    for x in all {
+        if ask != "" { ask.push(",") }
+        ask.push("{\"pointer\":{\"table\":\"notion_user\",\"id\":${std.json.encode(x.id.clone())}},\"version\":-1}")
+        let had = s.around.folk.all.find_index({ o => o.id == x.id })
+        kept.push(if had is .Some(i) { Person { role: x.role.clone(), ..s.around.folk.all[i].clone() } } else { x.clone() })
+    }
+    s.around.folk.all = move kept
+    if ask == "" { s.around.folk.waiting = false; return }
+    if !potion.mac.Mac.notion_post("syncRecordValues", "{\"requests\":[$ask]}", "around faces $space") { s.around.folk.waiting = false; s.around.folk.failed = true }
+}
+
+pub fn members(body: str) -> Vec<Person> fails { std.json.Bad } {
+    let out: Vec<Person> = []
+    let .Some(us) = std.json.Cursor.new(body).opt_field("users")? else { return out }
+    let each = us
+    while each.next_elem()? is .Some(u) {
+        let id = u.str_or("userId", "")?
+        if id != "" { out.push(Person { id: move id, role: u.str_or("membershipType", "")? }) }
+    }
+    out
+}
+
+pub fn faces(mut s: potion.app.State, space: str, good: bool, body: str) needs { potion.mac.Mac } {
+    if space != s.around.folk.space { return }
+    s.around.folk.waiting = false
+    let ok = good && name(mut s.around.folk.all, body)
+    if !ok { s.around.folk.failed = s.around.folk.all.all({ x => x.name == "" }); return }
+    // Someone who has never signed in has no name yet.
+    for x in mut s.around.folk.all { if x.name == "" { x.name = "No name" } }
+    s.around.folk.all.sort_by({ a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) })
+    for x in s.around.folk.all.clone() { s.ask_pic(x.icon, x.id, space, 96.0, 0.0, 0.0) }
+}
+
+/// Puts names, addresses and photos to people. False when the answer can't be read.
+pub fn name(mut all: Vec<Person>, body: str) -> bool { let done: Option<()> = try name_in(mut all, body); done is .Some(_) }
+
+priv fn name_in(mut all: Vec<Person>, body: str) fails { std.json.Bad } {
+    let .Some(map) = std.json.Cursor.new(body).opt_field("recordMap")? else { return }
+    let .Some(users) = map.opt_field("notion_user")? else { return }
+    while users.next_field()? is .Some(f) {
+        let id = f.key_str()?
+        let .Some(i) = all.find_index({ x => x.id == id }) else { continue }
+        let .Some(r) = f.value.opt_field("value")? else { continue }
+        if !(r.kind()? is .Object) { continue }
+        if r.opt_field("value")? is .Some(inner) { r = inner }
+        if !(r.kind()? is .Object) { continue }
+        all[i].name = r.str_or("name", "")?
+        all[i].email = r.str_or("email", "")?
+        all[i].icon = r.str_or("profile_photo", "")?
+    }
+}
+
+/// Those whose name or address has every word that was typed.
+pub fn Folk.find(f: Folk, typed: str) -> Vec<u64> {
+    let words = potion.quick.split(typed)
+    let out: Vec<u64> = []
+    for i in 0..f.all.len() {
+        let low = std.text.lower("${f.all[i].name} ${f.all[i].email} ${role_name(f.all[i].role)}")
+        if words.all({ w => low.contains(w) }) { out.push(i) }
+    }
+    out
+}

@@ -80,6 +80,7 @@ priv fn tab_marks(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, i
 
 /// What opens over the whole window. It has no width of its own, so it can sit first in the row.
 priv fn panels(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    if s.around.prefs is .Some(q) { settings(s, p, mut v, q) }
     if s.around.quick is .Some(q) { quick(s, p, mut v, q) }
     if s.around.bin is .Some(q) { bin(s, p, mut v, q) }
     if s.around.page.card && s.open != "" { page_card(s, p, mut v) }
@@ -114,7 +115,7 @@ priv fn quick(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: po
                 v.rect("r2", ui.Box { w: .Fill, h: .Fixed(1.0), style: line })
                 v.row("foot", ui.Box { h: .Fixed(potion.quick.FOOT), align: .Center, pad: ui.Insets.xy(14.0, 0.0), gap: 14.0 }) { mut v =>
                     label(mut v, "a", "↑↓  Select", .Hug, p.ink.soft, 12.0, ui.FACE_REGULAR)
-                    label(mut v, "b", if q.what == .Move { "↵  Move here" } else { "↵  Open" }, .Hug, p.ink.soft, 12.0, ui.FACE_REGULAR)
+                    label(mut v, "b", if q.what == .Move { "↵  Move here" } else if q.what == .Start { "↵  Open on start" } else { "↵  Open" }, .Hug, p.ink.soft, 12.0, ui.FACE_REGULAR)
                     if q.what == .Open { label(mut v, "c", "⌘↵  Open in new tab", .Hug, p.ink.soft, 12.0, ui.FACE_REGULAR) }
                     v.spacer("sp", .Fill, .Fixed(1.0))
                     if q.waiting { label(mut v, "d", "Searching Notion…", .Hug, p.ink.faint, 12.0, ui.FACE_REGULAR) }

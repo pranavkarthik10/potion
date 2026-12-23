@@ -34,6 +34,9 @@ pub extern service Sys {
     fn dropped() -> i32 = "rn_dropped"
     fn put(file: [u8], url: [u8], heads: [u8], tag: [u8]) -> i32 = "rn_put"
     fn pic_file(file: [u8], key: [u8], max: f32, crop: f32) = "rn_pic_file"
+    fn look(how: i32) = "rn_look"
+    fn keys(spec: [u8]) = "rn_keys"
+    fn listen(on: i32) = "rn_listen"
 }
 
 /// The rows of a query, one a line.
@@ -85,6 +88,12 @@ pub service Mac {
     fn put(file: str, url: str, heads: str, tag: str) -> bool
     /// The same as `pic`, for a file on this Mac.
     fn pic_file(file: str, key: str, max: f32, crop: f32)
+    /// Light with 1, dark with 2, and 0 to go with the Mac.
+    fn look(how: i32)
+    /// Gives the commands of the menu bar the keys in `menus`.
+    fn keys(menus: str)
+    /// Takes the next key pressed, whatever it would do. `notion_reply` gives it as `around key`.
+    fn listen(on: bool)
 }
 
 priv fn result() -> str needs { Sys } {
@@ -138,6 +147,9 @@ pub layer Mac.Live: Mac needs { Sys } {
     fn dropped() -> Option<str> { if Sys.dropped() == 1 { .Some(result()) } else { .None } }
     fn put(file: str, url: str, heads: str, tag: str) -> bool { Sys.put(file, url, heads, tag) == 1 }
     fn pic_file(file: str, key: str, max: f32, crop: f32) { Sys.pic_file(file, key, max, crop) }
+    fn look(how: i32) { Sys.look(how) }
+    fn keys(menus: str) { Sys.keys(menus) }
+    fn listen(on: bool) { Sys.listen(if on { 1 } else { 0 }) }
     fn pic(url: str, key: str, max: f32, crop: f32, at: f32) { Sys.pic(url, key, max, crop, at) }
     fn pdf(html: str, path: str) -> bool { Sys.pdf(html, path) == 1 }
     fn live(keys: str) { Sys.live(keys) }
@@ -185,4 +197,7 @@ pub layer Mac.Absent: Mac {
     fn dropped() -> Option<str> { .None }
     fn put(_file: str, _url: str, _heads: str, _tag: str) -> bool { false }
     fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
+    fn look(_how: i32) {}
+    fn keys(_menus: str) {}
+    fn listen(_on: bool) {}
 }

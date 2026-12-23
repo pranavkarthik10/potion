@@ -1,0 +1,174 @@
+/// How the settings look.
+namespace potion.view
+
+priv fn settings(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: potion.settings.Panel) {
+    let (x, y, w, h) = potion.settings.place(s)
+    v.stack("prefs", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+        let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, if p.dark { 0.55 } else { 0.32 })) })
+        v.stack("shade", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), style: shade }) { mut v =>
+            v.on_click(.Around { m: .Shut })
+            v.spacer("sp", .Fill, .Fill)
+        }
+        v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, bg: .Some(if p.dark { p.ink.side } else { p.ink.paper }), radius: 12.0, border_w: if p.dark { 1.0 } else { 0.0 }, border: .Some(p.ink.rule), shadow_blur: 44.0, shadow_dy: 16.0, shadow_alpha: 0.3, clip_children: true })
+            v.row("panel", ui.Box { w: .Fixed(w), h: .Fixed(h), style: st }) { mut v =>
+                settings_nav(s, p, mut v, q)
+                v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.row("head", ui.Box { h: .Fixed(potion.settings.HEAD), align: .Center, pad: ui.Insets { left: potion.settings.PAD, top: 10.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+                        label(mut v, "t", potion.settings.name_of(q.tab), .Fill, p.ink.text, 20.0, ui.FACE_SEMIBOLD)
+                        small(mut v, p, "x", "xmark", "Close", .Shut)
+                    }
+                    if potion.settings.has_field(q.tab) {
+                        v.row("find", ui.Box { h: .Fixed(potion.settings.FIND), align: .Center, pad: ui.Insets { left: potion.settings.PAD, top: 2.0, right: potion.settings.PAD, bottom: 0.0 } }) { mut v =>
+                            let field = v.style(ui.Style { bg: .Some(p.ink.well), border: .Some(p.ink.rule), radius: 7.0, color: .Some(if q.field.value == "" { p.ink.faint } else { p.ink.text }), caret_ink: .Some(p.ink.text), font: ui.Font.sized(14.0, ui.FACE_REGULAR), pad: ui.Insets.xy(9.0, 0.0) })
+                            v.text_field("q", if q.tab == .Keys { "Search shortcuts" } else { "Search people" }, q.field, ui.FieldSpec { h: .Fixed(30.0), style: field }, { move change => .Around { m: .Prefs { m: .Type { change: move change } } } })
+                        }
+                    }
+                    let clip = v.style(ui.Style { clip_children: true })
+                    v.stack("sheet", ui.Box { w: .Fill, h: .Fill, style: clip }) { mut v =>
+                        settings_page(s, p, mut v, q)
+                        v.spacer("sp", .Fill, .Fill)
+                    }
+                    v.on_input { move ev => .Send(.Around { m: .Prefs { m: .Sheet { ev: move ev } } }) }
+                }
+            }
+        }
+        v.key(.Escape, ui.Mods {}, .Around { m: .Shut })
+    }
+}
+
+priv fn settings_nav(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: potion.settings.Panel) {
+    let side = v.style(ui.Style { bg: .Some(if p.dark { p.ink.card } else { p.ink.side }) })
+    v.col("nav", ui.Box { w: .Fixed(potion.settings.NAV), h: .Fill, style: side, pad: ui.Insets { left: 8.0, top: 14.0, right: 8.0, bottom: 8.0 }, gap: 2.0 }) { mut v =>
+        nav_head(mut v, p, "h1", "Account")
+        let (name, icon) = potion.settings.me(s)
+        nav_row(s, p, mut v, "me", if name == "" { "My account" } else { name }, "person.crop.circle", icon, q.tab == .Account, .Account)
+        nav_row(s, p, mut v, "look", "Preferences", "slider.horizontal.3", "", q.tab == .Look, .Look)
+        nav_row(s, p, mut v, "keys", "Shortcuts", "command", "", q.tab == .Keys, .Keys)
+        v.spacer("g", .Fixed(1.0), .Fixed(12.0))
+        nav_head(mut v, p, "h2", "Workspace")
+        nav_row(s, p, mut v, "people", "People", "person.2", "", q.tab == .People, .People)
+    }
+}
+
+priv fn nav_head(mut v: ui.View<potion.app.Msg>, p: Pen, key: str, text: str) {
+    v.row(key, ui.Box { h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => label(mut v, "t", text, .Fill, p.ink.soft, 12.0, ui.FACE_MEDIUM) }
+}
+
+priv fn nav_row(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, key: str, text: str, symbol: str, icon: str, on: bool, tab: potion.settings.Tab) {
+    let st = v.style(ui.Style { radius: 6.0, bg: .Some(if on { p.ink.picked } else { ui.Color.clear() }), hover_bg: .Some(if on { p.ink.picked } else { p.ink.hover }), pressed_bg: .Some(p.ink.well) })
+    v.row(key, ui.Box { h: .Fixed(30.0), align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.on_click(.Around { m: .Prefs { m: .Go { tab } } })
+        v.describe(0, text)
+        v.stack("i", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+            if icon != "" && s.pics.get_view(icon) is .Some(pic) { picture(mut v, pic, 0.0, 0.0, 20.0, 20.0, 10.0) }
+            else { mark(mut v, symbol, .Symbol, 0.0, 0.0, 20.0, if on { p.ink.text } else { p.ink.soft }) }
+            v.spacer("sp", .Fill, .Fill)
+        }
+        gap(mut v, "g", 8.0)
+        label(mut v, "t", text, .Fill, if on { p.ink.text } else { p.ink.soft }, 14.0, ui.FACE_MEDIUM)
+    }
+}
+
+/// A photo in a circle, or the first letter of a name.
+priv fn face_mark(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, icon: str, x: f32, y: f32, size: f32) {
+    if s.pics.get_view(icon) is .Some(pic) { picture(mut v, pic, x, y, size, size, size / 2.0) }
+}
+priv fn letter(p: Pen, mut v: ui.View<potion.app.Msg>, name: str, x: f32, y: f32, size: f32) {
+    outline(mut v, x, y, size, size, p.ink.well, p.ink.rule, 1.0, size / 2.0)
+    if name != "" { write_mid(mut v, std.text.upper(name[..name.next_grapheme(0)]), x, y, size, size, p.ink.soft, size * 0.45, ui.FACE_MEDIUM) }
+}
+
+priv fn settings_page(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: potion.settings.Panel) {
+    let bits = potion.settings.page(s, q)
+    let view = potion.settings.sheet_h(s, q)
+    let w = potion.settings.sheet_w(s)
+    let pad = potion.settings.PAD
+    let over: Option<(u64, u64)> = if q.over is .Some((x, y)) { potion.settings.at(bits, x, y) } else { .None }
+    // Everything painted first, then pictures and symbols.
+    for i in 0..bits.len() {
+        let b = bits[i]
+        let y = b.y - q.scroll
+        if y + b.h < 0.0 { continue }
+        if y > view { break }
+        let on: Option<u64> = if over is .Some((k, n)) && k == i { .Some(n) } else { .None }
+        match b.kind {
+            .Head => {
+                write(mut v, b.text, pad, y, w - pad * 2.0, 30.0, p.ink.text, 14.0, ui.FACE_SEMIBOLD)
+                fill(mut v, pad, y + 36.0, w - pad * 2.0, 1.0, p.ink.rule, 0.0)
+            }
+            .Say => write(mut v, b.text, pad, y, w - pad * 2.0, b.h, p.ink.soft, 14.0, ui.FACE_REGULAR)
+            .Choice => {
+                if on is .Some(_) { let h = b.hots[0]; fill(mut v, h.x, y + h.y, h.w, h.h, p.ink.hover, 6.0) }
+                write(mut v, b.text, pad + 30.0, y, w - pad * 2.0 - 70.0, b.h, p.ink.text, 14.0, ui.FACE_REGULAR)
+                if !potion.emoji.any(b.icon) && b.icon == "" && !b.text.starts_with("All") { outline(mut v, pad, y + 9.0, 20.0, 20.0, p.ink.well, p.ink.rule, 1.0, 4.0); write_mid(mut v, b.text[..b.text.next_grapheme(0)], pad, y + 9.0, 20.0, 20.0, p.ink.soft, 12.0, ui.FACE_SEMIBOLD) }
+            }
+            .Me => {
+                if !s.pics.contains(b.icon) { letter(p, mut v, b.text, pad, y + 10.0, 56.0) }
+                write(mut v, b.text, pad + 74.0, y + 15.0, w - pad * 2.0 - 74.0, 24.0, p.ink.text, 16.0, ui.FACE_SEMIBOLD)
+                write(mut v, b.note, pad + 74.0, y + 38.0, w - pad * 2.0 - 74.0, 20.0, p.ink.soft, 13.0, ui.FACE_REGULAR)
+            }
+            .Person => {
+                if on is .None && q.over is .Some((_x, oy)) && oy >= b.y && oy < b.y + b.h { fill(mut v, pad - 8.0, y + 1.0, w - pad * 2.0 + 16.0, b.h - 2.0, p.ink.hover, 6.0) }
+                if !s.pics.contains(b.icon) { letter(p, mut v, b.text, pad, y + 10.0, 32.0) }
+                write(mut v, b.text, pad + 44.0, y + 6.0, w - pad * 2.0 - 210.0, 21.0, p.ink.text, 14.0, ui.FACE_MEDIUM)
+                write(mut v, b.note, pad + 44.0, y + 26.0, w - pad * 2.0 - 210.0, 18.0, p.ink.soft, 12.5, ui.FACE_REGULAR)
+                write_right(mut v, b.value, w - pad - 160.0, y, 160.0, b.h, p.ink.soft, 13.0, ui.FACE_REGULAR)
+            }
+            .Pick | .Words => {
+                let h = b.hots[0]
+                let two = b.note != ""
+                write(mut v, b.text, pad, y + (if two { 8.0 } else { 0.0 }), h.x - pad - 12.0, if two { 21.0 } else { b.h }, p.ink.text, 14.0, ui.FACE_REGULAR)
+                if two { write(mut v, b.note, pad, y + 28.0, h.x - pad - 12.0, 18.0, p.ink.soft, 12.5, ui.FACE_REGULAR) }
+                if b.kind == .Words { word_box(p, mut v, b.value, h, y, on == .Some(0)) }
+                else {
+                    if on is .Some(_) { fill(mut v, h.x, y + h.y, h.w, h.h, p.ink.hover, 6.0) }
+                    write_right(mut v, b.value, h.x + 8.0, y + h.y, h.w - 34.0, h.h, p.ink.text, 14.0, ui.FACE_REGULAR)
+                }
+            }
+            .Key => {
+                write(mut v, b.text, pad, y, w - pad * 2.0 - 300.0, 40.0, p.ink.text, 14.0, ui.FACE_REGULAR)
+                for n in 0..b.hots.len() {
+                    let h = b.hots[n]
+                    if h.act is .Record(_) {
+                        if b.on { outline(mut v, h.x, y + h.y, h.w, h.h, p.ink.paper, p.ink.accent, 2.0, 6.0); write_mid(mut v, "Press keys…", h.x, y + h.y, h.w, h.h, p.ink.soft, 13.0, ui.FACE_REGULAR) }
+                        else {
+                            outline(mut v, h.x, y + h.y, h.w, h.h, if on == .Some(n) { p.ink.hover } else { ui.Color.clear() }, p.ink.rule, 1.0, 6.0)
+                            write_mid(mut v, if b.value == "" { "Add" } else { b.value }, h.x, y + h.y, h.w, h.h, if b.value == "" { p.ink.faint } else { p.ink.text }, 13.5, ui.FACE_REGULAR)
+                        }
+                    }
+                    if h.act is .Reset(_) && on == .Some(n) { fill(mut v, h.x, y + h.y, h.w, h.h, p.ink.hover, 6.0); write_right(mut v, h.name, h.x - 128.0, y, 120.0, 40.0, p.ink.soft, 12.5, ui.FACE_REGULAR) }
+                    if h.act is .Take { word_box(p, mut v, "Use it here", h, y, on == .Some(n)) }
+                    if h.act is .Never { if on == .Some(n) { fill(mut v, h.x, y + h.y, h.w, h.h, p.ink.hover, 6.0) }; write_mid(mut v, "Cancel", h.x, y + h.y, h.w, h.h, p.ink.soft, 13.0, ui.FACE_MEDIUM) }
+                }
+                // One of the usual keys, which is the same in every text field.
+                if b.hots.is_empty() { write_mid(mut v, b.value, w - pad - 132.0, y, 132.0, 40.0, p.ink.faint, 13.5, ui.FACE_REGULAR) }
+                if b.note != "" { write(mut v, b.note, pad, y + 40.0, w - pad * 2.0 - 220.0, if b.h > 70.0 { 40.0 } else { 24.0 }, p.ink.mono, 13.0, ui.FACE_REGULAR) }
+            }
+        }
+    }
+    let whole = potion.settings.tall(bits)
+    if whole > view + 1.0 { let bar = std.num.max(view * view / whole, 30.0); fill(mut v, w - 9.0, (view - bar) * q.scroll / (whole - view), 5.0, bar, p.ink.faint.with_alpha(0.45), 2.5) }
+    for b in bits {
+        let y = b.y - q.scroll
+        if y + b.h < 0.0 { continue }
+        if y > view { break }
+        match b.kind {
+            .Choice => {
+                if b.icon != "" { glyph(s, p, mut v, b.icon, false, pad + 1.0, y + 10.0, 18.0) } else if b.text.starts_with("All") { mark(mut v, "square.stack.3d.up", .Symbol, pad + 1.0, y + 10.0, 18.0, p.ink.soft) }
+                if b.on { mark(mut v, "checkmark", .Symbol, w - pad - 22.0, y + 10.0, 18.0, p.ink.accent) }
+            }
+            .Me => face_mark(s, p, mut v, b.icon, pad, y + 10.0, 56.0)
+            .Person => face_mark(s, p, mut v, b.icon, pad, y + 10.0, 32.0)
+            .Pick => { let h = b.hots[0]; mark(mut v, "chevron.down", .Symbol, h.x + h.w - 22.0, y + h.y + 8.0, 14.0, p.ink.soft) }
+            .Key => for h in b.hots { if h.act is .Reset(_) { mark(mut v, "arrow.counterclockwise", .Symbol, h.x + 6.0, y + h.y + 6.0, 18.0, p.ink.soft) } }
+            _ => {}
+        }
+    }
+}
+
+/// A button with words and a line around it.
+priv fn word_box(p: Pen, mut v: ui.View<potion.app.Msg>, text: str, h: potion.settings.Hot, y: f32, over: bool) {
+    outline(mut v, h.x, y + h.y, h.w, h.h, if over { p.ink.hover } else { ui.Color.clear() }, p.ink.rule, 1.0, 6.0)
+    write_mid(mut v, text, h.x, y + h.y, h.w, h.h, p.ink.text, 13.5, ui.FACE_MEDIUM)
+}

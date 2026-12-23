@@ -1,0 +1,473 @@
+/// Settings: a panel over the window, laid out like Notion's. What is chosen belongs to this Mac and
+/// is kept beside the notes; nothing here changes the account.
+namespace potion.settings
+
+/// What was chosen. `look` is "light", "dark" or nothing for the Mac's own. `start` is "top" for the
+/// first page of the sidebar, "page" for the one in `page`, or nothing for where one left off.
+@derive(std.Json)
+pub struct Kept { pub look: str = "", pub start: str = "", pub page: potion.strip.Spot = potion.strip.Spot {}, pub keys: Vec<potion.keys.Key> = [] }
+
+@derive(Copy, Eq)
+pub enum Tab { Account, Look, Keys, People }
+impl std.Default for Tab { fn default() -> Tab { .Look } }
+
+/// What a click does.
+@derive(Eq)
+pub enum Act {
+    None
+    Look
+    Start
+    Space(str)
+    SignIn
+    SignOut
+    Record(i32)
+    Reset(i32)
+    ResetAll
+    Take
+    Never
+    Where
+    Again
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Head, Say, Pick, Choice, Me, Person, Key, Words }
+
+/// One line of a settings page. `hots` are the parts of it that can be clicked.
+pub struct Bit {
+    pub kind: Kind
+    pub y: f32 = 0.0
+    pub h: f32 = 0.0
+    pub text: str = ""
+    pub note: str = ""
+    pub value: str = ""
+    pub icon: str = ""
+    pub on: bool = false
+    pub hots: Vec<Hot> = []
+}
+/// `y` is from the top of its line.
+pub struct Hot { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub act: Act, pub name: str = "" }
+
+/// A key pressed for a command that another one has.
+pub struct Clash { pub key: str, pub other: str }
+
+pub struct Panel {
+    pub tab: Tab = .Look
+    pub field: ui.TextField = ui.TextField {}
+    pub scroll: f32 = 0.0
+    /// The pointer over the page, from its top left.
+    pub over: Option<(f32, f32)> = .None
+    /// The command waiting for a key, and what is wrong with the last one pressed.
+    pub record: i32 = 0
+    pub clash: Option<Clash> = .None
+    pub wrong: str = ""
+}
+
+pub enum Msg { Go { tab: Tab }, Type { change: ui.FieldChange }, Sheet { ev: ui.InputEvent } }
+
+priv fn file(s: potion.app.State) -> str { "${s.lib.root}/.settings.json" }
+
+/// Reads what was chosen before. Comes before the window, so that it opens in the right colours.
+pub fn wake(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(file(s))
+    if text is .Some(t) { if (try std.json.decode<Kept>(t)) is .Ok(k) { s.around.kept = k.clone() } }
+    potion.mac.Mac.look(look_number(s.around.kept.look))
+}
+
+priv fn look_number(look: str) -> i32 { if look == "light" { 1 } else if look == "dark" { 2 } else { 0 } }
+
+priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
+    if s.lib.root == "" { return }
+    if (try std.sys.Fs.write_atomic(file(s), std.json.encode(s.around.kept))) is .Err(e) { s.notice = "Couldn’t save your settings: ${e.kind}." }
+}
+
+/// Light, dark, or as the Mac is.
+pub fn set_look(mut s: potion.app.State, look: str) needs { potion.mac.Mac, std.sys.Fs } {
+    s.around.kept.look = look.clone()
+    potion.mac.Mac.look(look_number(look))
+    s.dark = if look == "" { potion.mac.Mac.dark() } else { look == "dark" }
+    keep(mut s)
+}
+
+pub fn set_start(mut s: potion.app.State, start: str, page: potion.strip.Spot) needs { std.sys.Fs } {
+    s.around.kept.start = start.clone()
+    s.around.kept.page = page.clone()
+    keep(mut s)
+}
+
+/// Gives a command another key, here and in the menus.
+pub fn set_key(mut s: potion.app.State, id: i32, key: str) needs { potion.mac.Mac, std.sys.Fs } {
+    potion.keys.put(mut s.around.kept.keys, id, key)
+    potion.mac.Mac.keys(potion.keys.bar(s.around.kept.keys))
+    keep(mut s)
+}
+
+pub fn reset_keys(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+    s.around.kept.keys = []
+    potion.mac.Mac.keys(potion.cmd.bar())
+    keep(mut s)
+}
+
+/// Opens the page to start with, when it isn't simply the last one. True when it did.
+pub fn begin(mut s: potion.app.State) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let k = s.around.kept.clone()
+    if k.start == "" { return false }
+    let x = if k.start == "page" { k.page.clone() } else if s.rows.find_index({ r => r.head == "" }) is .Some(i) { potion.strip.spot(s, s.lib.notes[s.rows[i].note].id) } else { potion.strip.Spot {} }
+    if x.id == "" || (s.lib.index(x.id) is .None && (x.block == "" || !potion.sync.on(s))) { return false }
+    potion.around.reach(mut s, x)
+    // Where one left off is still a step back.
+    s.show(x.id)
+    s.open == x.id
+}
+
+// ---- opening and closing
+
+pub fn open(mut s: potion.app.State, tab: Tab, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    potion.pop.close(mut s)
+    s.around.quick = .None
+    s.around.bin = .None
+    s.around.prefs = .Some(Panel {})
+    s.slash = .None
+    s.typing = false
+    s.finding = false
+    go(mut s, tab, mut c)
+}
+
+pub fn shut(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.around.prefs is .Some(p) { if p.record != 0 { potion.mac.Mac.listen(false) } }
+    s.around.prefs = .None
+}
+
+priv fn go(mut s: potion.app.State, tab: Tab, mut c: ui.Cmds<potion.app.Msg>) needs { potion.mac.Mac } {
+    let .Some(p) = s.around.prefs.clone() else { return }
+    if p.record != 0 { potion.mac.Mac.listen(false) }
+    let at = ui.key("root").child("prefs").child("in").child("panel").child("page")
+    s.around.prefs = .Some(Panel { tab })
+    s.around.field = .Prefs
+    if tab == .People { potion.people.ask(mut s) }
+    if has_field(tab) { c.focus(at.child("find").child("q")) } else { c.focus(at.child("sheet")) }
+}
+
+pub fn has_field(t: Tab) -> bool { t == .Keys || t == .People }
+
+pub fn name_of(t: Tab) -> str { match t { .Account => "My account", .Look => "Preferences", .Keys => "Shortcuts", .People => "People" } }
+
+// ---- where things are
+
+pub const NAV: f32 = 232.0
+pub const PAD: f32 = 44.0
+pub const HEAD: f32 = 68.0
+pub const FIND: f32 = 44.0
+pub const BUTTON: f32 = 30.0
+
+/// Left, top, width and height of the panel.
+pub fn place(s: potion.app.State) -> (f32, f32, f32, f32) {
+    let w = std.num.min(s.w - 72.0, 980.0)
+    let h = std.num.min(s.h - 72.0, 700.0)
+    ((s.w - w) / 2.0, (s.h - h) / 2.0, w, h)
+}
+
+/// Width of a page's lines, and height of the part that scrolls.
+pub fn sheet_w(s: potion.app.State) -> f32 { let (_x, _y, w, _h) = place(s); w - NAV }
+pub fn sheet_h(s: potion.app.State, p: Panel) -> f32 { let (_x, _y, _w, h) = place(s); h - HEAD - (if has_field(p.tab) { FIND } else { 0.0 }) }
+
+priv fn Bit.end(b: Bit) -> f32 { b.y + b.h }
+
+struct Page { bits: Vec<Bit> = [], y: f32 = 0.0, w: f32 = 0.0 }
+
+priv fn Page.add(mut g: Page, move b: Bit) { b.y = g.y; g.y += b.h; g.bits.push(move b) }
+priv fn Page.head(mut g: Page, text: str) { if !g.bits.is_empty() { g.y += 20.0 }; g.add(Bit { kind: .Head, h: 38.0, text: text.clone() }); g.y += 6.0 }
+priv fn Page.say(mut g: Page, text: str) { g.add(Bit { kind: .Say, h: 28.0, text: text.clone() }) }
+priv fn Page.button(g: Page, w: f32, act: Act) -> Hot { Hot { x: g.w - PAD - w, y: 0.0, w, h: BUTTON, act: act.clone() } }
+/// A setting with its value in a button on the right.
+priv fn Page.pick(mut g: Page, text: str, note: str, value: str, act: Act) {
+    let b = g.button(196.0, act)
+    b.y = 11.0
+    g.add(Bit { kind: .Pick, h: 56.0, text: text.clone(), note: note.clone(), value: value.clone(), hots: [move b] })
+}
+
+/// The lines of the page on show.
+pub fn page(s: potion.app.State, p: Panel) -> Vec<Bit> {
+    let g = Page { w: sheet_w(s), y: 4.0 }
+    match p.tab {
+        .Account => account(s, mut g)
+        .Look => look(s, mut g)
+        .Keys => keys(s, p, mut g)
+        .People => people(s, p, mut g)
+    }
+    g.bits
+}
+
+/// The name on the account, as far as it is known here.
+pub fn me(s: potion.app.State) -> (str, str) {
+    if s.net.user == "" { return ("", "") }
+    if s.net.people.find_index({ p => p.0 == s.net.user }) is .Some(i) { return (s.net.people[i].1.shown.clone(), s.net.people[i].1.icon.clone()) }
+    if s.around.folk.all.find_index({ x => x.id == s.net.user }) is .Some(i) { return (s.around.folk.all[i].name.clone(), s.around.folk.all[i].icon.clone()) }
+    ("", "")
+}
+
+priv fn account(s: potion.app.State, mut g: Page) {
+    let (name, icon) = me(s)
+    if !potion.sync.on(s) {
+        g.head("Notion")
+        let b = g.button(110.0, .SignIn)
+        b.y = 11.0
+        g.add(Bit { kind: .Words, h: 56.0, text: "Not signed in", note: "Pages you make stay on this Mac.", value: "Sign in", hots: [move b] })
+        return
+    }
+    g.head("Account")
+    g.add(Bit { kind: .Me, h: 76.0, text: if name == "" { "Signed in to Notion" } else { name }, note: "Your name and photo can be changed in Notion.", icon })
+    g.head("On this Mac")
+    let b = g.button(110.0, .SignOut)
+    b.y = 11.0
+    g.add(Bit { kind: .Words, h: 56.0, text: "Sign out of Notion", note: "Your pages can still be read here, but not changed.", value: "Sign out", hots: [move b] })
+}
+
+priv fn look(s: potion.app.State, mut g: Page) {
+    let k = s.around.kept
+    g.head("Appearance")
+    g.pick("Theme", "How Potion looks on this Mac.", look_name(k.look), .Look)
+    g.head("When Potion opens")
+    g.pick("Open on start", "The page you see first.", start_name(k), .Start)
+    if s.net.spaces.is_empty() { return }
+    g.head("Workspaces in the sidebar")
+    let on = potion.sync.shown(s)
+    for i in 0..s.net.spaces.len() {
+        let id = s.net.spaces[i].clone()
+        let name: str = if i < s.net.names.len() && s.net.names[i] != "" { s.net.names[i].clone() } else { "Notion" }
+        choice(mut g, name, if i < s.net.icons.len() { s.net.icons[i].clone() } else { "" }, on == id, .Space(id.clone()))
+    }
+    if s.net.spaces.len() > 1 { choice(mut g, "All workspaces", "", on == "", .Space(potion.sync.ALL)) }
+}
+
+priv fn choice(mut g: Page, name: str, icon: str, on: bool, act: Act) {
+    let w = g.w - PAD * 2.0 + 16.0
+    g.add(Bit { kind: .Choice, h: 38.0, text: name.clone(), icon: icon.clone(), on, hots: [Hot { x: PAD - 8.0, y: 1.0, w, h: 36.0, act: act.clone() }] })
+}
+
+pub fn look_name(look: str) -> str { if look == "light" { "Light" } else if look == "dark" { "Dark" } else { "Use system setting" } }
+pub fn start_name(k: Kept) -> str { if k.start == "top" { "Top page in sidebar" } else if k.start == "page" { if k.page.name == "" { "New page" } else { k.page.name.clone() } } else { "Last visited page" } }
+
+priv fn keys(s: potion.app.State, p: Panel, mut g: Page) {
+    let mine = s.around.kept.keys
+    let words = potion.quick.split(p.field.value)
+    let menu: str = ""
+    for l in potion.keys.all() {
+        let low = std.text.lower("${l.menu} ${l.name}")
+        let key = potion.keys.now(mine, l)
+        let shown = potion.keys.shown(key)
+        if !words.all({ w => low.contains(w) || std.text.lower(shown).contains(w) }) { continue }
+        if l.menu != menu { menu = l.menu.clone(); g.head(menu) }
+        let waits = p.record == l.id
+        let b = Bit { kind: .Key, h: 40.0, text: l.name.replace("…", ""), value: shown.clone(), on: waits }
+        if potion.keys.is_fixed(l.id) { g.add(move b); continue }
+        let at = g.button(132.0, .Record(l.id))
+        at.y = 5.0
+        at.name = "Change shortcut"
+        if potion.keys.changed(mine, l.id) { b.hots.push(Hot { x: at.x - 36.0, y: 5.0, w: BUTTON, h: BUTTON, act: .Reset(l.id), name: "Back to ${if l.first == "" { "none" } else { potion.keys.shown(l.first) }}" }) }
+        b.hots.push(move at)
+        if waits && p.clash is .Some(x) {
+            b.h = 84.0
+            b.note = "${potion.keys.shown(x.key)} is used for “${x.other}”."
+            let take = g.button(132.0, .Take)
+            take.y = 45.0
+            let never = Hot { x: take.x - 80.0, y: 45.0, w: 72.0, h: BUTTON, act: .Never }
+            b.hots.push(move take)
+            b.hots.push(move never)
+        } else if waits && p.wrong != "" { b.h = 68.0; b.note = p.wrong.clone() }
+        g.add(move b)
+    }
+    if g.bits.is_empty() { g.say("No results"); return }
+    if !mine.is_empty() {
+        g.y += 20.0
+        let b = g.button(132.0, .ResetAll)
+        b.y = 11.0
+        g.add(Bit { kind: .Words, h: 56.0, text: "Go back to the usual shortcuts", note: "${mine.len()} changed", value: "Reset all", hots: [move b] })
+    }
+}
+
+priv fn people(s: potion.app.State, p: Panel, mut g: Page) {
+    let f = s.around.folk
+    if !potion.sync.on(s) { g.say("Sign in to Notion to see who is in your workspace."); return }
+    if s.net.spaces.len() > 1 {
+        let k = s.net.spaces.find_index({ x => x == f.space }) ?? 0
+        g.pick("Workspace", "", if k < s.net.names.len() { s.net.names[k] } else { "Notion" }, .Where)
+        g.y += 6.0
+    }
+    if f.failed {
+        let b = g.button(110.0, .Again)
+        b.y = 11.0
+        g.add(Bit { kind: .Words, h: 56.0, text: "Couldn’t reach Notion", note: "The list of people couldn’t be loaded.", value: "Try again", hots: [move b] })
+        return
+    }
+    if f.waiting { g.say("Loading people…"); return }
+    let found = f.find(p.field.value)
+    if found.is_empty() { g.say(if f.all.is_empty() { "No one here yet" } else { "No results" }); return }
+    g.head(if found.len() == 1 { "1 person" } else { "${found.len()} people" })
+    for i in found {
+        let x = f.all[i]
+        g.add(Bit { kind: .Person, h: 52.0, text: if x.id == s.net.user { "${x.name} (you)" } else { x.name.clone() }, note: x.email.clone(), value: potion.people.role_name(x.role), icon: x.icon.clone() })
+    }
+}
+
+pub fn tall(bits: [Bit]) -> f32 { if bits.is_empty() { 0.0 } else { bits[bits.len() - 1].end() + 36.0 } }
+
+/// The line and the part of it at a point of the page.
+pub fn at(bits: [Bit], x: f32, y: f32) -> Option<(u64, u64)> {
+    for i in 0..bits.len() {
+        let b = bits[i]
+        if y < b.y || y >= b.end() { continue }
+        for k in 0..b.hots.len() { let h = b.hots[k]; if x >= h.x && x < h.x + h.w && y - b.y >= h.y && y - b.y < h.y + h.h { return .Some((i, k)) } }
+    }
+    .None
+}
+
+// ---- messages
+
+pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.around.prefs.clone() else { return }
+    match move m {
+        .Go { tab } => go(mut s, tab, mut c)
+        .Type { change } => {
+            s.around.field = .Prefs
+            s.typing = false
+            let was = p.field.value.clone()
+            let _ = p.field.apply_change(change)
+            if p.field.value != was { p.scroll = 0.0; p.over = .None }
+            s.around.prefs = .Some(move p)
+        }
+        .Sheet { ev } => {
+            let bits = page(s, p)
+            let most = tall(bits) - sheet_h(s, p)
+            match ev.kind {
+                .Wheel { dy, .. } => p.scroll = potion.app.clamp(p.scroll + dy, most)
+                .Leave => { p.over = .None; s.cursor = .Default; s.around.prefs = .Some(move p); return }
+                .Key { key, .. } => {
+                    match key {
+                        .Escape => { potion.around.shut(mut s, mut c); return }
+                        .Down => p.scroll = potion.app.clamp(p.scroll + 40.0, most)
+                        .Up => p.scroll = potion.app.clamp(p.scroll - 40.0, most)
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            if ev.kind is .Move | .Wheel { .. } | .Down { .. } { p.over = .Some((ev.x, ev.y + p.scroll)) }
+            let hit: Option<(u64, u64)> = if p.over is .Some((x, y)) { at(bits, x, y) } else { .None }
+            s.cursor = if hit is .None { .Default } else { .Pointer }
+            s.around.prefs = .Some(move p)
+            if ev.kind is .Down { button: .Left, .. } {
+                if hit is .Some((i, k)) { let a = bits[i].hots[k].act.clone(); press(mut s, a, ev, mut c) } else { stop(mut s) }
+            }
+        }
+    }
+}
+
+/// Stops waiting for a key.
+priv fn stop(mut s: potion.app.State) needs { potion.mac.Mac } {
+    let .Some(p) = s.around.prefs.clone() else { return }
+    if p.record == 0 { return }
+    potion.mac.Mac.listen(false)
+    p.record = 0
+    p.clash = .None
+    p.wrong = ""
+    s.around.prefs = .Some(move p)
+}
+
+priv const PICKED: i32 = 1
+
+/// Shows a menu under the pointer's button. `menu` has the lines, and what is on is ticked.
+priv fn pick(names: [str], on: u64, x: f32, y: f32) -> Option<u64> needs { potion.mac.Mac } {
+    let m: str = ""
+    for i in 0..names.len() { potion.cmd.line(mut m, PICKED + i.to_i32(), if i == on { "c" } else { "" }, "", names[i], "") }
+    let got = potion.mac.Mac.menu(m, x, y)
+    if got < PICKED { .None } else { .Some((got - PICKED).to_u64()) }
+}
+
+pub fn press(mut s: potion.app.State, a: Act, ev: ui.InputEvent, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let (left, top, w, _h) = place(s)
+    let x = left + w - PAD - 196.0
+    let y = top + HEAD + ev.y + 16.0
+    match a {
+        .None => {}
+        .Look => {
+            let looks: [str; 3] = ["", "light", "dark"]
+            let now = looks.find_index({ l => l == s.around.kept.look }) ?? 0
+            if pick(["Use system setting", "Light", "Dark"], now, x, y) is .Some(i) { set_look(mut s, looks[i]) }
+        }
+        .Start => {
+            let k = s.around.kept.clone()
+            let now: u64 = if k.start == "top" { 1 } else if k.start == "page" { 2 } else { 0 }
+            let names: Vec<str> = ["Last visited page", "Top page in sidebar"]
+            if now == 2 { names.push(start_name(k)) }
+            names.push("Choose a page…")
+            if pick(names, now, x, y) is .Some(i) {
+                if i == names.len() - 1 { potion.around.open_quick(mut s, .Start, mut c) }
+                else if i < 2 { set_start(mut s, if i == 1 { "top" } else { "" }, potion.strip.Spot {}) }
+            }
+        }
+        .Space(id) => s.go_space(id)
+        .SignIn => { potion.around.shut(mut s, mut c); s.run(potion.cmd.SIGN_IN, mut c) }
+        .SignOut => if potion.mac.Mac.confirm("Sign out of Notion?", "Changes Notion doesn’t have yet are kept, and sent when you sign in again.", "Sign Out") { s.run(potion.cmd.SIGN_OUT, mut c) }
+        .Record(id) => {
+            stop(mut s)
+            let .Some(p) = s.around.prefs.clone() else { return }
+            p.record = id
+            s.around.prefs = .Some(move p)
+            potion.mac.Mac.listen(true)
+        }
+        .Reset(id) => { stop(mut s); let every = potion.keys.all(); if every.find_index({ l => l.id == id }) is .Some(i) { offer(mut s, id, every[i].first) } }
+        .ResetAll => { stop(mut s); reset_keys(mut s) }
+        .Take => { if s.around.prefs is .Some(p) { if p.clash.clone() is .Some(k) { let id = p.record; stop(mut s); set_key(mut s, id, k.key) } } }
+        .Never => stop(mut s)
+        .Where => {
+            let now = s.net.spaces.find_index({ i => i == s.around.folk.space }) ?? 0
+            let names = s.net.names.clone()
+            if pick(names, now, x, y) is .Some(i) && i < s.net.spaces.len() { let to = s.net.spaces[i].clone(); potion.people.ask_for(mut s, to) }
+        }
+        .Again => potion.people.ask(mut s)
+    }
+}
+
+/// Gives a command a key, or asks first when another command has it.
+priv fn offer(mut s: potion.app.State, id: i32, key: str) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.around.prefs.clone() else { return }
+    if potion.keys.clash(s.around.kept.keys, id, key) is .Some(o) {
+        p.record = id
+        p.wrong = ""
+        p.clash = .Some(Clash { key: key.clone(), other: o.name.clone() })
+        s.around.prefs = .Some(move p)
+        return
+    }
+    stop(mut s)
+    set_key(mut s, id, key)
+}
+
+/// A key pressed while waiting for one, written as in the menus.
+pub fn heard(mut s: potion.app.State, key: str) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(p) = s.around.prefs.clone() else { potion.mac.Mac.listen(false); return }
+    if p.record == 0 { return }
+    if key == ":\u{1b}" { stop(mut s); return }
+    p.clash = .None
+    p.wrong = potion.keys.why_not(key)
+    let bad = p.wrong != ""
+    let id = p.record
+    s.around.prefs = .Some(move p)
+    if !bad { offer(mut s, id, key) }
+}
+
+/// Sets up a picture of a page of the settings, with made-up people.
+pub fn stage(mut s: potion.app.State, what: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    s.signed_in = true
+    if s.net.user == "" { s.net.user = "me" }
+    if s.net.spaces.is_empty() { s.net.spaces = ["s1", "s2"]; s.net.names = ["Home", "Studio"]; s.net.icons = ["", "🎨"]; s.net.space = "s1" }
+    let me = s.net.user.clone()
+    open(mut s, if what == "people" { .People } else if what == "account" { .Account } else if what == "look" { .Look } else { .Keys }, mut c)
+    s.around.folk = potion.people.Folk { space: potion.sync.home(s), all: [potion.people.Person { id: me, name: "Ada", email: "ada@example.com", role: "owner" }, potion.people.Person { id: "p2", name: "Grace", email: "grace@example.com", role: "member" }, potion.people.Person { id: "p3", name: "Katherine", email: "katherine@example.com", role: "guest" }] }
+    if what == "record" || what == "clash" || what == "wrong" {
+        set_key(mut s, potion.cmd.NEW_TABLE, "cs:d")
+        let ev = ui.InputEvent { kind: .Move, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 0.0, 0.0), mods: ui.Mods {}, time_ns: 0 }
+        press(mut s, .Record(potion.cmd.SUBPAGE), ev, mut c)
+        if what == "clash" { heard(mut s, "c:p") }
+        if what == "wrong" { heard(mut s, "c:q") }
+    }
+}
