@@ -1,6 +1,8 @@
 #!/bin/sh
 # Check, then run the tests, printing only what matters.
 export PATH="$HOME/.blood/bin:$PATH"
+# The packages it needs, downloaded the first time.
+blood pkg fetch --offline >/dev/null 2>&1 || blood pkg fetch || exit 1
 tmp=$(mktemp) || exit 1
 trap 'rm -f "$tmp"' EXIT
 blood check >"$tmp" 2>&1

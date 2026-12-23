@@ -5,6 +5,8 @@ export PATH="$HOME/.blood/bin:$PATH"
 cd "$(dirname "$0")/.."
 app=build/Potion.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+# The packages it needs, downloaded the first time.
+blood pkg fetch --offline >/dev/null 2>&1 || blood pkg fetch
 blood build potion.main -o build/potion
 if [ ! -f assets/icon.icns ] || [ assets/icon.svg -nt assets/icon.icns ]; then
   swift scripts/icon.swift assets/icon.svg build/icon.iconset
