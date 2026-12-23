@@ -899,8 +899,8 @@ pub fn State.edit_caption(mut s: State, b: u64) {
 
 /// Puts files in the page: at the caret, or where they were let go.
 pub fn State.take_files(mut s: State, told: str, at: Option<Drop>) needs { potion.mac.Mac, std.sys.Fs, potion.layout.Metrics } {
-    let files = potion.sync.files_in(told)
-    if files.is_empty() { return }
+    let files = potion.sync.files_in(told).filter({ f => f.mime != "inode/directory" })
+    if files.is_empty() { if told != "" { s.notice = "Drop folders on the sidebar to import them." }; return }
     if s.frozen() || !s.is_notion() || !s.rich() || s.is_table() { potion.mac.Mac.beep(); s.complain("Files can only go in a page in Notion."); return }
     if !potion.sync.on(s) { potion.mac.Mac.beep(); return }
     let made: Vec<potion.doc.Block> = []
@@ -984,12 +984,17 @@ pub fn State.hear_drop(mut s: State, told: str) needs { potion.mac.Mac, std.sys.
     let bits: Vec<str> = []
     let head = told[..cut].clone()
     for x in head.split(" ") { bits.push(x.clone()) }
+    // Over the sidebar they are to be imported.
+    let list = told[std.num.min(cut + 1, told.len())..].clone()
+    if bits.len() >= 3 && potion.bring.dropped(mut s, bits[0], place(bits[1]), place(bits[2]), list) { s.drop = .None; return }
     if bits.len() < 3 || s.open == "" || s.is_table() || s.frozen() || !s.is_notion() { s.drop = .None; return }
     let x: Option<f64> = try std.num.parse_f64(bits[1])
     let y: Option<f64> = try std.num.parse_f64(bits[2])
     s.drop = if bits[0] == "away" { .None } else { s.drop_at((x ?? 0.0).to_f32() - s.side_w(), (y ?? 0.0).to_f32() - s.top_h(), .None) }
     if bits[0] == "drop" { let at = s.drop; let files = told[std.num.min(cut + 1, told.len())..].clone(); s.drop = .None; s.take_files(files, at) }
 }
+
+priv fn place(t: str) -> f32 { let n: Option<f64> = try std.num.parse_f64(t); (n ?? 0.0).to_f32() }
 
 /// Whether all that changed in the open page is what Notion found out about its bookmarks and pictures.
 pub fn State.only_arts(mut s: State) -> bool {

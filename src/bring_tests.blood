@@ -1,0 +1,277 @@
+/// Importing, from files in a made-up folder to records in a stand-in for Notion.
+namespace potion.bring_tests
+
+const HOME: str = "11111111-1111-4111-8111-111111111111"
+priv fn home() -> str { "{\"recordMap\":{\"block\":{${potion.notion.a_page(HOME, "Home", "sp", [], 100)}}}}" }
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } {
+    if (try std.text.rfind(path, "/")) is .Ok(k) { let _ = try std.sys.Fs.make_dir_all(path[..k].clone()) }
+    let _ = try std.sys.Fs.write(path, std.bytes.of_str(text))
+}
+
+priv fn begin(root: str, mut w: potion.notion.World) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    w.start(home())
+    potion.offline_tests.boot(root, home(), HOME)
+}
+
+/// Lets the plan be worked out.
+priv fn look(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..200u64 { if s.around.bring.plan is .Some(p) { if p.stage == .Ready { return } } else { return }; potion.bring.tick(mut s) }
+}
+
+/// Imports files, and gives the app and the stand-in time to finish.
+priv fn all(mut s: potion.app.State, mut w: potion.notion.World, paths: [str], into: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    potion.bring.start(mut s, paths, into)
+    look(mut s)
+    potion.bring.agree(mut s)
+    finish(mut s, mut w)
+}
+
+priv fn finish(mut s: potion.app.State, mut w: potion.notion.World) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..60u64 { if s.around.bring.job is .Some(j) { if j.done { break } }; potion.copy_tests.talk(mut s, mut w, 4) }
+    potion.copy_tests.talk(mut s, mut w, 8)
+}
+
+priv fn job(s: potion.app.State) -> potion.bring.Job { s.around.bring.job.clone() ?? potion.bring.Job {} }
+priv fn into() -> str { potion.notion.note_id(HOME) }
+/// The one with this title in a page or database.
+priv fn kid(w: potion.notion.World, up: str, title: str) -> str { for k in w.kids(up) { if w.text(k) == title { return k.clone() } }; "" }
+
+test "a folder becomes pages in a page, with links, tables and pictures" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        put("/in/Notes/Trip.md", "---\ntitle: The trip\n---\nSee [the list](sub/Packing.md) and [this](https://example.com) and [that](gone.md).\n\n![Harbour](pics/a.png)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n- one\n  - two\n- [x] done\n\n$$$$\nx^2\n$$$$\n")
+        put("/in/Notes/sub/Packing.md", "# Packing\n\nSocks. Back to [the trip](../Trip.md).")
+        put("/in/Notes/plain.txt", "Just words")
+        put("/in/Notes/pics/a.png", "not really a picture")
+        put("/in/Notes/Budget.xlsx", "zip")
+        let w = potion.notion.World {}
+        let s = begin("/a", mut w)
+        potion.bring.start(mut s, ["/in/Notes"], into())
+        look(mut s)
+        let .Some(p) = s.around.bring.plan.clone() else { assert false; return }
+        assert potion.bring.sum(p.parts.len(), 0, p.shots) == "5 pages · 1 picture or file"
+        assert potion.bring.place(s, p.into) == "“Home”"
+        assert p.lost.any({ l => l.starts_with("Budget.xlsx") }) && p.lost.any({ l => l.contains("“The trip”") }) && p.lost.len() == 2
+        // Nothing is sent before someone says yes.
+        assert s.net.out.is_empty() && w.done.is_empty()
+        potion.bring.agree(mut s)
+        finish(mut s, mut w)
+        assert w.refused.is_empty() && job(s).done && job(s).lost.len() == 2
+        assert w.lines(HOME).starts_with("Notes(")
+        let notes = kid(w, HOME, "Notes")
+        let trip = kid(w, notes, "The trip")
+        assert w.kids(notes).len() == 3 && trip != ""
+        let sub = kid(w, notes, "sub")
+        let pack = kid(w, sub, "Packing")
+        assert w.lines(trip).contains("one(two)") && w.lines(trip).contains("See the list and this and that.")
+        let line = w.kids(trip)[0].clone()
+        assert w.raw_text(line).contains(pack.replace("-", "")) && w.raw_text(line).contains("https://example.com") && !w.raw_text(line).contains("gone.md")
+        assert w.raw_text(w.kids(pack)[0]).contains(trip.replace("-", ""))
+        assert w.kids(trip).any({ k => w.prop(k, "source").contains("attachment:") })
+        assert w.kids(trip).any({ k => w.format(k).contains("table_block_column_order") })
+        // It shows here too, and what was kept for it is gone.
+        assert s.lib.index(potion.notion.note_id(pack)) is .Some(_)
+        assert (try std.sys.Fs.stat(job(s).dir)) is .Err(_)
+    }
+}
+
+test "an export of Notion's keeps its pages, databases and the pages of rows" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let (a, b, c) = ("0123456789abcdef0123456789abcdef", "1123456789abcdef0123456789abcdef", "2123456789abcdef0123456789abcdef")
+        put("/x/Plans $a.md", "# Plans\n\nFirst\n\n[Tasks](Plans/Tasks%20$b.csv)\n\nThen [Buy milk](Plans/Tasks%20$b/Buy%20milk%20$c.md)")
+        put("/x/Plans/Tasks $b.csv", "\u{feff}Name,Status,Count\nBuy milk,Done,3\n")
+        put("/x/Plans/Tasks ${b}_all.csv", "\u{feff}Name,Status,Count\nBuy milk,Done,3\nCall Ann,Open,4\nSleep,Open,5\nEat,Open,6\nRun,Done,7\nRead,Open,8\n")
+        put("/x/Plans/Tasks $b/Buy milk $c.md", "# Buy milk\n\nStatus: Done\nCount: 3\n\nThe oat one")
+        let w = potion.notion.World {}
+        let s = begin("/b", mut w)
+        all(mut s, mut w, ["/x"], "")
+        assert w.refused.is_empty() && job(s).done && job(s).lost.is_empty()
+        assert "${job(s).pages} ${job(s).bases} ${job(s).tops.len()}" == "2 1 1"
+        let .Some(plans) = s.lib.live.lookup(job(s).tops[0]) else { assert false; return }
+        assert plans.blocks[0].text == "Plans" && w.kids(plans.raw).len() == 3 && plans.parent == ""
+        let door = w.kids(plans.raw)[1].clone()
+        let .Some(at) = s.lib.notes.find_index({ n => n.title == "Tasks" }) else { assert false; return }
+        let .Some(tasks) = s.lib.live.lookup(s.lib.notes[at].id) else { assert false; return }
+        assert tasks.block.id == door
+        let t = tasks.table ?? potion.table.Table {}
+        assert t.title == "Tasks" && t.rows.len() == 6 && t.columns.len() == 3
+        assert t.rows[0].cells[0] == "Buy milk" && t.rows[2].cells[0] == "Sleep"
+        assert "${t.columns[0].wire} ${t.columns[1].wire} ${t.columns[2].wire}" == "title select number"
+        let milk = t.rows[0].id.clone()
+        // The row's own values aren't said again on its page, and the link goes to the row.
+        assert w.lines(milk) == "The oat one"
+        assert w.raw_text(w.kids(plans.raw)[2]).contains(milk.replace("-", ""))
+    }
+}
+
+test "thousands of rows go in small saves" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let text = "Name;Price;Seen\n"
+        for i in 0..2500u64 { text.push("Row $i;$i,5;2024-01-02\n") }
+        put("/in/Big list.csv", text)
+        let w = potion.notion.World {}
+        let s = begin("/c", mut w)
+        potion.bring.start(mut s, ["/in/Big list.csv"], into())
+        look(mut s)
+        potion.bring.agree(mut s)
+        let most: u64 = 0
+        for _ in 0..400u64 {
+            if job(s).queued { break }
+            potion.bring.tick(mut s)
+            for t in s.net.out { most = std.num.max(most, t.ops.len()) }
+        }
+        assert most <= 200 && s.net.out.len() >= 25
+        finish(mut s, mut w)
+        assert w.refused.is_empty() && job(s).done
+        let .Some(x) = s.lib.live.lookup(job(s).tops[0]) else { assert false; return }
+        let (code, body) = w.answer("queryCollection", "{\"source\":{\"id\":\"${x.raw}\"},\"loader\":{\"reducers\":{\"collection_group_results\":{\"limit\":9999}}}}")
+        let got = potion.notion.Over {}
+        assert code == 200 && got.absorb(body).len() >= 2500
+        assert w.asked.all({ q => !q.starts_with("records ") || (((try std.num.parse_u64(q[8..])).ok() ?? 0) <= 500) })
+    }
+}
+
+test "an import goes on after the app stopped halfway, and nothing is made twice" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        for i in 0..40u64 { let t: str = ""; for k in 0..30u64 { t.push("Line $k\n\n") }; put("/in/Many/Page ${100 + i}.md", t) }
+        for stop in [1u64, 3, 7] {
+            let w = potion.notion.World {}
+            let s = begin("/d$stop", mut w)
+            potion.bring.start(mut s, ["/in/Many"], into())
+            look(mut s)
+            potion.bring.agree(mut s)
+            for _ in 0..stop { potion.bring.tick(mut s) }
+            assert !job(s).queued
+            // Some of it arrives, and the last answer is lost.
+            for _ in 0..3u64 { potion.sync.pump(mut s); for (name, _tag, body) in potion.copy_tests.posts() { let _ = w.answer(name, body) } }
+            let two = potion.offline_tests.boot("/d$stop", home(), HOME)
+            assert potion.bring.waits(two)
+            finish(mut two, mut w)
+            assert w.refused.is_empty() && job(two).done && job(two).lost.is_empty()
+            assert w.kids(HOME).len() == 1
+            let many = w.kids(HOME)[0].clone()
+            assert w.kids(many).len() == 40
+            for k in w.kids(many) { assert w.kids(k).len() == 30 }
+        }
+    }
+}
+
+test "offline, everything is there at once and is sent later" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        put("/in/One.md", "# One\n\nA line")
+        let w = potion.notion.World {}
+        let s = begin("/e", mut w)
+        potion.sync.heard(mut s, "net 200\noff")
+        potion.bring.start(mut s, ["/in/One.md"], into())
+        look(mut s)
+        potion.bring.agree(mut s)
+        for _ in 0..6u64 { potion.around_tests.send(mut s, .Tick) }
+        assert w.done.is_empty() && job(s).queued && !job(s).done
+        let .Some(x) = s.lib.live.lookup(job(s).tops[0]) else { assert false; return }
+        assert x.blocks.len() == 2 && x.blocks[1].text == "A line" && x.parent == into()
+        potion.sync.heard(mut s, "net 200\non")
+        finish(mut s, mut w)
+        assert w.lines(HOME) == "One(A line)" && job(s).done
+    }
+}
+
+test "what Notion refuses stops the import and says so" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        for i in 0..40u64 { let t: str = ""; for k in 0..30u64 { t.push("Line $k\n\n") }; put("/in/Many/Page ${100 + i}.md", t) }
+        let w = potion.notion.World {}
+        let s = begin("/f", mut w)
+        potion.bring.start(mut s, ["/in/Many"], into())
+        look(mut s)
+        potion.bring.agree(mut s)
+        potion.bring.tick(mut s)
+        potion.sync.turned_down(mut s)
+        assert job(s).stopped && s.net.out.is_empty()
+        finish(mut s, mut w)
+        assert job(s).done && job(s).lost.len() == 1 && w.kids(HOME).is_empty()
+    }
+}
+
+test "an import can be moved to the Trash" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        put("/in/One.md", "# One\n\nA line")
+        put("/in/Two.md", "# Two\n\nA line")
+        let w = potion.notion.World {}
+        let s = begin("/g", mut w)
+        all(mut s, mut w, ["/in/One.md", "/in/Two.md"], into())
+        assert w.kids(HOME).len() == 2 && job(s).tops.len() == 2
+        potion.bring.undo(mut s)
+        potion.copy_tests.talk(mut s, mut w, 10)
+        assert w.kids(HOME).is_empty() && s.around.bring.job is .None && w.refused.is_empty()
+    }
+}
+
+test "files dropped on the sidebar go in the page under them" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        put("/in/One.md", "# One")
+        let w = potion.notion.World {}
+        let s = begin("/h", mut w)
+        s.list()
+        let .Some(r) = s.rows.find_index({ x => x.head == "" && s.lib.notes[x.note].id == into() }) else { assert false; return }
+        let y = s.rows[r].y + 5.0 - s.side_scroll + potion.app.BAR + 42.0
+        s.hear_drop("over 40.0 $y\n")
+        assert s.rail.aim is .Some(a) && a.row == r
+        s.hear_drop("drop 40.0 $y\n0 0 6\ttext/markdown\tOne.md\t/in/One.md")
+        assert s.rail.aim is .None && s.around.bring.plan is .Some(p) && p.into == into()
+        potion.bring.cancel(mut s)
+        s.hear_drop("drop 40.0 ${s.h - 80.0}\n0 0 6\ttext/markdown\tOne.md\t/in/One.md")
+        assert s.around.bring.plan is .Some(q) && q.into == ""
+    }
+}
+
+test "while the question is open, keys and menus answer it and leave the page alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        put("/in/One.md", "# One")
+        let w = potion.notion.World {}
+        let s = begin("/i", mut w)
+        let was = s.ed.blocks.len()
+        potion.bring.start(mut s, ["/in/One.md"], into())
+        look(mut s)
+        potion.around_tests.cmd(mut s, potion.cmd.DIVIDER)
+        potion.around_tests.text(mut s, "typed")
+        potion.around_tests.send(mut s, .Body { ev: ui.InputEvent { kind: .Key { key: .Enter, repeat: false }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 832.0, 600.0), mods: ui.Mods {}, time_ns: 0 } })
+        assert s.ed.blocks.len() == was && !s.dirty && s.around.bring.plan is .None && potion.bring.waits(s)
+    }
+}
+
+test "an import can be stopped halfway" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        for i in 0..40u64 { let t: str = ""; for k in 0..30u64 { t.push("Line $k\n\n") }; put("/in/Many/Page ${100 + i}.md", t) }
+        let w = potion.notion.World {}
+        let s = begin("/j", mut w)
+        potion.bring.start(mut s, ["/in/Many"], into())
+        look(mut s)
+        potion.bring.agree(mut s)
+        for _ in 0..4u64 { potion.bring.tick(mut s) }
+        potion.bring.stop(mut s)
+        finish(mut s, mut w)
+        // What was queued is there, whole, and the rest isn't filled.
+        let many = w.kids(HOME)[0].clone()
+        let full = w.kids(many).filter({ k => w.kids(k).len() == 30 }).len()
+        assert job(s).done && job(s).stopped && w.refused.is_empty() && full > 0 && full < 40
+        assert w.kids(many).all({ k => w.kids(k).len() == 30 || w.kids(k).is_empty() })
+    }
+}
+
+test "letters are read in the ways files have them" {
+    let bom: Vec<u8> = [0xef, 0xbb, 0xbf, 0x68, 0x69]
+    let little: Vec<u8> = [0xff, 0xfe, 0x68, 0x00, 0xe9, 0x00]
+    let bare: Vec<u8> = [0x68, 0x00, 0x69, 0x00]
+    let old: Vec<u8> = [0x63, 0x61, 0x66, 0xe9]
+    assert potion.letters.read(bom) == .Some("hi") && potion.letters.read(little) == .Some("hé") && potion.letters.read(bare) == .Some("hi")
+    assert potion.letters.read(old) is .None && potion.letters.western(old) == "café"
+}

@@ -1,0 +1,99 @@
+/// Importing, as it looks: the question before anything is made, and the card that tells how far it is.
+namespace potion.view
+
+priv fn bring(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    if s.around.bring.plan is .Some(x) { ask_import(s, p, mut v, x) }
+    else if s.around.bring.job is .Some(j) { if !s.around.bring.quiet { import_card(s, p, mut v, j) } }
+}
+
+/// What will be made, and where, before anything is.
+priv fn ask_import(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, x: potion.bring.Plan) {
+    let w: f32 = std.num.min(440.0, s.w - 40.0)
+    let ready = x.stage == .Ready
+    v.stack("import", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+        let shade = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x000000, if p.dark { 0.45 } else { 0.18 })) })
+        v.stack("shade", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), style: shade }) { mut v =>
+            v.on_click(.Cmd { id: potion.cmd.IMPORT_SHUT })
+            v.spacer("sp", .Fill, .Fill)
+        }
+        v.col("in", ui.Box { w: .Fixed(s.w), h: .Fixed(s.h), pad: ui.Insets { left: (s.w - w) / 2.0, top: std.num.max(s.h * 0.16, 24.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 12.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 40.0, shadow_dy: 14.0, shadow_alpha: 0.28 })
+            v.col("panel", ui.Box { w: .Fixed(w), h: .Hug, gap: 10.0, style: st, pad: ui.Insets { left: 18.0, top: 14.0, right: 18.0, bottom: 16.0 } }) { mut v =>
+                v.row("top", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center }) { mut v =>
+                    label(mut v, "t", if ready { "Import into Notion" } else { "Looking through the files…" }, .Hug, p.ink.text, 15.0, ui.FACE_SEMIBOLD)
+                    v.spacer("sp", .Fill, .Fixed(1.0))
+                    tool(mut v, p, "x", "xmark", "Close", false, potion.cmd.IMPORT_SHUT)
+                }
+                let bases = x.parts.filter({ q => q.kind == "db" }).len()
+                let found = potion.bring.sum(x.parts.len() - bases, bases, x.shots)
+                label(mut v, "sum", if found == "" { "Nothing yet" } else { found }, .Fill, p.ink.text, 14.0, ui.FACE_MEDIUM)
+                label(mut v, "into", "Goes in ${potion.bring.place(s, x.into)}.", .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR)
+                if ready {
+                    let tops = x.parts.filter({ q => q.up == 0 })
+                    let box = v.style(ui.Style { bg: .Some(p.ink.code), radius: 8.0, border_w: 1.0, border: .Some(p.ink.rule), clip_children: true })
+                    v.col("tops", ui.Box { w: .Fill, h: .Hug, style: box, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+                        for k in 0..std.num.min(tops.len(), 6) {
+                            v.row("r$k", ui.Box { w: .Fill, h: .Fixed(26.0), align: .Center, gap: 6.0 }) { mut v =>
+                                v.system_symbol("i", if tops[k].kind == "db" { "tablecells" } else { "doc.text" }, 20.0, 13.0, 1, ui.IconTint.Color { color: p.ink.soft })
+                                label(mut v, "t", tops[k].title, .Fill, p.ink.text, 13.5, ui.FACE_REGULAR)
+                            }
+                        }
+                        if tops.len() > 6 { v.row("more", ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center }) { mut v => label(mut v, "t", "and ${tops.len() - 6} more", .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR) } }
+                    }
+                    lost_lines(p, mut v, x.lost, 3)
+                    v.row("foot", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
+                        word_button(mut v, p, "yes", "Import", potion.cmd.IMPORT_YES)
+                        word_button(mut v, p, "no", "Cancel", potion.cmd.IMPORT_SHUT)
+                    }
+                }
+            }
+        }
+        v.key(.Escape, ui.Mods {}, .Cmd { id: potion.cmd.IMPORT_SHUT })
+        if ready { v.key(.Enter, ui.Mods {}, .Cmd { id: potion.cmd.IMPORT_YES }) }
+    }
+}
+
+/// How far an import is, in a corner, so that work can go on. Afterwards, what became of it.
+priv fn import_card(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, j: potion.bring.Job) {
+    let w: f32 = 340.0
+    // Measured from the bottom, so the height has to be known.
+    v.stack("import", ui.Box { w: .Fixed(0.0), h: .Fill }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(s.w - 14.0 - potion.around.wide(s)), h: .Fixed(s.h - 14.0), align: .End }) { mut v =>
+            v.spacer("sp", .Fixed(1.0), .Fill)
+            let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 11.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: 0.2 })
+            v.col("card", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, style: st, pad: ui.Insets { left: 16.0, top: 9.0, right: 12.0, bottom: 14.0 } }) { mut v =>
+                v.row("top", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center }) { mut v =>
+                    label(mut v, "t", if !j.done { "Importing" } else if j.stopped { "Import stopped" } else { "Imported" }, .Hug, p.ink.text, 14.0, ui.FACE_SEMIBOLD)
+                    v.spacer("sp", .Fill, .Fixed(1.0))
+                    tool(mut v, p, "x", "xmark", if j.done { "Close" } else { "Hide. It carries on" }, false, potion.cmd.IMPORT_SHUT)
+                }
+                if j.done {
+                    label(mut v, "sum", if j.stopped { "${std.num.min(std.num.max(j.at, 1) - 1, j.parts)} of ${j.parts} were filled. The rest is left out." } else { potion.bring.sum(j.pages, j.bases, j.shots) }, .Fill, p.ink.text, 13.0, ui.FACE_REGULAR)
+                    lost_lines(p, mut v, j.lost, 5)
+                    v.row("foot", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center, gap: 8.0 }) { mut v =>
+                        word_button(mut v, p, "open", "Open", potion.cmd.IMPORT_OPEN)
+                        word_button(mut v, p, "trash", "Move to Trash", potion.cmd.IMPORT_TRASH)
+                    }
+                } else {
+                    label(mut v, "now", potion.bring.doing(s, j), .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR)
+                    v.stack("bar", ui.Box { w: .Fill, h: .Fixed(4.0) }) { mut v =>
+                        fill(mut v, 0.0, 0.0, w - 28.0, 4.0, p.ink.well, 2.0)
+                        fill(mut v, 0.0, 0.0, (w - 28.0) * potion.bring.far(s, j), 4.0, p.ink.accent, 2.0)
+                        v.spacer("sp", .Fill, .Fill)
+                    }
+                    if !j.queued { v.row("foot", ui.Box { w: .Fill, h: .Fixed(32.0), align: .Center }) { mut v => word_button(mut v, p, "stop", "Stop", potion.cmd.IMPORT_STOP) } }
+                }
+            }
+        }
+    }
+}
+
+/// What couldn't be read, the first few by name.
+priv fn lost_lines(p: Pen, mut v: ui.View<potion.app.Msg>, lost: [str], most: u64) {
+    if lost.is_empty() { return }
+    v.col("lost", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+        label(mut v, "t", "Left out or changed", .Fill, p.ink.soft, 12.0, ui.FACE_MEDIUM)
+        for k in 0..std.num.min(lost.len(), most) { label(mut v, "l$k", lost[k], .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR) }
+        if lost.len() > most { label(mut v, "more", "and ${lost.len() - most} more", .Fill, p.ink.soft, 13.0, ui.FACE_REGULAR) }
+    }
+}

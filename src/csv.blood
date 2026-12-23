@@ -1,0 +1,371 @@
+/// Comma separated files: their cells, what type each column is, and the database they make.
+/// A column is only more than text when every filled cell in it fits, so nothing is lost.
+namespace potion.csv
+
+pub struct Sheet { pub head: Vec<str> = [], pub rows: Vec<Vec<str>> = [] }
+
+/// The most choices a column of repeated words can have.
+priv const CHOICES: u64 = 30
+
+// ---- cells
+
+/// Reads one record from byte `from`, and says where the next one starts.
+priv fn record(text: str, from: u64, sep: u8) -> (Vec<str>, u64) {
+    let out: Vec<str> = []
+    let n = text.len()
+    let i = from
+    loop {
+        let cell: str = ""
+        if i < n && text.byte(i) == '"' {
+            // Two quotes in a row stand for one.
+            i += 1
+            loop {
+                let end = (try text.find_from("\"", i)).ok() ?? n
+                cell.push(text[i..end])
+                i = end + 1
+                if i < n && text.byte(i) == '"' { cell.push("\""); i += 1; continue }
+                break
+            }
+            i = std.num.min(i, n)
+        }
+        let k = i
+        while k < n && text.byte(k) != sep && text.byte(k) != '\n' && text.byte(k) != '\r' { k += 1 }
+        cell.push(text[i..k])
+        out.push(move cell)
+        i = k
+        if i >= n { return (move out, n) }
+        if text.byte(i) == sep { i += 1; continue }
+        i += if text.byte(i) == '\r' && i + 1 < n && text.byte(i + 1) == '\n' { 2 } else { 1 }
+        return (move out, i)
+    }
+}
+
+/// What parts the cells: whichever cuts the first records into the most cells, all alike.
+pub fn separator(text: str) -> u8 {
+    let best: u8 = ','
+    let most: u64 = 0
+    let all: Vec<u8> = [',', ';', '\t', '|']
+    for sep in all {
+        let at: u64 = 0
+        let wide: u64 = 0
+        let even = true
+        for k in 0..12u64 {
+            if at >= text.len() { break }
+            let (r, next) = record(text, at, sep)
+            at = next
+            if r.len() == 1 && r[0] == "" { continue }
+            if k == 0 { wide = r.len() } else if r.len() != wide { even = false }
+        }
+        let score = if wide < 2 { 0 } else if even { wide * 100 } else { wide }
+        if score > most { most = score; best = sep }
+    }
+    best
+}
+
+/// Reads a whole file. Rows with nothing in them are left out.
+pub fn read(text: str, tabs: bool) -> Sheet {
+    let out = Sheet {}
+    let at: u64 = 0
+    let sep: u8 = if tabs { '\t' } else { ',' }
+    // Excel can say what parts the cells, in a line of its own.
+    if text.len() > 5 && text.starts_with("sep=") && (text.byte(5) == '\n' || text.byte(5) == '\r') {
+        sep = text.byte(4)
+        at = if text.byte(5) == '\r' && text.len() > 6 && text.byte(6) == '\n' { 7 } else { 6 }
+    } else if !tabs { sep = separator(text) }
+    let first = true
+    let wide: u64 = 0
+    while at < text.len() {
+        let (r, next) = record(text, at, sep)
+        at = next
+        if r.all({ c => c.trim() == "" }) { continue }
+        wide = std.num.max(wide, r.len())
+        if first { out.head = move r; first = false } else { out.rows.push(move r) }
+    }
+    for r in mut out.rows { while r.len() < wide { r.push("") } }
+    name(mut out.head, wide)
+    out
+}
+
+/// Gives every column a name, and no two the same one.
+priv fn name(mut head: Vec<str>, wide: u64) {
+    while head.len() < wide { head.push("") }
+    let used = Map.new<str, bool>()
+    for i in 0..head.len() {
+        let base = head[i].replace("\r", "").replace("\n", " ").trim()
+        if base == "" { base = if i == 0 { "Name" } else { "Column ${i + 1}" } }
+        let own = base.clone()
+        let n: u64 = 2
+        while used.contains(own) { own = "$base $n"; n += 1 }
+        let _ = used.put(own.clone(), true)
+        head[i] = move own
+    }
+}
+
+// ---- types
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// A number as Notion holds it, or nothing for what would change by becoming one: a leading zero, more digits
+/// than fit, or a letter. `comma` is for files that write a half as `0,5`.
+priv fn number(cell: str, comma: bool) -> Option<str> {
+    let t = cell.trim()
+    let neg = t.starts_with("-")
+    let body = if neg { t[1..].clone() } else { t.clone() }
+    let (group, point): (u8, u8) = if comma { ('.', ',') } else { (',', '.') }
+    let whole: str = ""
+    let part: str = ""
+    let i: u64 = 0
+    let since: u64 = 0
+    let grouped = false
+    while i < body.len() && body.byte(i) != point {
+        let c = body.byte(i)
+        if c == group {
+            // Thousands go by three.
+            if whole == "" || (grouped && since != 3) || (!grouped && since > 3) { return .None }
+            grouped = true
+            since = 0
+        } else if digit(c) { whole.push(body[i..i + 1]); since += 1 } else { return .None }
+        i += 1
+    }
+    if grouped && since != 3 { return .None }
+    if i < body.len() {
+        part = body[i + 1..].clone()
+        if part == "" { return .None }
+        for k in 0..part.len() { if !digit(part.byte(k)) { return .None } }
+    }
+    if whole == "" || (whole.len() > 1 && whole.starts_with("0")) || whole.len() + part.len() > 15 { return .None }
+    while part.ends_with("0") { part = part[..part.len() - 1].clone() }
+    .Some("${if neg { "-" } else { "" }}$whole${if part == "" { "" } else { ".$part" }}")
+}
+
+/// The sign all numbers of a column share, by Notion's name for the format.
+priv const SIGNS: [(str, str); 4] = [("$", "dollar"), ("€", "euro"), ("£", "pound"), ("¥", "yen")]
+
+/// A number with its sign off, and the format the sign stands for.
+priv fn signed(cell: str, comma: bool) -> Option<(str, str)> {
+    let t = cell.trim()
+    if number(t, comma) is .Some(n) { return .Some((n.clone(), "")) }
+    if t.ends_with("%") {
+        let .Some(n) = number(t[..t.len() - 1], comma) else { return .None }
+        let x: Option<f64> = try std.num.parse_f64(n)
+        return .Some((potion.props.bare((x ?? 0.0) / 100.0), "percent"))
+    }
+    for (sign, format) in SIGNS {
+        let neg = t.starts_with("-")
+        let u = if neg { t[1..].clone() } else { t.clone() }
+        let bare = if u.starts_with(sign) { u[sign.len()..].trim() } else if u.ends_with(sign) { u[..u.len() - sign.len()].trim() } else { "" }
+        if bare == "" || bare.starts_with("-") { continue }
+        if number(bare, comma) is .Some(n) { return .Some(("${if neg { "-" } else { "" }}$n", format.clone())) }
+    }
+    .None
+}
+
+priv const MONTHS: [str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+
+priv fn whole_of(t: str) -> Option<u64> {
+    if t == "" || t.len() > 4 { return .None }
+    for i in 0..t.len() { if !digit(t.byte(i)) { return .None } }
+    let n: Option<u64> = try std.num.parse_u64(t)
+    n
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn days_in(y: u64, m: u64) -> u64 {
+    if m == 2 { if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 29 } else { 28 } } else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+}
+
+priv fn dated(y: u64, m: u64, d: u64) -> Option<str> {
+    if y < 1000 || m < 1 || m > 12 || d < 1 || d > days_in(y, m) { return .None }
+    .Some("$y-${two(m)}-${two(d)}")
+}
+
+/// Which way round `3/4/2026` goes in a column: the day first, the month first, or no telling.
+@derive(Copy, Eq)
+priv enum Way { Unsure, Day, Month, Neither }
+
+priv fn slashed(t: str) -> Option<(u64, u64, u64)> {
+    let bits = t.split("/")
+    if bits.len() != 3 || bits[2].len() != 4 { return .None }
+    let .Some(a) = whole_of(bits[0]) else { return .None }
+    let .Some(b) = whole_of(bits[1]) else { return .None }
+    let .Some(y) = whole_of(bits[2]) else { return .None }
+    .Some((a, b, y))
+}
+
+priv fn way_of(cells: [str]) -> Way {
+    let way = Way.Unsure
+    for c in cells {
+        for side in c.split("→") {
+            let day = side.trim().split(" ")
+            let .Some((a, b, _y)) = slashed(day[0]) else { continue }
+            let own = if a > 12 { Way.Day } else if b > 12 { Way.Month } else { continue }
+            if way != .Unsure && way != own { return .Neither }
+            way = own
+        }
+    }
+    way
+}
+
+/// A day, in the ways people and Notion write one.
+priv fn day(t: str, way: Way) -> Option<str> {
+    let bits: Vec<str> = []
+    for sep in ["-", "/"] {
+        let b = t.split(sep)
+        if b.len() == 3 && b[0].len() == 4 { bits = move b; break }
+    }
+    if bits.len() == 3 {
+        let .Some(y) = whole_of(bits[0]) else { return .None }
+        let .Some(m) = whole_of(bits[1]) else { return .None }
+        let .Some(d) = whole_of(bits[2]) else { return .None }
+        return dated(y, m, d)
+    }
+    if slashed(t) is .Some((a, b, y)) { return if way == .Day { dated(y, b, a) } else if way == .Month { dated(y, a, b) } else { .None } }
+    let dots = t.split(".")
+    if dots.len() == 3 && dots[2].len() == 4 {
+        let .Some(d) = whole_of(dots[0]) else { return .None }
+        let .Some(m) = whole_of(dots[1]) else { return .None }
+        let .Some(y) = whole_of(dots[2]) else { return .None }
+        return dated(y, m, d)
+    }
+    // December 22, 2026 or 22 December 2026.
+    let words: Vec<str> = []
+    for w in t.replace(",", " ").split(" ") { if w != "" { words.push(w.clone()) } }
+    if words.len() != 3 { return .None }
+    let first = !(whole_of(words[0]) is .None)
+    let name = std.text.lower(if first { words[1].clone() } else { words[0].clone() })
+    let .Some(m) = MONTHS.find_index({ x => x == name || (name.len() == 3 && x.starts_with(name)) }) else { return .None }
+    let .Some(d) = whole_of(if first { words[0].clone() } else { words[1].clone() }) else { return .None }
+    let .Some(y) = whole_of(words[2]) else { return .None }
+    dated(y, m + 1, d)
+}
+
+/// A time of day as `09:30`. One with seconds is nothing, as Notion has no room for them.
+priv fn hour(t: str) -> Option<str> {
+    let low = std.text.lower(t).replace(" ", "")
+    let half: u64 = if low.ends_with("pm") { 2 } else if low.ends_with("am") { 1 } else { 0 }
+    if half > 0 { low = low[..low.len() - 2].clone() }
+    let bits = low.split(":")
+    if bits.len() < 2 || bits.len() > 3 || (bits.len() == 3 && bits[2] != "00" && bits[2] != "00.000") || bits[1].len() != 2 { return .None }
+    let .Some(h) = whole_of(bits[0]) else { return .None }
+    let .Some(m) = whole_of(bits[1]) else { return .None }
+    if m > 59 || h > 23 || (half > 0 && (h < 1 || h > 12)) { return .None }
+    if half == 1 && h == 12 { h = 0 } else if half == 2 && h < 12 { h += 12 }
+    .Some("${two(h)}:${two(m)}")
+}
+
+/// A day with or without a time.
+priv fn moment(cell: str, way: Way) -> Option<str> {
+    let t = cell.trim()
+    if day(t, way) is .Some(d) { return .Some(d.clone()) }
+    // The time starts after the first gap that leaves a day in front of it.
+    for i in 0..t.len() {
+        if t.byte(i) != ' ' && t.byte(i) != 'T' { continue }
+        let .Some(d) = day(t[..i].trim(), way) else { continue }
+        if hour(t[i + 1..].trim()) is .Some(h) { return .Some("${d}T$h") }
+    }
+    .None
+}
+
+/// A moment, or two with an arrow between them, the way a cell holds it.
+priv fn date(cell: str, way: Way) -> Option<str> {
+    let ends = cell.split("→")
+    let .Some(a) = moment(ends[0], way) else { return .None }
+    if ends.len() == 1 { return .Some(a) }
+    if ends.len() > 2 { return .None }
+    let .Some(b) = moment(ends[1], way) else { return .None }
+    .Some("$a/$b")
+}
+
+priv fn tick(cell: str) -> Option<bool> {
+    match std.text.lower(cell.trim()) { "yes" | "true" => .Some(true), "no" | "false" => .Some(false), _ => .None }
+}
+
+priv fn is_url(cell: str) -> bool {
+    let t = cell.trim()
+    (t.starts_with("https://") || t.starts_with("http://")) && t.len() > 10 && !t.contains(" ") && !t.contains("\n")
+}
+
+priv fn is_email(cell: str) -> bool {
+    let bits = cell.trim().split("@")
+    if bits.len() != 2 || bits[0] == "" || !bits[1].contains(".") || bits[1].starts_with(".") || bits[1].ends_with(".") { return false }
+    !cell.trim().contains(" ") && !cell.contains(",") && !cell.contains(":") && !cell.contains("\n")
+}
+
+/// Few enough words, coming back often enough, to be choices.
+priv fn are_choices(cells: [str]) -> bool {
+    if cells.len() < 4 { return false }
+    let seen = Map.new<str, bool>()
+    for c in cells {
+        let t = c.trim()
+        if t.contains(",") || t.contains("\n") || t.len() > 60 { return false }
+        let _ = seen.put(move t, true)
+        if seen.len() > CHOICES { return false }
+    }
+    seen.len() * 2 <= cells.len()
+}
+
+/// The type of a column, by Notion's name, from its filled cells.
+pub fn guess(cells: [str], comma: bool) -> str {
+    if cells.is_empty() { return "text" }
+    if cells.all({ c => !(tick(c) is .None) }) { return "checkbox" }
+    if signed(cells[0], comma) is .Some((_n, format)) {
+        if cells.all({ c => if signed(c, comma) is .Some((_x, f)) { f == format } else { false } }) { return "number" }
+    }
+    let way = way_of(cells)
+    if cells.all({ c => !(date(c, way) is .None) }) { return "date" }
+    if cells.all({ c => is_url(c) }) { return "url" }
+    if cells.all({ c => is_email(c) }) { return "email" }
+    if are_choices(cells) { return "select" }
+    "text"
+}
+
+// ---- a database
+
+/// Turns a file into a database. The first column names the rows. `comma` is for numbers written as `0,5`.
+pub fn table(sheet: Sheet, title: str, comma: bool) -> potion.table.Table {
+    let t = potion.table.Table { title: title.clone() }
+    for r in sheet.rows { t.rows.push(potion.table.Row { cells: r.clone() }) }
+    for k in 0..sheet.head.len() {
+        let col = potion.table.Column { name: sheet.head[k].clone(), kind: .Text, width: if k == 0 { 280 } else { 200 }, wire: if k == 0 { "title" } else { "text" } }
+        if k > 0 {
+            let filled: Vec<str> = []
+            for r in sheet.rows { if r[k].trim() != "" { filled.push(r[k].clone()) } }
+            col.wire = guess(filled, comma)
+            col.kind = potion.props.kind_of(col.wire)
+        }
+        t.columns.push(move col)
+        if k > 0 { fill(mut t, k, comma) }
+    }
+    if t.columns.is_empty() { t.columns.push(potion.table.Column { name: "Name", kind: .Text, width: 280, wire: "title" }) }
+    t.settle()
+    t
+}
+
+/// Writes the cells of a column the way its type holds them.
+priv fn fill(mut t: potion.table.Table, k: u64, comma: bool) {
+    let wire = t.columns[k].wire.clone()
+    if wire == "text" { return }
+    let cells: Vec<str> = []
+    for r in t.rows { cells.push(r.cells[k].clone()) }
+    let way = way_of(cells)
+    for r in 0..t.rows.len() {
+        let c = cells[r].trim()
+        if c == "" { t.rows[r].cells[k] = ""; continue }
+        match wire {
+            "number" => if signed(c, comma) is .Some((n, format)) { t.rows[r].cells[k] = n.clone(); t.columns[k].face.format = format.clone() }
+            "checkbox" => t.rows[r].cells[k] = if tick(c) == .Some(true) { "1" } else { "" }
+            "date" => if date(c, way) is .Some(d) { t.rows[r].cells[k] = d.clone() }
+            "select" => { t.ensure_option(k, c); t.rows[r].cells[k] = c.clone() }
+            _ => t.rows[r].cells[k] = c.clone()
+        }
+    }
+}
+
+/// Whether numbers in a file have a comma before their decimals: files parted by semicolons usually do, as the
+/// comma was taken. Some with both `1.5` and semicolons don't.
+pub fn commas(text: str, sheet: Sheet) -> bool {
+    if separator(text) != ';' { return false }
+    for r in sheet.rows { for c in r { if number(c, true) is .None && number(c, false) is .Some(_) { return false } } }
+    true
+}

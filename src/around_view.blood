@@ -86,6 +86,7 @@ priv fn panels(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     if s.around.bin is .Some(q) { bin(s, p, mut v, q) }
     if potion.review.at(s) is .Some(i) { review(s, p, mut v, i) }
     if s.around.copy_card { copy_card(s, p, mut v) }
+    bring(s, p, mut v)
     if s.around.page.card && s.open != "" { page_card(s, p, mut v) }
 }
 

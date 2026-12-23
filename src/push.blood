@@ -585,11 +585,20 @@ priv fn tint(c: u64) -> str { match c { 1 => "yellow", 2 => "green", 3 => "blue"
 /// A new database: its block, its first view, and its columns. Rows are sent by `table`.
 pub fn begin_table(mut mk: Maker, space: str, up: str, within: str, parent: str, t: potion.table.Table, who: str, now: i64) -> Push {
     let x = blank(mut mk, space, up, within, parent)
+    x.block.id = mk.uuid()
+    x.view_id = mk.uuid()
+    lay_table(mut mk, x, t, if within == "block" { "collection_view" } else { "collection_view_page" }, who, now)
+}
+
+/// The same, for one whose ids are chosen. `kind` says whether it is a page of its own or a part of one.
+pub fn lay_table(mut mk: Maker, blank: potion.notion.Item, t: potion.table.Table, kind: str, who: str, now: i64) -> Push {
+    let x = blank.clone()
     x.blocks = []
     x.fresh = false
     let db = x.raw.clone()
-    x.block.id = mk.uuid()
-    x.view_id = mk.uuid()
+    let space = x.space.clone()
+    let within = x.block.within.clone()
+    let up = x.block.up.clone()
     let made = potion.table.Table { rows: [], ..t.clone() }
     name_columns(mut mk, mut made)
     made.columns[0].id = "title"
@@ -603,7 +612,6 @@ pub fn begin_table(mut mk: Maker, space: str, up: str, within: str, parent: str,
     }
     let fields = list(schema)
     let point = "{\"table\":\"collection\",\"id\":${q(db)},\"spaceId\":${q(space)}}"
-    let kind = if within == "block" { "collection_view" } else { "collection_view_page" }
     let ops: Vec<str> = [
         op("collection", db, space, "[]", "set", "{\"id\":${q(db)},\"version\":1,\"alive\":true,\"space_id\":${q(space)},\"parent_id\":${q(x.block.id)},\"parent_table\":\"block\",\"name\":[[${q(made.title)}]],\"schema\":{${fields[1..fields.len() - 1]}}}")
         op("collection_view", x.view_id, space, "[]", "set", "{\"id\":${q(x.view_id)},\"version\":1,\"alive\":true,\"space_id\":${q(space)},\"type\":\"table\",\"name\":\"\",\"parent_id\":${q(x.block.id)},\"parent_table\":\"block\",\"format\":{\"collection_pointer\":$point,\"table_properties\":${list(shown)}}}")

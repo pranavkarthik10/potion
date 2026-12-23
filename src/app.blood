@@ -999,6 +999,7 @@ pub fn State.note_command(mut s: State, id: i32, on: str) needs { potion.layout.
     let .Some(i) = s.lib.index(on) else { potion.mac.Mac.beep(); return }
     if s.lib.notes[i].notion && id != potion.cmd.EXPORT && id != potion.cmd.REVEAL && id != potion.cmd.COPY_LINK && id != potion.cmd.INFO && id != potion.cmd.EXPORT_HTML && id != potion.cmd.EXPORT_PDF && !potion.sync.on(s) { potion.mac.Mac.beep(); s.complain("Sign in to Notion first. It’s in the File menu."); return }
     match id {
+        potion.cmd.IMPORT_INTO => potion.bring.choose(mut s, on)
         _ if id >= potion.cmd.COPY_LINK && id <= potion.cmd.HISTORY => potion.page.run(mut s, id, on)
         potion.cmd.PIN if s.lib.notes[i].notion => { if !potion.sync.star(mut s, i) { potion.mac.Mac.beep() }; s.list() }
         potion.cmd.ERASE if s.lib.notes[i].notion => if s.lib.notes[i].trashed && potion.bin.sure(s.title_of(i)) { potion.bin.wipe(mut s, potion.strip.spot(s, on), "block") }
@@ -1074,6 +1075,8 @@ priv fn State.edit_link(mut s: State) needs { potion.mac.Mac } {
 pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
     needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     s.goal = .None
+    // Nothing else happens under the question before an import.
+    if s.around.bring.plan is .Some(_) && (id < 500 || id >= 510) { potion.mac.Mac.beep(); return }
     if potion.pop.command(mut s, id) { return }
     if (id == potion.cmd.UNDO || id == potion.cmd.REDO) && potion.side.undo(mut s, id == potion.cmd.UNDO) { return }
     if !s.is_table() && s.edit is .Some(_) { if potion.grid.edit_command(mut s, id) { return }; potion.grid.commit(mut s) }
@@ -1130,6 +1133,8 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         // As in Notion, ⌘K with nothing selected is quick find.
         potion.cmd.LINK if s.open == "" || s.is_table() || s.frozen() || (s.ed.sel.empty() && s.ed.link_at(s.ed.sel.lo()) == "") => potion.around.run(mut s, potion.cmd.QUICK, mut c)
         _ if id >= 350 && id < 400 => potion.around.run(mut s, id, mut c)
+        potion.cmd.IMPORT_INTO => { let on = s.open.clone(); s.note_command(id, on) }
+        _ if id >= 500 && id < 510 => { potion.bring.run(mut s, id); s.focus_body(mut c) }
         _ if id >= 470 && id < 500 => potion.review.run(mut s, id, mut c)
         _ => {
             // A property can be put back also while the rest of its page is on its way.
@@ -1587,6 +1592,8 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
         .Mods | .KeyUp { .. } => return
         _ => {}
     }
+    // The question before an import has the keyboard.
+    if potion.bring.keyed(mut s, ev) { return }
     potion.tips.hush(mut s)
     if s.open == "" { return }
     s.blink = true
@@ -1821,6 +1828,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             potion.page.tick(mut s)
             potion.templates.tick(mut s)
             potion.buttons.tick(mut s, mut c)
+            potion.bring.tick(mut s)
             potion.copy.pump(mut s)
             potion.spotlight.pump(mut s)
             potion.spotlight.open_pending(mut s, mut c)

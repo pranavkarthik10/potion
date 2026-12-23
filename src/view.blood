@@ -131,7 +131,7 @@ pub fn draw(s: potion.app.State, mut v: ui.View<potion.app.Msg>) {
                 // Beside the text and not inside it, or the text would take its clicks.
                 if s.slash is .Some(open) { slash(s, p, mut v, open) }
                 if s.pop is .Some(o) { popover(s, p, mut v, o) }
-                if s.shows_tools() && s.around.review is .None { tools(s, p, mut v) }
+                if s.shows_tools() && s.around.review is .None && s.around.bring.plan is .None { tools(s, p, mut v) }
                 page_links(s, p, mut v)
                 seek(s, p, mut v)
                 update_notice(s, p, mut v)

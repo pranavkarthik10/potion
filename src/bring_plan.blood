@@ -1,0 +1,534 @@
+/// Looks through files and folders to import, and works out which pages and databases they make: which is inside
+/// which, where links between them lead, and which pictures go along. Nothing is sent here.
+namespace potion.bring
+
+/// More files than this at once are refused.
+priv const MOST: u64 = 20_000
+/// A larger file than this isn't read.
+priv const LARGE: u64 = 40_000_000
+
+@derive(Copy, Eq)
+enum Sort { Dir, Md, Words, Csv, Tsv, Html, Zip, Other }
+
+/// A file or folder that was found.
+struct Found {
+    path: str
+    name: str
+    sort: Sort
+    kids: Vec<u64> = []
+    /// Its name without the ending and without the id Notion puts there, and that id.
+    stem: str = ""
+    id: str = ""
+    /// A folder that only came with the archive around it, so it makes no page when it needn't.
+    loose: bool = false
+    size: u64 = 0
+    draft: Option<potion.md.Draft> = .None
+    table: Option<potion.table.Table> = .None
+    /// The part that was made of it, counted from 1.
+    part: u64 = 0
+    /// A page has it in it, or why it is left out was said.
+    told: bool = false
+}
+
+/// One thing to be made. What is in it waits in a file of its own.
+@derive(std.Json)
+pub struct Part {
+    /// `page`, `db`, or `row` for the page of a row.
+    pub kind: str = ""
+    pub title: str = ""
+    /// The part around it, counted from 1, and nothing for one at the top.
+    pub up: u64 = 0
+    /// Its ids in Notion. A database has one for itself, one for its block and one for its view.
+    pub raw: str = ""
+    pub block: str = ""
+    pub view: str = ""
+    pub kids: Vec<u64> = []
+    pub rows: u64 = 0
+}
+
+/// A picture or file that goes in block `at` of a page.
+@derive(std.Json)
+pub struct Shot { pub at: u64 = 0, pub file: potion.sync.File = potion.sync.File {} }
+
+/// What is in a page, as it waits on the disk.
+@derive(std.Json)
+pub struct Leaf {
+    pub blocks: Vec<potion.doc.Block> = []
+    pub links: Vec<str> = []
+    /// Plain tables, and the id each has.
+    pub grids: Vec<potion.md.Grid> = []
+    pub names: Vec<str> = []
+    pub shots: Vec<Shot> = []
+}
+
+@derive(Copy, Eq)
+pub enum Stage { Look, Read, Sort, Ready }
+
+/// An import that nobody has said yes to yet.
+pub struct Plan {
+    /// The page it goes in, or nothing for the top of the workspace.
+    pub into: str = ""
+    pub stage: Stage = .Look
+    pub parts: Vec<Part> = []
+    pub shots: u64 = 0
+    pub lost: Vec<str> = []
+    /// Where what is read waits until it is sent.
+    pub dir: str = ""
+    found: Vec<Found> = []
+    roots: Vec<u64> = []
+    /// Folders and archives still to be looked through.
+    todo: Vec<u64> = []
+    unpacking: Option<u64> = .None
+    zips: u64 = 0
+    /// How far reading and sorting are.
+    at: u64 = 0
+    places: Map<str, u64> = Map.new()
+}
+
+// ---- names
+
+priv fn hexes(t: str) -> bool { for i in 0..t.len() { let c = t.byte(i); if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false } }; t != "" }
+
+/// A name without its ending, and the id that Notion ends the names of its files with.
+pub fn split_name(name: str, dir: bool) -> (str, str) {
+    let dot = if dir { Option<u64>.None } else { (try std.text.rfind(name, ".")).ok() }
+    let stem = if dot is .Some(k) && k > 0 { name[..k].clone() } else { name.clone() }
+    if stem.len() > 33 && stem.byte(stem.len() - 33) == ' ' && hexes(stem[stem.len() - 32..].clone()) { return (stem[..stem.len() - 33].trim(), stem[stem.len() - 32..].clone()) }
+    if stem.len() == 32 && hexes(stem) { return ("", stem) }
+    (stem.trim(), "")
+}
+
+priv fn sort_of(name: str) -> Sort {
+    let k = (try std.text.rfind(name, ".")).ok() ?? name.len()
+    match std.text.lower(name[k..]) {
+        ".md" | ".markdown" | ".mdown" | ".mkd" => .Md
+        ".txt" | ".text" => .Words
+        ".csv" => .Csv
+        ".tsv" | ".tab" => .Tsv
+        ".html" | ".htm" => .Html
+        ".zip" => .Zip
+        _ => .Other
+    }
+}
+
+priv fn base_name(path: str) -> str { if (try std.text.rfind(path, "/")) is .Ok(k) { path[k + 1..].clone() } else { path.clone() } }
+priv fn folder_of(path: str) -> str { if (try std.text.rfind(path, "/")) is .Ok(k) { path[..k].clone() } else { "" } }
+
+// ---- looking
+
+fn Plan.add(mut p: Plan, path: str, name: str, dir: bool) -> u64 {
+    let sort = if dir { Sort.Dir } else { sort_of(name) }
+    let (stem, id) = split_name(name, dir)
+    if sort == .Csv && id == "" && stem.ends_with("_all") { let (own, own_id) = split_name(stem[..stem.len() - 4].clone(), true); if own_id != "" { stem = move own; id = move own_id } }
+    p.found.push(Found { path: path.clone(), name: name.clone(), sort, stem: move stem, id: move id })
+    let k = p.found.len() - 1
+    let _ = p.places.put(path.clone(), k)
+    if sort == .Dir || sort == .Zip { p.todo.push(k) }
+    k
+}
+
+/// Starts a plan with the files and folders someone chose.
+pub fn plan(paths: [str], into: str, dir: str) -> Plan needs { std.sys.Fs } {
+    let p = Plan { into: into.clone(), dir: dir.clone() }
+    for path in paths {
+        let own = path.clone()
+        while own.len() > 1 && own.ends_with("/") { own = own[..own.len() - 1].clone() }
+        let name = base_name(own)
+        if own == "" || p.places.contains(own) { continue }
+        let .Ok(st) = (try std.sys.Fs.stat(own)) else { p.lost.push("$name can’t be opened"); continue }
+        if !(st.kind is .Dir | .File) { p.lost.push("$name is only a link to something else"); continue }
+        let k = p.add(own, name, st.kind is .Dir)
+        p.found[k].size = st.len
+        p.roots.push(k)
+    }
+    p
+}
+
+/// Does a little more of the work. True once there is nothing left to do.
+pub fn Plan.step(mut p: Plan, mut mk: potion.push.Maker, now: i64) -> bool needs { std.sys.Fs, potion.mac.Mac } {
+    match p.stage {
+        .Look => p.look()
+        .Read => {
+            let bytes: u64 = 0
+            while p.at < p.found.len() && bytes < 1_000_000 { let k = p.at; bytes += p.found[k].size + 20_000; p.read(k, now); p.at += 1 }
+            if p.at >= p.found.len() { p.join(mut mk, now); p.at = 0; p.stage = .Sort }
+        }
+        .Sort => {
+            for _ in 0..10u64 { if p.at < p.parts.len() { let k = p.at; p.finish(mut mk, k); p.at += 1 } }
+            if p.at >= p.parts.len() { p.leftovers(); p.stage = .Ready; p.found = []; p.places = Map.new() }
+        }
+        .Ready => {}
+    }
+    p.stage == .Ready
+}
+
+/// Says which files nothing was made of.
+fn Plan.leftovers(mut p: Plan) {
+    let names: Vec<str> = []
+    for f in p.found { if f.sort == .Other && !f.told { names.push(f.name.clone()) } }
+    if names.len() > 4 { p.lost.push("${names.len()} files that aren’t pages or in one, such as ${names[0]}, are left out"); return }
+    for n in names { p.lost.push("$n isn’t a kind Potion reads, and no page has it in it") }
+}
+
+fn Plan.look(mut p: Plan) needs { std.sys.Fs, potion.mac.Mac } {
+    if p.unpacking is .Some(k) {
+        let .Some(how) = potion.mac.Mac.files("unpacked", "", "") else { return }
+        p.unpacking = .None
+        let to = "${p.dir}/files/$k"
+        if how != "good" { p.lost.push("${p.found[k].name} couldn’t be unpacked"); return }
+        // From here on it is the folder it was unpacked to.
+        p.found[k].path = to.clone()
+        p.found[k].sort = .Dir
+        p.found[k].loose = true
+        let _ = p.places.put(to, k)
+        p.todo.push(k)
+        return
+    }
+    let .Some(k) = p.todo.try_pop() else { p.stage = .Read; p.at = 0; return }
+    let at = p.found[k].path.clone()
+    if p.found[k].sort == .Zip {
+        p.zips += 1
+        let to = "${p.dir}/files/$k"
+        let made = try std.sys.Fs.make_dir_all(to)
+        if p.zips > 50 || made is .Err(_) || potion.mac.Mac.files("unpack", at, to) is .None { p.lost.push("${p.found[k].name} couldn’t be unpacked"); return }
+        p.unpacking = .Some(k)
+        return
+    }
+    let .Ok(all) = (try std.sys.Fs.list(at)) else { p.lost.push("${p.found[k].name} can’t be opened"); return }
+    let names: Vec<(str, bool)> = []
+    for e in all { if !e.name.starts_with(".") && e.name != "__MACOSX" && e.kind is .Dir | .File { names.push((e.name.clone(), e.kind is .Dir)) } }
+    names.sort_by({ a, b => std.text.cmp(std.text.lower(a.0), std.text.lower(b.0)) })
+    for (name, dir) in names {
+        if p.found.len() >= MOST { p.todo = []; p.lost.push("Only the first $MOST files were looked at"); return }
+        let n = p.add("$at/$name", name, dir)
+        p.found[k].kids.push(n)
+    }
+}
+
+// ---- reading
+
+/// The words of a file, or why there are none.
+priv fn words_in(path: str) -> Result<str, str> needs { std.sys.Fs, potion.mac.Mac } {
+    let .Ok(d) = (try std.sys.Fs.read(path)) else { return .Err("can’t be opened") }
+    if potion.letters.read(d) is .Some(t) { return .Ok(t) }
+    if potion.letters.odd(d) { return .Err("isn’t text") }
+    if potion.mac.Mac.files("text", path, "") is .Some(t) { return .Ok(t) }
+    .Ok(potion.letters.western(d))
+}
+
+fn Plan.read(mut p: Plan, k: u64, now: i64) needs { std.sys.Fs, potion.mac.Mac } {
+    let f = p.found[k].clone()
+    if f.sort == .Dir || f.sort == .Zip || f.sort == .Other { return }
+    if (try std.sys.Fs.stat(f.path)) is .Ok(st) { p.found[k].size = st.len; if st.len > LARGE { p.lost.push("${f.name} is too large"); p.found[k].sort = .Other; p.found[k].told = true; return } }
+    let text = match words_in(f.path) { .Ok(t) => t, .Err(why) => { p.lost.push("${f.name} $why"); p.found[k].sort = .Other; p.found[k].told = true; return } }
+    if text.trim() == "" && (f.sort == .Csv || f.sort == .Tsv) { p.lost.push("${f.name} is empty"); p.found[k].sort = .Other; p.found[k].told = true; return }
+    match f.sort {
+        .Md => p.found[k].draft = .Some(potion.md.file(text))
+        .Html => p.found[k].draft = .Some(potion.md.html(text))
+        .Words => p.found[k].draft = .Some(potion.md.words(text))
+        _ => {
+            let sheet = potion.csv.read(text, f.sort == .Tsv)
+            p.found[k].table = .Some(potion.csv.table(sheet, titled(f), potion.csv.commas(text, sheet)))
+        }
+    }
+    let _ = now
+}
+
+priv fn titled(f: Found) -> str { if f.stem == "" { "Untitled" } else { f.stem.clone() } }
+
+// ---- what becomes what
+
+/// Whether there is anything in a folder to make a page of.
+fn Plan.useful(p: Plan, k: u64) -> bool {
+    let f = p.found[k]
+    if f.sort != .Dir { return !(f.draft is .None && f.table is .None) }
+    f.kids.any({ x => p.useful(x) })
+}
+
+/// What is in a folder, with what is in archives among it in their place.
+fn Plan.inside(p: Plan, kids: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in kids { if p.found[k].loose { for x in p.inside(p.found[k].kids) { out.push(x) } } else { out.push(k) } }
+    out
+}
+
+/// Works out the pages and databases, each after the one around it.
+fn Plan.join(mut p: Plan, mut mk: potion.push.Maker, now: i64) {
+    let tops: Vec<u64> = []
+    for k in p.roots.clone() {
+        // A folder or archive with one page in it, as Notion makes, is that page.
+        let kids = p.inside(p.found[k].kids)
+        if p.found[k].sort == .Dir {
+            let own = kids.filter({ x => p.useful(x) })
+            let heads = p.heads(own)
+            if heads.len() == 1 { for x in kids { tops.push(x) }; continue }
+            p.found[k].kids = move kids
+            p.found[k].loose = false
+        }
+        tops.push(k)
+    }
+    p.gather(tops, 0, mut mk, now)
+}
+
+/// The files and folders among these that make something by themselves, not as part of another.
+fn Plan.heads(p: Plan, all: [u64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in all {
+        let f = p.found[k]
+        if !p.useful(k) { continue }
+        if all.any({ x => x != k && p.over(x, k) }) { continue }
+        let _ = f
+        out.push(k)
+    }
+    out
+}
+
+/// Whether file `a` stands for `b` too: the page of a folder, or a fuller list of the same rows.
+fn Plan.over(p: Plan, a: u64, b: u64) -> bool {
+    let x = p.found[a]
+    let y = p.found[b]
+    // Newer exports leave the id out of the names of folders.
+    if x.stem != y.stem || (x.id != y.id && !(y.sort == .Dir && y.id == "")) || folder_of(x.path) != folder_of(y.path) || x.sort == .Dir || !p.useful(a) { return false }
+    if y.sort == .Dir { return x.sort != .Csv && x.sort != .Tsv || x.id != "" }
+    if x.id == "" { return false }
+    if x.sort == .Csv && y.sort == .Csv { return x.name.contains("_all.") && !y.name.contains("_all.") }
+    x.sort == .Csv && y.sort == .Html
+}
+
+fn Plan.make(mut p: Plan, kind: str, title: str, up: u64, mut mk: potion.push.Maker) -> u64 {
+    let part = Part { kind: kind.clone(), title: title.replace("\n", " ").trim(), up, raw: mk.uuid() }
+    if kind == "db" { part.block = mk.uuid(); part.view = mk.uuid() }
+    p.parts.push(move part)
+    let n = p.parts.len()
+    if up > 0 { p.parts[up - 1].kids.push(n) }
+    n
+}
+
+/// Makes parts of these files and folders, inside part `up`.
+fn Plan.gather(mut p: Plan, all: [u64], up: u64, mut mk: potion.push.Maker, now: i64) {
+    for k in p.heads(all) {
+        let f = p.found[k].clone()
+        let folder = all.find_index({ x => x != k && p.found[x].sort == .Dir && p.found[x].part == 0 && p.over(k, x) })
+        let kids: Vec<u64> = if f.sort == .Dir { p.inside(f.kids) } else if folder is .Some(i) { p.inside(p.found[all[i]].kids) } else { [] }
+        // What this one stands for leads to it as well.
+        let same = all.to_vec().filter({ x => x != k && p.found[x].part == 0 && p.over(k, x) })
+        if f.table is .Some(t) {
+            let n = p.make("db", titled(f), up, mut mk)
+            p.found[k].part = n
+            for x in same { p.found[x].part = n }
+            p.base(n, t, kids, mut mk, now)
+            continue
+        }
+        let title = if f.draft is .Some(d) && d.title != "" { d.title.clone() } else { titled(f) }
+        let n = p.make("page", title, up, mut mk)
+        p.found[k].part = n
+        for x in same { p.found[x].part = n }
+        p.gather(kids, n, mut mk, now)
+    }
+}
+
+/// A database, and the pages Notion exports beside it, one for each row with something in it.
+fn Plan.base(mut p: Plan, n: u64, t: potion.table.Table, kids: [u64], mut mk: potion.push.Maker, now: i64) {
+    let own = t.clone()
+    potion.push.name_table(mut mk, mut own)
+    let names = own.columns.map({ c => c.name.clone() })
+    // Rows are named by their title, and two can have the same one.
+    let at = Map.new<str, Vec<u64>>()
+    for i in 0..own.rows.len() { at.push_entry(own.rows[i].cells[0].trim(), i) }
+    let used = Map.new<u64, bool>()
+    let heads = p.heads(kids)
+    let pages: Vec<(u64, u64)> = []
+    let loose: Vec<u64> = []
+    for k in heads {
+        let f = p.found[k].clone()
+        let .Some(d) = f.draft else { loose.push(k); continue }
+        let title = if d.title != "" { d.title.trim() } else { titled(f) }
+        let free = (at.lookup(title) ?? (at.lookup(f.stem) ?? [])).filter({ i => !used.contains(i) })
+        let r = if free.is_empty() {
+            let cells: Vec<str> = [title.clone()]
+            own.rows.push(potion.table.Row { cells: move cells })
+            own.rows.len() - 1
+        } else { free[0] }
+        let _ = used.put(r, true)
+        pages.push((k, r))
+    }
+    own.settle()
+    // Notion puts rows it has no order for in the order they were made.
+    let total = own.rows.len().to_i64()
+    for i in 0..own.rows.len() { own.rows[i].id = mk.uuid(); own.rows[i].made = now - total + i.to_i64() }
+    for (k, r) in pages {
+        let f = p.found[k].clone()
+        if f.draft is .Some(d) { p.found[k].draft = .Some(unlisted(d, names)) }
+        let m = p.make("row", own.rows[r].cells[0], n, mut mk)
+        p.parts[m - 1].raw = own.rows[r].id.clone()
+        p.found[k].part = m
+        let below: Vec<u64> = []
+        for x in kids { if x != k && p.found[x].part == 0 && p.over(k, x) { p.found[x].part = m; if p.found[x].sort == .Dir { for y in p.inside(p.found[x].kids) { below.push(y) } } } }
+        p.gather(below, m, mut mk, now)
+    }
+    p.parts[n - 1].rows = own.rows.len()
+    p.tables(n, own)
+    // What isn't a row can't be in a database, so it goes beside it.
+    let up = p.parts[n - 1].up
+    p.gather(loose, up, mut mk, now)
+}
+
+/// Keeps a finished table with the file it came from.
+fn Plan.tables(mut p: Plan, n: u64, t: potion.table.Table) { if p.found.find_index({ f => f.part == n && !(f.table is .None) }) is .Some(k) { p.found[k].table = .Some(t.clone()) } }
+
+/// Takes the row's own values off the top of its page, where Notion writes them out as `Status: Done`.
+priv fn unlisted(d: potion.md.Draft, names: [str]) -> potion.md.Draft {
+    let out = d.clone()
+    if out.blocks.is_empty() || !(out.blocks[0].kind is .Body) { return out }
+    let lines = out.blocks[0].text.split("\n")
+    if lines.all({ l => names.any({ n => l.starts_with("$n: ") || l.trim() == "$n:" }) }) { let _ = out.blocks.try_remove(0) }
+    out
+}
+
+// ---- what is in each
+
+priv fn leaf_path(dir: str, k: u64) -> str { "$dir/$k.json" }
+
+/// Where an address in a file leads among the files here.
+fn Plan.leads(p: Plan, from: str, url: str) -> Option<u64> {
+    if url == "" || url.starts_with("#") || url.contains("://") || url.starts_with("data:") || url.starts_with("mailto:") || url.starts_with("tel:") { return .None }
+    let cut = (try url.find("#")).ok() ?? url.len()
+    let to = url[..cut].clone()
+    for t in [potion.md.unescaped(to), to.clone()] {
+        let path = std.path.normalize(if t.starts_with("/") { t.clone() } else { "${folder_of(from)}/$t" })
+        if p.places.lookup(path) is .Some(k) { return .Some(k) }
+    }
+    // The same name can be spelled with other bytes on the disk. Notion's id in it settles that.
+    let (_stem, id) = split_name(potion.md.last_part(to), false)
+    if id == "" { return .None }
+    p.found.find_index({ f => f.id == id && f.part > 0 })
+}
+
+/// The address of a part, as links in this app have it, and as Notion has it.
+fn Plan.address(p: Plan, n: u64) -> (str, str) {
+    let x = p.parts[n - 1]
+    ("${potion.md.PAGE_LINK}${potion.notion.note_id(x.raw)}", "/${(if x.kind == "db" { x.block } else { x.raw }).replace("-", "")}")
+}
+
+/// A page in another, where it stands.
+fn Plan.door(p: Plan, n: u64, indent: u64) -> potion.doc.Block {
+    let x = p.parts[n - 1]
+    potion.doc.Block { kind: .Page, indent, target: potion.notion.note_id(x.raw), src: if x.kind == "db" { x.block.clone() } else { x.raw.clone() } }
+}
+
+priv fn mime_for(name: str) -> str {
+    let k = (try std.text.rfind(name, ".")).ok() ?? name.len()
+    match std.text.lower(name[k..]) { ".png" => "image/png", ".jpg" | ".jpeg" => "image/jpeg", ".gif" => "image/gif", ".webp" => "image/webp", ".svg" => "image/svg+xml", ".pdf" => "application/pdf", ".mp4" => "video/mp4", ".mp3" => "audio/mpeg", _ => "application/octet-stream" }
+}
+
+fn Plan.file(p: Plan, k: u64) -> Option<potion.sync.File> needs { std.sys.Fs, potion.mac.Mac } {
+    let f = p.found[k]
+    if potion.mac.Mac.files("told", f.path, "") is .Some(line) { let all = potion.sync.files_in(line); if !all.is_empty() { return .Some(all[0].clone()) } }
+    let .Ok(st) = (try std.sys.Fs.stat(f.path)) else { return .None }
+    .Some(potion.sync.File { path: f.path.clone(), name: f.name.clone(), mime: mime_for(f.name), size: st.len })
+}
+
+/// Where each link of a page goes: to a part, to another file here, or nowhere.
+@derive(Copy, Eq)
+enum Way { Out, Part(u64), File(u64), Broken, Drop }
+
+fn Plan.way(p: Plan, from: str, url: str) -> Way {
+    if url.contains("\x01") { return .Out }
+    if p.leads(from, url) is .Some(k) {
+        if p.found[k].part > 0 { return .Part(p.found[k].part) }
+        return if p.found[k].sort == .Other { .File(k) } else { .Broken }
+    }
+    if url.starts_with("#") || url == "" { return .Drop }
+    if url.contains("://") || url.starts_with("mailto:") || url.starts_with("tel:") || url.starts_with("www.") { .Out } else { .Broken }
+}
+
+/// Puts what is in a part on the disk, with its links and pictures sorted out.
+fn Plan.finish(mut p: Plan, mut mk: potion.push.Maker, i: u64) needs { std.sys.Fs, potion.mac.Mac } {
+    let n = i + 1
+    let part = p.parts[i].clone()
+    let path = leaf_path(p.dir, i)
+    let of = p.found.find_index({ f => f.part == n && (if part.kind == "db" { !(f.table is .None) } else { !(f.draft is .None) }) })
+    let wrote = if part.kind == "db" {
+        let t = potion.table.Table {}
+        if of is .Some(k) { if p.found[k].table is .Some(own) { t = own.clone() }; p.found[k].table = .None }
+        try std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(t)))
+    } else {
+        let d = potion.md.Draft {}
+        let from: str = ""
+        if of is .Some(k) { if p.found[k].draft is .Some(own) { d = own.clone() }; p.found[k].draft = .None; from = p.found[k].path.clone() }
+        let leaf = p.leaf(mut mk, n, d, from)
+        p.shots += leaf.shots.len()
+        for x in leaf.shots { if p.places.lookup(x.file.path) is .Some(k) { p.found[k].told = true } }
+        try std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(leaf)))
+    }
+    if wrote is .Err(_) { p.lost.push("“${part.title}” couldn’t be kept on this Mac, whose disk may be full") }
+}
+
+fn Plan.leaf(mut p: Plan, mut mk: potion.push.Maker, n: u64, d: potion.md.Draft, from: str) -> Leaf needs { std.sys.Fs, potion.mac.Mac } {
+    let title = p.parts[n - 1].title.clone()
+    let leaf = Leaf { grids: d.grids.clone() }
+    let ways: Vec<Way> = []
+    // How Notion has the address of a database, which isn't the id it is known by here.
+    let as_there: Vec<u32> = []
+    for url in d.links {
+        let w = p.way(from, url)
+        ways.push(w)
+        as_there.push(0)
+        leaf.links.push(if w is .Part(m) { let (own, _there) = p.address(m); own.clone() } else if url.starts_with("www.") { "https://$url" } else { url.clone() })
+    }
+    for j in 0..ways.len() {
+        if ways[j] is .Part(m) { if p.parts[m - 1].kind == "db" { let (_own, there) = p.address(m); leaf.links.push(there); as_there[j] = leaf.links.len().to_u32() } }
+    }
+    let broken: u64 = 0
+    for w in ways { if w is .Broken { broken += 1 } }
+    let placed = Map.new<u64, bool>()
+    for b in d.blocks {
+        // A line with nothing but a link to a page inside this one is that page.
+        if b.kind is .Body && !b.spans.is_empty() && b.spans[0].link != 0 && b.spans.all({ x => x.link == b.spans[0].link }) {
+            let w = ways[b.spans[0].link - 1]
+            if w is .Part(m) { if p.parts[m - 1].up == n && !placed.contains(m) { let _ = placed.put(m, true); leaf.blocks.push(p.door(m, b.indent)); continue } }
+            if w is .File(k) { if p.shot(mut leaf, k, b.indent, if b.text == p.found[k].name { "" } else { b.text.clone() }) { continue } }
+        }
+        if b.art is .Some(a) {
+            if a.url.starts_with("https://") || a.url.starts_with("http://") { leaf.blocks.push(b.clone()); continue }
+            let w = if a.url.starts_with("data:") { Way.Broken } else { p.way(from, a.url) }
+            if w is .File(k) { if p.shot(mut leaf, k, b.indent, a.note) { continue } }
+            p.lost.push(if a.url.starts_with("data:") { "A picture written into “$title” itself was left out" } else { "The picture ${a.name} in “$title” isn’t there" })
+            if a.note != "" { let own = potion.doc.Block.plain(.Body, a.note); own.indent = b.indent; leaf.blocks.push(move own) }
+            continue
+        }
+        if b.kind is .Page && b.target.starts_with(potion.md.GRID) {
+            let raw = mk.uuid()
+            leaf.names.push(raw.clone())
+            leaf.blocks.push(potion.doc.Block { kind: .Page, indent: b.indent, target: potion.notion.note_id(raw), src: raw.clone() })
+            continue
+        }
+        let own = b.clone()
+        led(mut own, ways, as_there)
+        leaf.blocks.push(move own)
+    }
+    for g in mut leaf.grids { for r in mut g.rows { for c in mut r { led(mut c, ways, as_there) } } }
+    for m in p.parts[n - 1].kids { if !placed.contains(m) && p.parts[m - 1].kind != "row" { leaf.blocks.push(p.door(m, 0)) } }
+    if broken > 0 { p.lost.push(if broken == 1 { "A link in “$title” leads to a file that isn’t here" } else { "$broken links in “$title” lead to files that aren’t here" }) }
+    leaf
+}
+
+/// Has the links in a block go where they go in Notion. Those that lead nowhere are only words.
+priv fn led(mut b: potion.doc.Block, ways: [Way], as_there: [u32]) {
+    for s in mut b.spans {
+        if s.link == 0 { continue }
+        let w = ways[s.link - 1]
+        s.original = as_there[s.link - 1]
+        if w is .Broken | .File(_) | .Drop { s.link = 0 }
+    }
+}
+
+/// Puts a picture or file in a page. False when it can't be read.
+fn Plan.shot(p: Plan, mut leaf: Leaf, k: u64, indent: u64, note: str) -> bool needs { std.sys.Fs, potion.mac.Mac } {
+    let .Some(f) = p.file(k) else { return false }
+    let a = potion.doc.Art { kind: potion.sync.kind_for(f.mime), name: f.name.clone(), note: note.clone() }
+    if a.kind == "image" && f.w > 0.0 { a.w = std.num.min(f.w, 700.0); a.ratio = f.h / f.w }
+    leaf.shots.push(Shot { at: leaf.blocks.len(), file: f.clone() })
+    leaf.blocks.push(potion.doc.Block { kind: .Media, indent, target: "\x01${f.name}", art: .Some(move a) })
+    true
+}

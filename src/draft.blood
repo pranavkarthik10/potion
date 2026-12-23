@@ -1,0 +1,205 @@
+/// A page being read from a file: its blocks, its links and its plain tables, as `mdfile.blood` and
+/// `webpage.blood` find them.
+namespace potion.md
+
+/// A plain table from a file. Each cell is a block with nothing but its text.
+@derive(std.Json)
+pub struct Grid { pub head: bool = false, pub rows: Vec<Vec<potion.doc.Block>> = [] }
+
+/// A plain table stands in the page as a `Page` block whose target is this and its number, until it has an id.
+pub const GRID: str = "\x02grid "
+
+@derive(std.Json)
+pub struct Draft {
+    pub title: str = ""
+    pub blocks: Vec<potion.doc.Block> = []
+    pub links: Vec<str> = []
+    pub grids: Vec<Grid> = []
+    /// Where the links of Markdown written as `[text][name]` go.
+    refs: Map<str, str> = Map.new()
+}
+
+/// A piece of a line in one style.
+struct Piece { text: str = "", marks: u8 = 0, link: u32 = 0, extra: u32 = 0 }
+
+/// A picture found inside a line. It becomes a block after it.
+struct Shot { url: str = "", note: str = "" }
+
+struct Line { all: Vec<Piece> = [], shots: Vec<Shot> = [] }
+
+fn Line.add(mut l: Line, text: str, marks: u8, link: u32) {
+    if text == "" { return }
+    let n = l.all.len()
+    if n > 0 && l.all[n - 1].marks == marks && l.all[n - 1].link == link && l.all[n - 1].extra == 0 { l.all[n - 1].text.push(text); return }
+    l.all.push(Piece { text: text.clone(), marks, link })
+}
+
+fn Line.bare(l: Line) -> bool { l.all.all({ p => p.extra == 0 && p.text.trim() == "" }) }
+
+/// Remembers an address, and gives the number spans know it by.
+fn Draft.link(mut d: Draft, url: str) -> u32 {
+    if url == "" { return 0 }
+    d.links.push(url.clone())
+    d.links.len().to_u32()
+}
+
+/// Adds an equation to a line, or its source when there is nothing to show for it.
+fn Draft.sum(mut d: Draft, mut l: Line, tex: str, marks: u8) {
+    let shown = potion.tex.plain(tex)
+    if shown.trim() == "" || tex.contains("\x01") { l.add("$$$tex$$", marks, 0); return }
+    d.links.push(potion.doc.sum_of(tex))
+    l.all.push(Piece { text: move shown, marks, extra: d.links.len().to_u32() })
+}
+
+/// A block of these pieces, without the spaces around them.
+fn Line.block(l: Line, kind: potion.doc.Kind, indent: u64) -> potion.doc.Block {
+    let b = potion.doc.Block { kind, indent: std.num.min(indent, potion.doc.MAX_INDENT) }
+    let a: u64 = 0
+    let z = l.all.len()
+    while a < z && l.all[a].extra == 0 && l.all[a].text.trim() == "" { a += 1 }
+    while z > a && l.all[z - 1].extra == 0 && l.all[z - 1].text.trim() == "" { z -= 1 }
+    for i in a..z {
+        let p = l.all[i]
+        let text = p.text.clone()
+        if p.extra == 0 {
+            if i == a { text = text.trim_start() }
+            if i + 1 == z { text = trim_end(text) }
+        }
+        if text == "" { continue }
+        b.text.push(text)
+        let n = b.spans.len()
+        if p.extra == 0 && n > 0 && b.spans[n - 1].extra == 0 && b.spans[n - 1].marks == p.marks && b.spans[n - 1].link == p.link { b.spans[n - 1].len += text.len(); continue }
+        b.spans.push(potion.doc.Span { len: text.len(), marks: p.marks, link: p.link, extra: p.extra, solo: p.extra != 0 })
+    }
+    b
+}
+
+priv fn trim_end(t: str) -> str {
+    let z = t.len()
+    while z > 0 && (t.byte(z - 1) == ' ' || t.byte(z - 1) == '\n' || t.byte(z - 1) == '\t' || t.byte(z - 1) == '\r') { z -= 1 }
+    t[..z].clone()
+}
+
+/// Adds a line as a block, unless it is empty, and then the pictures that were in it.
+fn Draft.put(mut d: Draft, l: Line, kind: potion.doc.Kind, indent: u64) {
+    if !l.bare() { d.blocks.push(l.block(kind, indent)) }
+    for x in l.shots { d.shot(x, indent) }
+}
+
+priv fn has(xs: [str], x: str) -> bool { xs.any({ y => y == x }) }
+
+/// The last part of an address, for a name.
+pub fn last_part(url: str) -> str {
+    let end = (try url.find("?")).ok() ?? url.len()
+    let path = url[..end].clone()
+    let at = (try std.text.rfind(path, "/")).ok()
+    let name = match at { .Some(k) => path[k + 1..].clone(), .None => path.clone() }
+    potion.md.unescaped(name)
+}
+
+/// `%20` and the like, as they were.
+pub fn unescaped(t: str) -> str {
+    if !t.contains("%") { return t.clone() }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < t.len() {
+        if t.byte(i) == '%' && i + 2 < t.len() {
+            let a = hex(t.byte(i + 1))
+            let b = hex(t.byte(i + 2))
+            if a < 16 && b < 16 { out.push((a * 16 + b).to_u8()); i += 3; continue }
+        }
+        out.push(t.byte(i))
+        i += 1
+    }
+    let got: Option<str> = try std.text.from_utf8(out)
+    got ?? t.clone()
+}
+
+priv fn hex(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { 99 }
+}
+
+fn Draft.shot(mut d: Draft, x: Shot, indent: u64) {
+    if x.url == "" { return }
+    let name = if x.url.starts_with("data:") { "picture" } else { last_part(x.url) }
+    let art = potion.doc.Art { kind: "image", url: x.url.clone(), name: name.clone(), note: if x.note == name { "" } else { x.note.clone() } }
+    d.blocks.push(potion.doc.Block { kind: .Media, indent: std.num.min(indent, potion.doc.MAX_INDENT), target: "${x.url}\x01$name", art: .Some(move art) })
+}
+
+fn Draft.grid(mut d: Draft, move g: Grid, indent: u64) {
+    if g.rows.is_empty() { return }
+    let wide: u64 = 1
+    for r in g.rows { wide = std.num.max(wide, r.len()) }
+    for r in mut g.rows { while r.len() < wide { r.push(potion.doc.Block {}) } }
+    d.blocks.push(potion.doc.Block { kind: .Page, indent: std.num.min(indent, potion.doc.MAX_INDENT), target: "$GRID${d.grids.len()}" })
+    d.grids.push(move g)
+}
+
+/// Gives a block that starts at `at` the words of the first line inside it, if it has one.
+fn Draft.lift(mut d: Draft, at: u64) {
+    if at + 1 >= d.blocks.len() { return }
+    let first = d.blocks[at + 1].clone()
+    if !(first.kind is .Body) || first.indent != std.num.min(d.blocks[at].indent + 1, potion.doc.MAX_INDENT) { return }
+    let _ = d.blocks.try_remove(at + 1)
+    d.blocks[at].text = first.text.clone()
+    d.blocks[at].spans = first.spans.clone()
+}
+
+/// The first heading of a page is its title when nothing is before it, or `title` says the same.
+fn Draft.crown(mut d: Draft) {
+    if d.blocks.is_empty() || !(d.blocks[0].kind is .H1) { return }
+    let t = d.blocks[0].text.replace("\n", " ")
+    if d.title != "" && d.title != t { return }
+    // A link or equation in it would be lost.
+    if d.title == "" && d.blocks[0].spans.any({ x => x.link != 0 || x.extra != 0 }) { d.title = move t; return }
+    d.title = move t
+    let _ = d.blocks.try_remove(0)
+}
+
+// ---- what `&amp;` and the like stand for
+
+priv const NAMES: [(str, u32); 66] = [
+    ("amp", 38), ("lt", 60), ("gt", 62), ("quot", 34), ("apos", 39), ("nbsp", 160), ("ndash", 8211), ("mdash", 8212), ("hellip", 8230), ("lsquo", 8216), ("rsquo", 8217)
+    ("ldquo", 8220), ("rdquo", 8221), ("sbquo", 8218), ("bdquo", 8222), ("laquo", 171), ("raquo", 187), ("bull", 8226), ("middot", 183), ("copy", 169), ("reg", 174), ("trade", 8482)
+    ("deg", 176), ("plusmn", 177), ("times", 215), ("divide", 247), ("frac12", 189), ("frac14", 188), ("euro", 8364), ("pound", 163), ("yen", 165), ("cent", 162), ("sect", 167)
+    ("para", 182), ("larr", 8592), ("rarr", 8594), ("uarr", 8593), ("darr", 8595), ("infin", 8734), ("ne", 8800), ("le", 8804), ("ge", 8805), ("minus", 8722), ("shy", 173)
+    ("agrave", 224), ("aacute", 225), ("acirc", 226), ("auml", 228), ("aring", 229), ("aelig", 230), ("ccedil", 231), ("egrave", 232), ("eacute", 233), ("ecirc", 234), ("euml", 235)
+    ("iacute", 237), ("ntilde", 241), ("oacute", 243), ("ocirc", 244), ("ouml", 246), ("oslash", 248), ("uacute", 250), ("uuml", 252), ("szlig", 223), ("Auml", 196), ("Uuml", 220)
+]
+
+/// The character an entity at byte `i` stands for, and how long it is written.
+priv fn entity(s: str, i: u64) -> Option<(str, u64)> {
+    let end = i + 1
+    while end < s.len() && end < i + 12 && s.byte(end) != ';' { end += 1 }
+    if end >= s.len() || s.byte(end) != ';' || end == i + 1 || !s.is_char_boundary(end) { return .None }
+    let name = s[i + 1..end].clone()
+    let code: u32 = 0
+    if name.starts_with("#") {
+        let ten: u64 = 10
+        let from: u64 = 1
+        if name.len() > 1 && (name.byte(1) == 'x' || name.byte(1) == 'X') { ten = 16; from = 2 }
+        if from >= name.len() { return .None }
+        let n: u64 = 0
+        for k in from..name.len() { let h = hex(name.byte(k)); if h >= ten { return .None }; n = std.num.min(n * ten + h, 9_999_999) }
+        if n == 0 || n >= 1114112 || (n >= 55296 && n <= 57343) { return .None }
+        code = n.to_u32()
+    } else if NAMES.find_index({ x => x.0 == name }) is .Some(k) { code = NAMES[k].1 } else { return .None }
+    let out: str = ""
+    std.text.push_scalar(mut out, code)
+    .Some((move out, end + 1 - i))
+}
+
+/// Text with its entities read.
+priv fn spelled(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let next = (try s.find_from("&", i)).ok() ?? s.len()
+        out.push(s[i..next])
+        i = next
+        if i >= s.len() { break }
+        if entity(s, i) is .Some((c, n)) { out.push(c); i += n } else { out.push("&"); i += 1 }
+    }
+    out
+}

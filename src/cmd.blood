@@ -74,6 +74,15 @@ pub const REVIEW_PREV: i32 = 480
 pub const REVIEW_PAGE: i32 = 481
 pub const REVIEW_SHUT: i32 = 482
 
+// 500 to 509: importing files. `bring.blood` runs these.
+pub const IMPORT: i32 = 500
+pub const IMPORT_INTO: i32 = 501
+pub const IMPORT_YES: i32 = 502
+pub const IMPORT_SHUT: i32 = 503
+pub const IMPORT_STOP: i32 = 504
+pub const IMPORT_TRASH: i32 = 505
+pub const IMPORT_OPEN: i32 = 506
+
 // 350 to 399: what is around a page. `around.blood` runs these.
 pub const QUICK: i32 = 350
 pub const TAB_NEW: i32 = 351
@@ -190,6 +199,7 @@ pub fn bar() -> str {
     line(mut m, MOVE_TO, "", "cs:p", "Move Page To…", "")
     line(mut m, INFO, "", "", "Page Info", "")
     line(mut m, HISTORY, "", "", "Page History", "")
+    line(mut m, IMPORT, "", "", "Import…", "")
     m.push(">Export\n")
     line(mut m, EXPORT, "", "cs:e", "Markdown or Text…", "")
     line(mut m, EXPORT_HTML, "", "", "HTML…", "")
@@ -329,6 +339,7 @@ pub fn note_menu(pinned: bool, trashed: bool, table: bool, notion: bool, locked:
     m.push("-\n")
     line(mut m, INFO, "", "", "Page Info", "info.circle")
     if notion && !table { line(mut m, HISTORY, "", "", "Page History", "clock.arrow.circlepath") }
+    if notion && !table && !locked { line(mut m, IMPORT_INTO, "", "", "Import into This Page…", "square.and.arrow.down") }
     m.push(">Export\n")
     line(mut m, EXPORT, "", "", if table { "Text…" } else { "Markdown…" }, "")
     line(mut m, EXPORT_HTML, "", "", "HTML…", "")

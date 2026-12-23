@@ -16,6 +16,8 @@ pub enum Msg {
     Bin { m: potion.bin.Msg }
     Page { m: potion.page.Msg }
     Prefs { m: potion.settings.Msg }
+    /// A little more of an import.
+    Bring
     /// A click outside a panel, or Escape.
     Shut
 }
@@ -41,6 +43,7 @@ pub struct Around {
     pub page: potion.page.Pages = potion.page.Pages {}
     pub shelf: potion.templates.Shelf = potion.templates.Shelf {}
     pub rack: potion.buttons.Rack = potion.buttons.Rack {}
+    pub bring: potion.bring.Bring = potion.bring.Bring {}
     /// Asked to move the open page, from a menu.
     pub move_due: bool = false
     pub live: potion.live.Live = potion.live.Live {}
@@ -247,6 +250,7 @@ pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) 
         .Bin { m } => potion.bin.on(mut s, move m, mut c)
         .Page { m } => potion.page.on(mut s, move m, mut c)
         .Prefs { m } => potion.settings.on(mut s, move m, mut c)
+        .Bring => potion.bring.tick(mut s)
         .Shut => shut(mut s, mut c)
     }
 }
@@ -430,6 +434,7 @@ pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>)
         for k in 0..3u64 { s.net.clash.push(potion.clash.Clash { id: "c$k", key: if k == 0 { "" } else { "name" }, page: s.open.clone(), mine: "[[\"Flights land at 15:05, then the bus to the flat. $long\"]]", theirs: "[[\"Flights land at 14:20, then the 28 tram to the flat on the hill. $long\"]]" }) }
         if more != "bar" { s.around.review = .Some(potion.review.Panel { id: if more == "both" { "c1" } else { "c0" }, key: if more == "both" { "name" } else { "" } }) }
     }
+    if what == "import" { potion.bring.stage(mut s, more) }
     if what == "copy" {
         s.around.copy_card = true
         s.copy = potion.copy.Copy { ready: true, all: 305, got: 112, left: 193, paused: more == "paused", bytes: 2_300_000, pics: 8_100_000, free: 11_400_000_000 }

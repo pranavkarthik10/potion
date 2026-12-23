@@ -1,0 +1,94 @@
+/// Comma separated files, and what type their columns turn out to be.
+namespace potion.csv_tests
+
+priv fn sheet(text: str) -> potion.csv.Sheet { potion.csv.read(text, false) }
+
+priv fn made(text: str) -> potion.table.Table {
+    let s = sheet(text)
+    potion.csv.table(s, "T", potion.csv.commas(text, s))
+}
+
+/// The second column's type, then its cells.
+priv fn second(cells: [str]) -> str {
+    let text: str = "Name,X\n"
+    for c in cells { text.push("a,\"${c.replace("\"", "\"\"")}\"\n") }
+    let t = made(text)
+    let out = t.columns[1].wire.clone()
+    for r in t.rows { out.push("|${r.cells[1]}") }
+    out
+}
+
+test "quotes, commas and line breaks inside cells" {
+    let s = sheet("a,b,c\r\n\"x, y\",\"say \"\"hi\"\"\",\"one\ntwo\"\r\n,,\r\nlast,,z")
+    assert s.head == ["a", "b", "c"]
+    assert s.rows.len() == 2
+    assert s.rows[0] == ["x, y", "say \"hi\"", "one\ntwo"]
+    assert s.rows[1] == ["last", "", "z"]
+}
+
+test "a quote that never ends takes the rest and stops" {
+    let s = sheet("a,b\n\"x,y\nz")
+    assert s.rows.len() == 1
+    assert s.rows[0][0] == "x,y\nz"
+}
+
+test "what parts the cells is worked out" {
+    assert sheet("a;b;c\n1,5;2;3\n4,5;5;6").head.len() == 3
+    assert sheet("a\tb\n1\t2").head.len() == 2
+    assert sheet("sep=|\r\na|b,c\n1|2").head == ["a", "b,c"]
+    assert potion.csv.read("a, b\tc\n1\t2", true).head == ["a, b", "c"]
+    assert sheet("just one\nword").head == ["just one"]
+}
+
+test "columns without a name get one, and no two are the same" {
+    assert sheet(",x,x,\n1,2,3,4,5").head == ["Name", "x", "x 2", "Column 4", "Column 5"]
+}
+
+test "numbers only when nothing would be lost" {
+    assert second(["1", "-2.50", "1,234", "", "0.5"]) == "number|1|-2.5|1234||0.5"
+    assert second(["01234", "2"]) == "text|01234|2"
+    assert second(["1", "two"]) == "text|1|two"
+    assert second(["12345678901234567890"]) == "text|12345678901234567890"
+    assert second(["1,23"]) == "text|1,23"
+    assert second(["$1,200.00", "$3"]) == "number|1200|3"
+    assert second(["$1", "€3"]) == "text|$1|€3"
+    assert second(["50%", "5%"]) == "number|0.5|0.05"
+    let t = made("a;b\nx;1.234,5\ny;0,25")
+    assert t.columns[1].wire == "number"
+    assert t.rows[0].cells[1] == "1234.5" && t.rows[1].cells[1] == "0.25"
+}
+
+test "dates, when it is sure which day is meant" {
+    assert second(["2026-12-22", "2026-01-02 09:30"]) == "date|2026-12-22|2026-01-02T09:30"
+    assert second(["December 22, 2026", "Jan 3, 2026 9:05 PM"]) == "date|2026-12-22|2026-01-03T21:05"
+    assert second(["December 22, 2026 → December 24, 2026"]) == "date|2026-12-22/2026-12-24"
+    assert second(["3/4/2026", "12/25/2026"]) == "date|2026-03-04|2026-12-25"
+    assert second(["3/4/2026", "25/12/2026"]) == "date|2026-04-03|2026-12-25"
+    assert second(["3/4/2026", "4/5/2026"]) == "text|3/4/2026|4/5/2026"
+    assert second(["2026-02-30"]) == "text|2026-02-30"
+    assert second(["2026-12-22T09:30:15Z"]) == "text|2026-12-22T09:30:15Z"
+}
+
+test "ticks, addresses and choices" {
+    assert second(["Yes", "No", "", "yes"]) == "checkbox|1|||1"
+    assert second(["https://a.b/c", ""]) == "url|https://a.b/c|"
+    assert second(["a@b.com", "c.d@e.org"]) == "email|a@b.com|c.d@e.org"
+    assert second(["Done", "To do", "Done", "To do"]) == "select|Done|To do|Done|To do"
+    assert second(["a, b", "a, b", "a, b", "a, b"]).starts_with("text")
+    assert second(["Done", "To do", "Later", "Never"]).starts_with("text")
+    assert second(["", ""]) == "text||"
+    assert made("Name,S\na,x\nb,y\nc,x\nd,y").columns[1].options.len() == 2
+}
+
+test "the first column stays text and names the rows" {
+    let t = made("When,N\n2026-01-01,1\n2026-01-02,2")
+    assert t.columns[0].wire == "title" && t.rows[0].cells[0] == "2026-01-01"
+}
+
+test "thousands of rows are read at once" {
+    let text: str = "Name,N,When,Kind\n"
+    for i in 0..20000u64 { text.push("Row $i,$i,2026-01-${10 + i % 20},K${i % 5}\n") }
+    let t = made(text)
+    assert t.rows.len() == 20000
+    assert t.columns[1].wire == "number" && t.columns[2].wire == "date" && t.columns[3].wire == "select"
+}

@@ -42,6 +42,7 @@ pub layer SpotMac: potion.mac.Mac needs { potion.mac.Sys, std.sys.Fs } {
         .Some("")
     }
     fn sum(_tex: str, _display: bool) -> str { "" }
+    fn files(_what: str, _a: str, _b: str) -> Option<str> { .None }
     fn capture(_what: str, _text: str) -> i32 { 0 }
     fn update(_what: str) -> Option<str> { .None }
     fn store(what: str, sql: str, a: str, b: str, c: str) -> Option<str> {

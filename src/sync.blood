@@ -14,7 +14,7 @@ pub struct Seen { id: str = "", ver: i64 = 0 }
 
 /// What has to outlive the app: who we are, and edits Notion hasn't had yet.
 @derive(std.Json)
-pub struct Kept { user: str = "", n: u64 = 0, spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [], done: Vec<Tx> = [], files: Vec<Upload> = [], clash: Vec<potion.clash.Clash> = [], marks: Vec<Vec<str>> = [], copying: Vec<potion.page.Copying> = [], fills: Vec<potion.templates.Fill> = [] }
+pub struct Kept { user: str = "", n: u64 = 0, spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [], done: Vec<Tx> = [], files: Vec<Upload> = [], clash: Vec<potion.clash.Clash> = [], marks: Vec<Vec<str>> = [], copying: Vec<potion.page.Copying> = [], fills: Vec<potion.templates.Fill> = [], bring: Option<potion.bring.Job> = .None }
 
 pub struct Net {
     pub maker: potion.push.Maker = potion.push.Maker {}
@@ -71,6 +71,8 @@ pub struct Net {
     /// Records Notion changes by itself with the next save, such as the other side of a relation.
     pub also: Vec<(str, str, str)> = []
     syncing: bool = false
+    /// How many of them were asked for last.
+    asked: u64 = 0
     sync_at: i64 = 0
     checks: u64 = 0
     /// What each saved page should read back as.
@@ -110,6 +112,8 @@ pub fn Net.unsent(n: Net) -> str {
 }
 
 priv const SECOND: i64 = 1_000_000_000
+/// The most records read back in one request.
+priv const SYNC_MOST: u64 = 500
 /// How often the open page is read again, in case the Notion app isn't running to hear of changes.
 priv const LOOK_AGAIN: i64 = 10
 
@@ -140,7 +144,7 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
 }
 
 priv fn all_kept(s: potion.app.State) -> Kept {
-    let k = Kept { user: s.net.user.clone(), n: s.net.n, spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone(), copying: s.around.page.copying.clone(), fills: s.around.shelf.fills.clone() }
+    let k = Kept { user: s.net.user.clone(), n: s.net.n, spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone(), copying: s.around.page.copying.clone(), fills: s.around.shelf.fills.clone(), bring: s.around.bring.job.clone() }
     for (page, block, url) in s.net.marks { k.marks.push([page.clone(), block.clone(), url.clone()]) }
     k
 }
@@ -224,7 +228,9 @@ pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
     pump_files(mut s)
     if !s.net.touched.is_empty() && !s.net.syncing && now >= s.net.sync_at {
         let each: Vec<str> = []
-        for (table, id, space) in s.net.touched { each.push("{\"pointer\":{\"table\":${q(table)},\"id\":${q(id)},\"spaceId\":${q(space)}},\"version\":-1}") }
+        // Thousands of rows are read back in turns.
+        s.net.asked = std.num.min(s.net.touched.len(), SYNC_MOST)
+        for (table, id, space) in s.net.touched.slice(0, s.net.asked) { each.push("{\"pointer\":{\"table\":${q(table)},\"id\":${q(id)},\"spaceId\":${q(space)}},\"version\":-1}") }
         let all: str = ""
         for k in 0..each.len() { if k > 0 { all.push(",") }; all.push(each[k]) }
         s.net.syncing = post("syncRecordValues", "{\"requests\":[$all]}", "sync")
@@ -458,7 +464,7 @@ priv fn refused(mut s: potion.app.State) needs { std.sys.Fs } {
     let _ = s.net.hoped.remove(page)
     keep(mut s)
     if not[0].note != "" { let words = not[0].note.clone(); potion.capture.turned_down(mut s, words); return }
-    let .Some(x) = s.lib.live.lookup(page) else { s.notice = "Notion didn’t accept a change, so it was undone."; return }
+    let .Some(x) = s.lib.live.lookup(page) else { s.notice = "Notion didn’t accept a change, so it was undone."; potion.bring.refused(mut s, page); return }
     let id = s.lib.create(!(x.table is .None), "", s.now.ns)
     let .Some(i) = s.lib.index(id) else { return }
     let wrote = if x.table is .Some(t) { try s.lib.write_table(i, potion.table.Table { title: "${t.title} (not saved to Notion)", ..t.clone() }, .Some(s.now.ns)) }
@@ -542,6 +548,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
         if !good { s.net.sync_at = s.now.ns + 3 * SECOND; return }
         let _ = s.net.over.absorb(body)
         s.net.stale = true
+        if s.net.asked < s.net.touched.len() && s.net.asked == SYNC_MOST { s.net.touched = s.net.touched.slice(s.net.asked, s.net.touched.len()); return }
         // A read just after a write can still be the old version, so look again before believing it.
         if s.net.checks < 3 && !settled(s) { s.net.checks += 1; s.net.sync_at = s.now.ns + SECOND; return }
         s.net.touched = []

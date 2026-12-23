@@ -276,6 +276,7 @@ priv layer Names: potion.mac.Mac {
     fn pick(_pictures: bool, _many: bool) -> str { "" }
     fn paste_files() -> str { "" }
     fn dropped() -> Option<str> { .None }
+    fn files(_what: str, _a: str, _b: str) -> Option<str> { .None }
     fn put(_file: str, _url: str, _heads: str, _tag: str) -> bool { false }
     fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
     fn look(_how: i32) {}

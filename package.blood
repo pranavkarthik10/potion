@@ -9,7 +9,7 @@ Package {
     ffi: Ffi {
         symbols: ["rn_*"]
         macos: Link {
-            c_sources: ["mac/shell.m", "mac/live.m", "mac/pdf.m", "mac/copy.m", "mac/math.m", "mac/spotlight.m", "mac/capture.m", "mac/update.m"]
+            c_sources: ["mac/shell.m", "mac/live.m", "mac/pdf.m", "mac/copy.m", "mac/math.m", "mac/spotlight.m", "mac/capture.m", "mac/update.m", "mac/bring.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit", "UniformTypeIdentifiers", "WebKit", "Network", "CoreSpotlight", "CoreText", "Carbon"]
             libs: ["sqlite3"]

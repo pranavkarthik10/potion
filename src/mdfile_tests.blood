@@ -1,0 +1,165 @@
+/// Markdown files and web pages from elsewhere, as the pages they become.
+namespace potion.mdfile_tests
+
+priv fn mark(b: potion.doc.Block, links: [str]) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    for s in b.spans {
+        let t = b.text[at..at + s.len].clone()
+        at += s.len
+        if s.extra != 0 { let x = links[s.extra - 1].clone(); let k = (try std.text.rfind(x, "\x01")).ok() ?? 0; out.push("{${x[k + 1..]}}"); continue }
+        if (s.marks & potion.doc.BOLD) != 0 { t = "*$t*" }
+        if (s.marks & potion.doc.ITALIC) != 0 { t = "/$t/" }
+        if (s.marks & potion.doc.UNDERLINE) != 0 { t = "_${t}_" }
+        if (s.marks & potion.doc.STRIKE) != 0 { t = "~$t~" }
+        if (s.marks & potion.doc.CODE) != 0 { t = "`$t`" }
+        if s.link != 0 { t = "[$t](${links[s.link - 1]})" }
+        out.push(t)
+    }
+    assert at == b.text.len()
+    out
+}
+
+/// A draft on a few lines: how deep, what it is, and its words with their styles.
+priv fn seen(d: potion.md.Draft) -> str {
+    let out: str = ""
+    for b in d.blocks {
+        for _ in 0..b.indent { out.push("  ") }
+        let what = match b.kind { .H1 => "h1", .H2 => "h2", .H3 => "h3", .Body => "p", .Bullet => "-", .Number => "1", .Todo => if b.done { "x" } else { "o" }, .Toggle => "t", .Quote => "q", .Callout => "c${b.icon}", .Code => "code:${b.target}", .Math => "tex:${b.target}", .Divider => "hr", .Media => "pic", .Page => "grid", _ => "?" }
+        out.push(what)
+        if b.art is .Some(a) { out.push(" ${a.url} ${a.name} ${a.note}") }
+        else if b.kind is .Page {
+            let n: Option<u64> = try std.num.parse_u64(b.target[potion.md.GRID.len()..])
+            let g = d.grids[n ?? 0].clone()
+            if g.head { out.push("!") }
+            for r in g.rows { out.push(" |"); for c in r { out.push("${mark(c, d.links)}|") } }
+        } else if !(b.kind is .Math | .Divider) { out.push(" ${mark(b, d.links)}") }
+        out.push("\n")
+    }
+    if out == "" { out } else { out[..out.len() - 1].clone() }
+}
+
+priv fn md(t: str) -> str { seen(potion.md.file(t)) }
+priv fn web(t: str) -> str { seen(potion.md.html(t)) }
+
+test "headings, and the first one as the title" {
+    let d = potion.md.file("# My *page*\n\nHello\n\n## Two ##\n### Three\n#### Four\nOne\n===\nTwo\n---\n")
+    assert d.title == "My page"
+    assert seen(d) == "p Hello\nh2 Two\nh3 Three\nh3 Four\nh1 One\nh2 Two"
+    assert potion.md.file("Hello\n\n# Later").title == ""
+}
+
+test "front matter gives the title, and what else it says stays" {
+    let d = potion.md.file("---\ntitle: \"A: b\"\ntags: [x]\n---\n\nHi")
+    assert d.title == "A: b"
+    assert seen(d) == "code:yaml tags: [x]\np Hi"
+    assert seen(potion.md.file("---\ntitle: Same\n---\n# Same\nHi")) == "p Hi"
+    assert md("---\nHi") == "hr\np Hi"
+}
+
+test "lists in lists, whatever they are set in by" {
+    assert md("- a\n  - b\n    - c\n  - d\n- e") == "- a\n  - b\n    - c\n  - d\n- e"
+    assert md("1. a\n    - b\n        1. c\n2. d") == "1 a\n  - b\n    1 c\n1 d"
+    assert md("1. a\n  - b\n    - c") == "1 a\n  - b\n    - c"
+    assert md("- a\n\t- b\n\t\t- c") == "- a\n  - b\n    - c"
+    assert md("- a\n\n    more\n\n    ```js\n    x\n    ```\n- b") == "- a\n  p more\n  code:js x\n- b"
+    assert md("* [ ] a\n* [x] b\n  + [X] c") == "o a\nx b\n  x c"
+    assert md("- a\ncarries on\n\nnew") == "- a\ncarries on\np new"
+}
+
+test "code, quotes and rules" {
+    assert md("```python\nif x:\n    y\n\n# z\n```\nafter") == "code:python if x:\n    y\n\n# z\np after"
+    assert md("~~~\n```\n~~~") == "code: ```"
+    assert md("```\nnever closed") == "code: never closed"
+    assert md("a\n\n    code\n      more\n\nb") == "p a\ncode: code\n  more\np b"
+    assert md("> a\n> b\n>\n> - c\n\nd") == "q a\nb\n  - c\np d"
+    assert md("> [!WARNING]\n> Hot") == "c⚠️ Hot"
+    assert md("***\n- - -\n___") == "hr\nhr\nhr"
+}
+
+test "styles" {
+    assert md("**b** *i* ***both*** __b__ _i_ ~~s~~ `c*d*` <u>u</u>") == "p *b* /i/ /*both*/ *b* /i/ ~s~ `c*d*` _u_"
+    assert md("snake_case_name and 2 * 3 * 4") == "p snake_case_name and 2 * 3 * 4"
+    assert md("**bold *and* more**") == "p *bold */*and*/* more*"
+    assert md("\\*no\\* &amp; &copy; a**b") == "p *no* & © a**b"
+    assert md("a<br>b  \nc") == "p a\nb\nc"
+    assert md("List<int> stays") == "p List<int> stays"
+}
+
+test "lines cut to fit a width are one again, and others stay" {
+    assert md("Roses are red\nViolets are blue") == "p Roses are red\nViolets are blue"
+    let long = "This line goes on until it is about as wide as a page of text"
+    assert md("$long\nand ends.") == "p $long and ends."
+}
+
+test "links and pictures" {
+    assert md("[a](b.md) [c](<d e.md> \"t\") <https://f.g> https://h.i/j_(k).") == "p [a](b.md) [c](d e.md) [https://f.g](https://f.g) [https://h.i/j_(k)](https://h.i/j_(k))."
+    assert md("[one][x] and [x]\n\n[x]: https://a.b \"T\"") == "p [one](https://a.b) and [x](https://a.b)"
+    assert md("![alt](pics/a%20b.png)") == "pic pics/a%20b.png a b.png alt"
+    assert md("Look ![](x.png) here") == "p Look  here\npic x.png x.png "
+    assert md("[![b](https://x.y/z.png)](https://q.r)") == "pic https://x.y/z.png z.png b"
+}
+
+test "equations, but not money" {
+    assert md("so $$x^2$$ is") == "p so {[\"e\",\"x^2\"]} is"
+    assert md("costs $$5 and $$6") == "p costs $$5 and $$6"
+    assert md("$$5-$$6") == "p $$5-$$6"
+    assert md("$$$$\na+b\n$$$$") == "tex:a+b"
+    assert md("$$$$a$$$$\n\n\\[\nc\n\\]") == "tex:a\n\ntex:c".replace("\n\n", "\n")
+    assert md("```math\nx\n```") == "tex:x"
+    assert md("\\(y\\) `$$z$$`") == "p {[\"e\",\"y\"]} `$$z$$`"
+}
+
+test "tables" {
+    assert md("| a | b |\n|---|:-:|\n| 1 \\| 2 | **x** |\n| 3 |\n\nend") == "grid! |a|b| |1 | 2|*x*| |3||\np end"
+    assert md("a | b\n--|--\n1 | 2") == "grid! |a|b| |1|2|"
+    assert md("a | b\nc") == "p a | b\nc"
+}
+
+test "HTML inside Markdown, and what Notion writes" {
+    assert md("<aside>\n💡 Mind **this**\n\n- one\n\n</aside>\n\nafter") == "c💡 Mind *this*\n  - one\np after"
+    assert md("<details>\n<summary>More</summary>\n\nInside\n\n</details>") == "t More\n  p Inside"
+    assert md("<!-- no\nno -->\nyes") == "p yes"
+    assert md("<p align=\"center\">\n<img src=\"a.png\" alt=\"A\">\n</p>") == "pic a.png a.png A"
+}
+
+test "a deep or broken file does no harm" {
+    let deep: str = ""
+    for i in 0..100u64 { deep.push("${"  ".repeat(i)}- $i\n") }
+    let d = potion.md.file(deep)
+    assert d.blocks.len() == 100
+    assert d.blocks.all({ b => b.indent <= potion.doc.MAX_INDENT })
+    for t in ["[", "![", "[a](", "`", "$$$$", "<", "&", "**", "> ", "- ", "|", "|\n|-|", "<div", "<details>", "```", "---", "\\", "[a]: ", "é*é*", "<a href=", "# "] { let _ = md(t); let _ = web(t) }
+}
+
+test "plain text keeps its lines" {
+    let d = potion.md.words("one\ntwo *x*\r\n\r\n# three")
+    assert d.title == ""
+    assert seen(d) == "p one\ntwo *x*\np # three"
+}
+
+test "a web page" {
+    let d = potion.md.html("<!DOCTYPE html><html><head><title>Tab &amp; name</title><style>p{}</style></head><body><h1>Top</h1><p>One <b>two</b>\n  <a href='x.html'>three</a><br>four</p><script>if (a < b) {}</script><ul><li>a<ul><li>b</ul><li>c</ul><ol><li><p>d</p><p>e</p></li></ol><hr><pre><code class=\"language-js\">let a = 1\n  b</code></pre><blockquote>Said</blockquote></body></html>")
+    assert d.title == "Top"
+    assert seen(d) == "p One *two* [three](x.html)\nfour\n- a\n  - b\n- c\n1 d\n  p e\nhr\ncode:js let a = 1\n  b\nq Said"
+    assert potion.md.html("<title>T</title><p>x").title == "T"
+}
+
+test "tables, pictures and to-dos in a web page" {
+    assert web("<table><thead><tr><th>A<th>B</thead><tr><td>1<td><p>x</p><p>y</p></table>") == "grid! |A|B| |1|x\ny|"
+    assert web("<table><tr><td><h2>Layout</h2><p>x</p></td></tr></table>") == "h2 Layout\np x"
+    assert web("<figure><img src=\"p.png\"><figcaption>Cap</figcaption></figure>") == "pic p.png p.png Cap"
+    assert web("<ul><li><input type=checkbox checked> a</li><li><input type=\"checkbox\"> b</li></ul>") == "x a\no b"
+    assert web("<ul class=\"to-do-list\"><li><div class=\"checkbox checkbox-on\"></div><span>a</span></li></ul>") == "x a"
+    assert web("<ul class=\"toggle\"><li><details open=\"\"><summary>T</summary><p>in</p></details></li></ul>") == "t T\n  p in"
+    assert web("<p>a <span class=\"katex\"><math><semantics><mrow>x</mrow><annotation encoding=\"application/x-tex\">x^2</annotation></semantics></math></span></p>") == "p a {[\"e\",\"x^2\"]}"
+    assert web("<figure class=\"block-color-gray callout\"><div><span class=\"icon\">💡</span></div><div>Mind</div></figure>").starts_with("c💡 Mind")
+}
+
+test "what the app writes reads back the same as a file" {
+    let text = "Hello **bold** and *it*\n\n- a\n    - b\n- [x] c\n\n1. one\n\n> q\n\n```js\nx\n```\n\n---\n\n$$x^2$$"
+    let was = potion.md.file("# T\n\n$text")
+    let out = potion.md.write(was.blocks, was.links, .Clip).replace("\n", "\n\n").replace("```js\n\nx\n\n```", "```js\nx\n```")
+    let back = potion.md.file(out)
+    assert seen(back) == seen(was)
+}

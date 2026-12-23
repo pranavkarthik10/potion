@@ -998,9 +998,25 @@ static NSString *told_file(NSURL *u) {
     return [NSString stringWithFormat:@"%.0f %.0f %@\t%@\t%@\t%@", w, h, size, mime, name, u.path];
 }
 
+NSString *rn_told(NSString *path) { @autoreleasepool { return told_file([NSURL fileURLWithPath:path]); } }
+
 static NSString *told_files(NSArray<NSURL *> *urls) {
     NSMutableArray *out = [NSMutableArray array];
     for (NSURL *u in urls) { NSString *s = told_file(u); if (s) [out addObject:s]; }
+    return [out componentsJoinedByString:@"\n"];
+}
+
+// Gives the window back what a panel took: the keyboard, and the mouse button it saw go down.
+void rn_free_mouse(void) { @autoreleasepool { NSWindow *w = front(); if (w) { [w makeKeyAndOrderFront:nil]; release_mouse(w); } } }
+
+// Folders that are dropped, for importing. Each is a line like a file's.
+static NSString *folders_on(NSPasteboard *b) {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSURL *u in [b readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}]) {
+        NSNumber *dir = nil;
+        [u getResourceValue:&dir forKey:NSURLIsDirectoryKey error:nil];
+        if (dir.boolValue && [u.path rangeOfString:@"\n"].location == NSNotFound && [u.path rangeOfString:@"\t"].location == NSNotFound) [out addObject:[NSString stringWithFormat:@"0 0 0\tinode/directory\t%@\t%@", u.lastPathComponent, u.path]];
+    }
     return [out componentsJoinedByString:@"\n"];
 }
 
@@ -1065,7 +1081,8 @@ static NSMutableArray<NSString *> *g_drops;
 - (void)draggingExited:(id<NSDraggingInfo>)d { @autoreleasepool { if (d) [self tell:@"away" at:d files:@""]; } }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)d {
     @autoreleasepool {
-        NSString *files = files_on(d.draggingPasteboard);
+        NSString *files = files_on(d.draggingPasteboard), *folders = folders_on(d.draggingPasteboard);
+        if (folders.length) files = files.length ? [NSString stringWithFormat:@"%@\n%@", files, folders] : folders;
         [self tell:files.length ? @"drop" : @"away" at:d files:files];
         return files.length > 0;
     }

@@ -1,0 +1,735 @@
+/// Reads Markdown files other apps wrote, for importing them. `md.blood` reads the notes on this disk, one block
+/// a line; here a paragraph can go over several lines, and there are tables, pictures and equations.
+namespace potion.md
+
+/// Reads a whole file. The title is what its front matter or first heading says, or else empty.
+pub fn file(text: str) -> Draft {
+    let d = Draft {}
+    let lines: Vec<str> = []
+    for l in text.replace("\r\n", "\n").replace("\r", "\n").split("\n") { lines.push(untabbed(l)) }
+    let from = front(mut d, lines)
+    let rest = lines.slice(from, lines.len())
+    gather_refs(mut d, rest)
+    d.parse(rest, 0)
+    d.crown()
+    d
+}
+
+/// A text file without any marks: a paragraph wherever a line is left empty.
+pub fn words(text: str) -> Draft {
+    let d = Draft {}
+    let part: str = ""
+    let n: u64 = 0
+    for l in text.replace("\r\n", "\n").replace("\r", "\n").replace("\x0c", "\n").split("\n") {
+        if l.trim() == "" { if part != "" { d.blocks.push(potion.doc.Block.plain(.Body, part)); part = ""; n = 0 }; continue }
+        // One block of thousands of lines would be slow to type in.
+        if n == 40 { d.blocks.push(potion.doc.Block.plain(.Body, part)); part = ""; n = 0 }
+        if n > 0 { part.push("\n") }
+        part.push(trim_end(l))
+        n += 1
+    }
+    if part != "" { d.blocks.push(potion.doc.Block.plain(.Body, part)) }
+    d
+}
+
+/// Tabs at the start of a line, as the spaces they stand for.
+priv fn untabbed(l: str) -> str {
+    let i: u64 = 0
+    let wide: u64 = 0
+    while i < l.len() && (l.byte(i) == ' ' || l.byte(i) == '\t') { wide += if l.byte(i) == '\t' { 4 - wide % 4 } else { 1 }; i += 1 }
+    if wide == i { l.clone() } else { "${" ".repeat(wide)}${l[i..]}" }
+}
+
+priv fn pad_of(l: str) -> u64 { let n: u64 = 0; while at(l, n) == ' ' { n += 1 }; n }
+priv fn blank_line(l: str) -> bool { l.trim() == "" }
+
+/// Takes what is between two `---` at the top. The title is used, and the rest is kept as a block of code.
+priv fn front(mut d: Draft, lines: [str]) -> u64 {
+    if lines.is_empty() || trim_end(lines[0]) != "---" { return 0 }
+    let end: u64 = 1
+    while end < lines.len() && trim_end(lines[end]) != "---" && trim_end(lines[end]) != "..." { end += 1 }
+    if end >= lines.len() || end == 1 { return 0 }
+    let rest: Vec<str> = []
+    for i in 1..end {
+        let l = lines[i].clone()
+        let cut = (try l.find(":")).ok()
+        if i == 1 && cut is .None { return 0 }
+        if cut is .Some(k) {
+            if std.text.lower(l[..k]) == "title" {
+                let t = l[k + 1..].trim()
+                if t.len() > 1 && ((t.starts_with("\"") && t.ends_with("\"")) || (t.starts_with("'") && t.ends_with("'"))) { let own = t[1..t.len() - 1].clone(); t = own.replace("\\\"", "\"") }
+                d.title = move t
+                continue
+            }
+        }
+        rest.push(trim_end(l))
+    }
+    let left = std.text.join(rest, "\n")
+    if left.trim() != "" { let b = potion.doc.Block.plain(.Code, left); b.target = "yaml"; d.blocks.push(move b) }
+    end + 1
+}
+
+/// Finds the lines that say where `[text][name]` goes.
+priv fn gather_refs(mut d: Draft, lines: [str]) {
+    let fenced = false
+    for l in lines {
+        if fence_of(l) is .Some(_) { fenced = !fenced }
+        if fenced { continue }
+        if ref_in(l) is .Some((name, url)) { if !d.refs.contains(name) { let _ = d.refs.put(name.clone(), url.clone()) } }
+    }
+}
+
+priv fn ref_in(l: str) -> Option<(str, str)> {
+    let t = l.trim()
+    if !t.starts_with("[") || t.starts_with("[^") || pad_of(l) > 3 { return .None }
+    let .Ok(k) = try t.find("]:") else { return .None }
+    let rest = t[k + 2..].trim()
+    if k < 2 || rest == "" { return .None }
+    let (url, _note) = split_url(rest)
+    if url == "" || url.contains(" ") { return .None }
+    .Some((std.text.lower(t[1..k]), move url))
+}
+
+/// An address and what is said of it in quotes, as inside the brackets of a link.
+priv fn split_url(t: str) -> (str, str) {
+    let s = t.trim()
+    if s.starts_with("<") { if (try s.find(">")).ok() is .Some(k) { let url = s[1..k].clone(); return (move url, unquoted(s[k + 1..].trim())) } }
+    for open in [" \"", " '", " ("] {
+        let .Ok(k) = (try s.find(open)) else { continue }
+        let last = if open == " (" { ")" } else { open[1..].clone() }
+        if s.ends_with(last) && s.len() > k + 2 { return (s[..k].trim(), unquoted(s[k + 1..].clone())) }
+    }
+    (s, "")
+}
+
+priv fn unquoted(t: str) -> str { if t.len() < 2 { "" } else { t[1..t.len() - 1].clone() } }
+
+// ---- lines
+
+/// What a fence is made of, how long it is, and what is said after it.
+priv fn fence_of(l: str) -> Option<(u8, u64, str)> {
+    let p = pad_of(l)
+    let c = at(l, p)
+    if c != '`' && c != '~' { return .None }
+    let n: u64 = 0
+    while at(l, p + n) == c { n += 1 }
+    let info = l[p + n..].trim()
+    if n < 3 || (c == '`' && info.contains("`")) { return .None }
+    .Some((c, n, move info))
+}
+
+priv fn is_rule(t: str) -> bool {
+    let c = at(t, 0)
+    if c != '-' && c != '*' && c != '_' { return false }
+    let n: u64 = 0
+    for i in 0..t.len() { if t.byte(i) == c { n += 1 } else if t.byte(i) != ' ' { return false } }
+    n >= 3
+}
+
+/// The kind of a list item, and how long its marker is.
+priv fn marker(t: str) -> Option<(potion.doc.Kind, u64)> {
+    let c = at(t, 0)
+    if (c == '-' || c == '*' || c == '+' || std.text.matches_at(t, 0, "•")) && !is_rule(t) {
+        let n: u64 = if c == '-' || c == '*' || c == '+' { 1 } else { 3 }
+        if t.len() == n || at(t, n) == ' ' { return .Some((.Bullet, n)) }
+        return .None
+    }
+    let i: u64 = 0
+    while at(t, i) >= '0' && at(t, i) <= '9' { i += 1 }
+    if i == 0 || i > 9 || (at(t, i) != '.' && at(t, i) != ')') { return .None }
+    if t.len() == i + 1 || at(t, i + 1) == ' ' { .Some((.Number, i + 1)) } else { .None }
+}
+
+/// The cells of a table's row, still as Markdown.
+priv fn cells_in(l: str) -> Vec<str> {
+    let t = l.trim()
+    let out: Vec<str> = []
+    let cell: str = ""
+    let i: u64 = if t.starts_with("|") { 1 } else { 0 }
+    let from = i
+    while i < t.len() {
+        if t.byte(i) == '\\' && at(t, i + 1) == '|' { cell.push(t[from..i]); cell.push("|"); i += 2; from = i; continue }
+        if t.byte(i) == '|' { cell.push(t[from..i]); out.push(cell.trim()); cell = ""; i += 1; from = i; continue }
+        i = std.num.min(if t.byte(i) == '\\' { i + 2 } else { i + 1 }, t.len())
+    }
+    cell.push(t[from..])
+    if cell.trim() != "" || !t.ends_with("|") { out.push(cell.trim()) }
+    out
+}
+
+/// Whether a line is the one under a table's headings.
+priv fn is_ruler(l: str, wide: u64) -> bool {
+    if !l.contains("-") || !l.contains("|") && wide > 1 { return false }
+    for i in 0..l.len() { let c = l.byte(i); if c != '|' && c != '-' && c != ':' && c != ' ' { return false } }
+    let cs = cells_in(l)
+    cs.len() == wide && cs.all({ c => c.contains("-") })
+}
+
+priv fn starts_table(lines: [str], i: u64) -> bool {
+    lines[i].contains("|") && i + 1 < lines.len() && is_ruler(lines[i + 1], cells_in(lines[i]).len())
+}
+
+/// Tags that start a block of HTML in Markdown.
+priv const BLOCKS: [str; 33] = ["table", "div", "p", "img", "figure", "iframe", "video", "audio", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "dl", "hr", "center", "picture", "pre", "section", "article", "header", "footer", "nav", "main", "blockquote", "form", "style", "script", "aside", "details"]
+
+/// The tag a line starts with, if it is one of those.
+priv fn block_tag(t: str) -> str {
+    if !t.starts_with("<") { return "" }
+    let i: u64 = if at(t, 1) == '/' { 2 } else { 1 }
+    let from = i
+    while (at(t, i) >= 'a' && at(t, i) <= 'z') || (at(t, i) >= 'A' && at(t, i) <= 'Z') || (at(t, i) >= '0' && at(t, i) <= '9') { i += 1 }
+    let name = std.text.lower(t[from..i])
+    let c = at(t, i)
+    if (c == '>' || c == ' ' || c == '/' || c == 0) && has(BLOCKS, name) { name } else { "" }
+}
+
+/// Whether a line starts something of its own, so that it can't be more of the paragraph before it.
+priv fn starts(t: str) -> bool {
+    heading_level(t) > 0 || t.starts_with(">") || is_rule(t) || block_tag(t) != "" || !(fence_of(t) is .None) || (if marker(t) is .Some((k, n)) { t.len() > n && (k is .Bullet || n == 2 && at(t, 0) == '1') } else { false })
+}
+
+// ---- blocks
+
+/// Ends the paragraph so far. Lines someone ended themselves stay lines; those cut to fit a width are one again.
+fn Draft.flush(mut d: Draft, mut para: Vec<str>, kind: potion.doc.Kind, indent: u64) {
+    if para.is_empty() { return }
+    let cut = false
+    for i in 0..para.len() - 1 { if para[i].len() >= 60 { cut = true } }
+    let all: str = ""
+    for i in 0..para.len() {
+        let l = para[i].clone()
+        if i + 1 == para.len() { all.push(l.trim()); break }
+        let hard = l.ends_with("  ") || l.ends_with("\\")
+        let t = l.trim()
+        if t.ends_with("\\") { t = t[..t.len() - 1].clone() }
+        all.push(t)
+        all.push(if hard || !cut { "\n" } else { " " })
+    }
+    para = []
+    let l = Line {}
+    d.inline(mut l, all, 0, 0)
+    // An equation with a line to itself is a block, as this app writes one.
+    if kind is .Body && l.shots.is_empty() && l.all.len() == 1 && l.all[0].extra != 0 && all.starts_with("$$") && !d.links.is_empty() {
+        let _ = d.links.try_pop()
+        d.blocks.push(potion.doc.Block { kind: .Math, indent: std.num.min(indent, potion.doc.MAX_INDENT), target: all.replace("$$", "").trim() })
+        return
+    }
+    d.put(l, kind, indent)
+}
+
+/// Reads lines as blocks, all of them `indent` deep.
+fn Draft.parse(mut d: Draft, lines: [str], indent: u64) {
+    let para: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i].clone()
+        let pad = pad_of(l)
+        let t = l[pad..].clone()
+        if blank_line(l) { d.flush(mut para, .Body, indent); i += 1; continue }
+        if para.is_empty() && pad >= 4 { i = d.indented(lines, i, indent); continue }
+        if fence_of(l) is .Some((c, n, info)) {
+            d.flush(mut para, .Body, indent)
+            i = d.fenced(lines, i, c, n, info, indent)
+            continue
+        }
+        if t.starts_with("$$$$") || t == "\\[" {
+            if tex_block(lines, i) is .Some((tex, next)) {
+                d.flush(mut para, .Body, indent)
+                d.blocks.push(potion.doc.Block { kind: .Math, indent: std.num.min(indent, potion.doc.MAX_INDENT), target: tex.clone() })
+                i = next
+                continue
+            }
+        }
+        if !para.is_empty() && t.trim().len() >= 2 && (t.trim().replace("=", "") == "" || t.trim().replace("-", "") == "") {
+            d.flush(mut para, if t.starts_with("=") { .H1 } else { .H2 }, indent)
+            i += 1
+            continue
+        }
+        if is_rule(t) {
+            d.flush(mut para, .Body, indent)
+            d.blocks.push(potion.doc.Block { kind: .Divider, indent: std.num.min(indent, potion.doc.MAX_INDENT) })
+            i += 1
+            continue
+        }
+        let level = heading_level(t)
+        if level > 0 {
+            d.flush(mut para, .Body, indent)
+            let text = t[level..].trim()
+            // Some close a heading with as many again.
+            let z = text.len()
+            while z > 0 && text.byte(z - 1) == '#' { z -= 1 }
+            if z == 0 { text = "" } else if z < text.len() && text.byte(z - 1) == ' ' { text = text[..z].trim() }
+            let one: Vec<str> = [move text]
+            d.flush(mut one, if level == 1 { .H1 } else if level == 2 { .H2 } else { .H3 }, indent)
+            i += 1
+            continue
+        }
+        if t.starts_with(">") { d.flush(mut para, .Body, indent); i = d.quoted(lines, i, indent); continue }
+        if marker(t) is .Some((kind, n)) {
+            if para.is_empty() || starts(t) { d.flush(mut para, .Body, indent); i = d.item(lines, i, kind, n, indent); continue }
+        }
+        if starts_table(lines, i) {
+            d.flush(mut para, .Body, indent)
+            let g = Grid { head: true }
+            g.rows.push(d.cells(lines[i]))
+            i += 2
+            while i < lines.len() && !blank_line(lines[i]) && lines[i].contains("|") { g.rows.push(d.cells(lines[i])); i += 1 }
+            d.grid(move g, indent)
+            continue
+        }
+        if t.starts_with("<!--") {
+            d.flush(mut para, .Body, indent)
+            while i < lines.len() && !lines[i].contains("-->") { i += 1 }
+            i += 1
+            continue
+        }
+        let tag = block_tag(t)
+        if tag != "" { d.flush(mut para, .Body, indent); i = d.tagged(lines, i, tag, indent); continue }
+        if para.is_empty() { if ref_in(l) is .Some(_) { i += 1; continue } }
+        para.push(l.clone())
+        i += 1
+    }
+    d.flush(mut para, .Body, indent)
+}
+
+fn Draft.code(mut d: Draft, body: [str], lang: str, indent: u64) {
+    let text = std.text.join(body.to_vec(), "\n")
+    let b = if lang == "math" { potion.doc.Block { kind: .Math, target: text.trim() } } else { potion.doc.Block.plain(.Code, text) }
+    if lang != "math" { b.target = lang.clone() }
+    b.indent = std.num.min(indent, potion.doc.MAX_INDENT)
+    d.blocks.push(move b)
+}
+
+/// Code that is only set in from the side.
+fn Draft.indented(mut d: Draft, lines: [str], from: u64, indent: u64) -> u64 {
+    let body: Vec<str> = []
+    let i = from
+    while i < lines.len() && (pad_of(lines[i]) >= 4 || blank_line(lines[i])) { body.push(if lines[i].len() > 4 { lines[i][4..].clone() } else { "" }); i += 1 }
+    while !body.is_empty() && blank_line(body[body.len() - 1]) { let _ = body.try_pop() }
+    d.code(body, "", indent)
+    i
+}
+
+fn Draft.fenced(mut d: Draft, lines: [str], from: u64, c: u8, n: u64, info: str, indent: u64) -> u64 {
+    let pad = pad_of(lines[from])
+    let body: Vec<str> = []
+    let i = from + 1
+    while i < lines.len() {
+        if fence_of(lines[i]) is .Some((c2, n2, more)) { if c2 == c && n2 >= n && more == "" { break } }
+        body.push(lines[i][std.num.min(pad, pad_of(lines[i]))..].clone())
+        i += 1
+    }
+    let lang = info.split(" ")[0].clone()
+    if lang.starts_with("{") { lang = lang.replace("{", "").replace("}", "").replace(".", "") }
+    d.code(body, lang, indent)
+    i + 1
+}
+
+/// An equation on lines of its own, and where the text goes on.
+priv fn tex_block(lines: [str], from: u64) -> Option<(str, u64)> {
+    let t = lines[from].trim()
+    let shut = if t.starts_with("$$$$") { "$$$$" } else { "\\]" }
+    if t.len() >= 5 && t.ends_with(shut) { let body = t[2..t.len() - 2].trim(); return if body == "" || body.contains("$$$$") { .None } else { .Some((move body, from + 1)) } }
+    if t.len() > 2 && t[2..].contains(shut) { return .None }
+    let out: Vec<str> = []
+    if t.len() > 2 { out.push(t[2..].clone()) }
+    for i in from + 1..lines.len() {
+        let l = lines[i].trim()
+        if l == "" { return .None }
+        if l.ends_with(shut) {
+            if l.len() > 2 { out.push(l[..l.len() - 2].clone()) }
+            let tex = std.text.join(out, "\n").trim()
+            return if tex == "" { .None } else { .Some((move tex, i + 1)) }
+        }
+        out.push(move l)
+    }
+    .None
+}
+
+/// What stands behind `>`. `[!NOTE]` on its first line makes it a callout.
+fn Draft.quoted(mut d: Draft, lines: [str], from: u64, indent: u64) -> u64 {
+    let inner: Vec<str> = []
+    let i = from
+    let open = false
+    while i < lines.len() {
+        let t = lines[i].trim_start()
+        if t.starts_with(">") {
+            let rest = if at(t, 1) == ' ' { t[2..].clone() } else { t[1..].clone() }
+            open = !blank_line(rest) && !starts(rest.trim_start())
+            inner.push(untabbed(rest))
+        } else if open && !blank_line(t) && !starts(t) { inner.push(t.clone()) } else { break }
+        i += 1
+    }
+    let icon = ""
+    if !inner.is_empty() {
+        let first = std.text.lower(inner[0].trim())
+        for (name, sign) in [("[!note]", "ℹ️"), ("[!info]", "ℹ️"), ("[!tip]", "💡"), ("[!important]", "❗"), ("[!warning]", "⚠️"), ("[!caution]", "🛑")] { if first == name { icon = sign.clone() } }
+        if icon != "" { let _ = inner.try_remove(0) }
+    }
+    let k = d.blocks.len()
+    d.blocks.push(potion.doc.Block { kind: if icon == "" { .Quote } else { .Callout }, icon: move icon, indent: std.num.min(indent, potion.doc.MAX_INDENT) })
+    d.parse(inner, indent + 1)
+    d.lift(k)
+    i
+}
+
+/// One item of a list, with everything inside it.
+fn Draft.item(mut d: Draft, lines: [str], from: u64, kind: potion.doc.Kind, n: u64, indent: u64) -> u64 {
+    let pad = pad_of(lines[from])
+    let rest = lines[from][pad + n..].clone()
+    let lead = pad_of(rest)
+    let own = if blank_line(rest) { "" } else if lead > 4 { rest[1..].clone() } else { rest[lead..].clone() }
+    let offset = pad + n + (if blank_line(rest) || lead > 4 { 1 } else { lead })
+    let what = kind
+    let done = false
+    if own.starts_with("[ ] ") || own == "[ ]" { what = .Todo; own = own[3..].trim_start() }
+    else if own.starts_with("[x] ") || own.starts_with("[X] ") || own == "[x]" { what = .Todo; done = true; own = own[3..].trim_start() }
+    let more: Vec<str> = []
+    let least = offset
+    let lazy = !blank_line(own)
+    let i = from + 1
+    while i < lines.len() {
+        let l = lines[i].clone()
+        if blank_line(l) { more.push(""); lazy = false; i += 1; continue }
+        let p = pad_of(l)
+        if p < pad + 2 { if !lazy || starts(l.trim_start()) || !(marker(l.trim_start()) is .None) { break } } else { least = std.num.min(least, p) }
+        lazy = lazy || p >= pad + 2
+        more.push(move l)
+        i += 1
+    }
+    while !more.is_empty() && blank_line(more[more.len() - 1]) { let _ = more.try_pop(); i -= 1 }
+    let inner: Vec<str> = [own.clone()]
+    for l in more { inner.push(l[std.num.min(least, pad_of(l))..].clone()) }
+    let k = d.blocks.len()
+    d.blocks.push(potion.doc.Block { kind: what, done, indent: std.num.min(indent, potion.doc.MAX_INDENT) })
+    d.parse(inner, indent + 1)
+    if own != "" { d.lift(k) }
+    i
+}
+
+fn Draft.cells(mut d: Draft, l: str) -> Vec<potion.doc.Block> {
+    let out: Vec<potion.doc.Block> = []
+    for c in cells_in(l) { let x = Line {}; d.inline(mut x, c.replace("<br>", "\n").replace("<br/>", "\n"), 0, 0); out.push(x.block(.Body, 0)); for z in x.shots { d.shot(z, 0) } }
+    out
+}
+
+/// A block written in HTML. Notion's own files have callouts as `aside`, with Markdown inside.
+fn Draft.tagged(mut d: Draft, lines: [str], from: u64, tag: str, indent: u64) -> u64 {
+    let shut = "</$tag>"
+    let deep: u64 = 0
+    let end = from
+    let found = false
+    while end < lines.len() {
+        let low = std.text.lower(lines[end])
+        deep += low.split("<$tag").len() - 1
+        let less = low.split(shut).len() - 1
+        deep -= std.num.min(less, deep)
+        end += 1
+        if deep == 0 && less > 0 { found = true; break }
+    }
+    if !found { end = from + 1; while end < lines.len() && !blank_line(lines[end]) { end += 1 } }
+    let all: Vec<str> = []
+    for i in from..end { all.push(lines[i].clone()) }
+    let text = std.text.join(all, "\n").trim()
+    if found && (tag == "aside" || tag == "details") {
+        let open = (try text.find(">")).ok() ?? 0
+        let close = (try std.text.rfind(std.text.lower(text), shut)).ok() ?? text.len()
+        let body = text[std.num.min(open + 1, close)..close].clone()
+        let k = d.blocks.len()
+        let b = potion.doc.Block { kind: if tag == "aside" { .Callout } else { .Toggle }, indent: std.num.min(indent, potion.doc.MAX_INDENT) }
+        let name: str = ""
+        if tag == "details" {
+            let low = std.text.lower(body)
+            if (try low.find("<summary")).ok() is .Some(a) { if (try low.find("</summary>")).ok() is .Some(z) { if (try body.find_from(">", a)).ok() is .Some(m) && m < z {
+                name = body[m + 1..z].trim()
+                body = "${body[..a]}${body[z + 10..]}"
+            } } }
+        } else { let (icon, left) = sign(body.trim()); b.icon = move icon; body = move left }
+        d.blocks.push(move b)
+        if name != "" { let l = Line {}; d.inline(mut l, name, 0, 0); let x = l.block(.Toggle, indent); d.blocks[k] = move x }
+        let inner: Vec<str> = []
+        for l in body.split("\n") { inner.push(untabbed(l)) }
+        d.parse(inner, indent + 1)
+        if tag == "aside" { d.lift(k) }
+        return end
+    }
+    let page = html(text)
+    d.join(page, indent)
+    // What stands behind the last tag on its line is Markdown again only on the next one.
+    end
+}
+
+/// Adds everything another draft has.
+fn Draft.join(mut d: Draft, x: Draft, indent: u64) {
+    let shift = d.links.len().to_u32()
+    let grids = d.grids.len()
+    for l in x.links { d.links.push(l.clone()) }
+    for b in x.blocks {
+        let n = b.clone()
+        n.indent = std.num.min(n.indent + indent, potion.doc.MAX_INDENT)
+        moved(mut n, shift)
+        if n.kind is .Page && n.target.starts_with(GRID) { let k: Option<u64> = try std.num.parse_u64(n.target[GRID.len()..]); n.target = "$GRID${grids + (k ?? 0)}" }
+        d.blocks.push(move n)
+    }
+    for g in x.grids { let own = g.clone(); for r in mut own.rows { for c in mut r { moved(mut c, shift) } }; d.grids.push(move own) }
+}
+
+priv fn moved(mut b: potion.doc.Block, shift: u32) { for z in mut b.spans { if z.link != 0 { z.link += shift }; if z.extra != 0 { z.extra += shift } } }
+
+/// The emoji a callout starts with, and the rest.
+priv fn sign(t: str) -> (str, str) {
+    if t == "" { return ("", "") }
+    let c = std.text.decode_char(t, 0)
+    if c.c < 0x2190 { return ("", t.clone()) }
+    let i = c.len
+    // Skin tones, joiners and the mark that asks for colour belong to it.
+    while i < t.len() {
+        let n = std.text.decode_char(t, i)
+        if n.c == 0x200d { let next = i + n.len; if next >= t.len() { break }; i = next + std.text.decode_char(t, next).len; continue }
+        if n.c == 0xfe0f || (n.c >= 0x1f3fb && n.c <= 0x1f3ff) || (c.c >= 0x1f1e6 && c.c <= 0x1f1ff && n.c >= 0x1f1e6 && n.c <= 0x1f1ff && i < 8) { i += n.len; continue }
+        break
+    }
+    (t[..i].clone(), t[i..].trim_start())
+}
+
+// ---- inside a line
+
+/// A run of asterisks, underscores or tildes that may open or close a style.
+priv struct Run { at: u64, c: u8, n: u64, all: u64, open: bool, close: bool }
+
+priv fn spacey(c: u8) -> bool { c == 0 || c == ' ' || c == '\n' || c == '\t' }
+
+/// Tags that only style text, and those that say nothing here.
+priv fn tag_marks(name: str) -> Option<u8> {
+    match name {
+        "b" | "strong" => .Some(potion.doc.BOLD)
+        "i" | "em" | "cite" | "var" => .Some(potion.doc.ITALIC)
+        "u" | "ins" => .Some(potion.doc.UNDERLINE)
+        "s" | "del" | "strike" => .Some(potion.doc.STRIKE)
+        "code" | "kbd" | "samp" | "tt" => .Some(potion.doc.CODE)
+        "span" | "font" | "small" | "big" | "sub" | "sup" | "mark" | "abbr" | "center" | "p" | "div" | "q" | "time" | "label" => .Some(0)
+        _ => .None
+    }
+}
+
+/// Reads one line of text, everything in it with the styles `base` and the link `link`.
+fn Draft.inline(mut d: Draft, mut l: Line, s: str, base: u8, link: u32) {
+    let runs: Vec<Run> = []
+    let marks = base
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        // Most of a text is only text.
+        if c != '\\' && c != '`' && c != '&' && c != '[' && c != '!' && c != '<' && c != '$' && c != '*' && c != '_' && c != '~' && c != 'h' { i += 1; continue }
+        let held = s[from..i].clone()
+        if c == '\\' && i + 1 < s.len() && (s.byte(i + 1) == '(') {
+            if (try s.find_from("\\)", i + 2)).ok() is .Some(z) && z > i + 2 { l.add(held, marks, link); d.sum(mut l, s[i + 2..z].trim(), marks & ~potion.doc.CODE); i = z + 2; from = i; continue }
+        }
+        if c == '\\' && i + 1 < s.len() && is_punct(s.byte(i + 1)) { l.add(held, marks, link); l.add(s[i + 1..i + 2].clone(), marks, link); i += 2; from = i; continue }
+        if c == '&' { if entity(s, i) is .Some((x, n)) { l.add(held, marks, link); l.add(x, marks, link); i += n; from = i; continue } }
+        if c == '`' {
+            let n = ticks_at(s, i)
+            if code_at(s, i) is .Some((a, z)) {
+                let body = s[a..z].clone().replace("\n", " ")
+                if body.len() > 2 && body.starts_with(" ") && body.ends_with(" ") { body = body[1..body.len() - 1].clone() }
+                l.add(held, marks, link)
+                l.add(body, marks | potion.doc.CODE, link)
+                i = z + n
+                from = i
+            } else { i += n }
+            continue
+        }
+        if c == '$' {
+            if sum_at(s, i) is .Some((a, z, end)) { l.add(held, marks, link); d.sum(mut l, s[a..z].trim(), marks & ~potion.doc.CODE); i = end; from = i; continue }
+            while at(s, i) == '$' { i += 1 }
+            continue
+        }
+        if c == '!' && at(s, i + 1) == '[' {
+            if d.goes(s, i + 1) is .Some((close, url, end)) { l.add(held, marks, link); l.shots.push(Shot { url: url.clone(), note: s[i + 2..close].clone().replace("\\", "") }); i = end; from = i; continue }
+        }
+        if c == '[' && link == 0 {
+            if d.goes(s, i) is .Some((close, url, end)) {
+                l.add(held, marks, link)
+                let to = d.link(url)
+                d.inline(mut l, s[i + 1..close].clone(), marks, to)
+                i = end
+                from = i
+                continue
+            }
+        }
+        if c == 'h' && link == 0 && (i == 0 || !word(s.byte(i - 1))) && (std.text.matches_at(s, i, "https://") || std.text.matches_at(s, i, "http://")) {
+            let z = url_end(s, i)
+            l.add(held, marks, link)
+            let to = d.link(s[i..z].clone())
+            l.add(s[i..z].clone(), marks, to)
+            i = z
+            from = i
+            continue
+        }
+        if c == '<' {
+            if (try s.find_from(">", i)).ok() is .Some(z) {
+                let tag = s[i + 1..z].clone()
+                if tag.starts_with("http://") || tag.starts_with("https://") || tag.starts_with("mailto:") {
+                    l.add(held, marks, link)
+                    let to = if link == 0 { d.link(tag) } else { link }
+                    l.add(if tag.starts_with("mailto:") { tag[7..].clone() } else { tag.clone() }, marks, to)
+                    i = z + 1
+                    from = i
+                    continue
+                }
+                let shut = tag.starts_with("/")
+                let name = tag_name(tag)
+                if name == "br" { l.add(held, marks, link); l.add("\n", marks, link); i = z + 1; if at(s, i) == '\n' { i += 1 }; from = i; continue }
+                if name == "img" { l.add(held, marks, link); l.shots.push(Shot { url: spelled(attr(tag, "src")), note: spelled(attr(tag, "alt")) }); i = z + 1; from = i; continue }
+                if name == "a" && !shut && link == 0 {
+                    if (try s.find_from("</a>", z)).ok() is .Some(end) {
+                        l.add(held, marks, link)
+                        let to = d.link(spelled(attr(tag, "href")))
+                        d.inline(mut l, s[z + 1..end].clone(), marks, to)
+                        i = end + 4
+                        from = i
+                        continue
+                    }
+                }
+                if tag_marks(name) is .Some(m) {
+                    l.add(held, marks, link)
+                    marks = if shut { (marks & ~m) | base } else { marks | m }
+                    i = z + 1
+                    from = i
+                    continue
+                }
+            }
+        }
+        if c == '*' || c == '_' || c == '~' {
+            let n: u64 = 0
+            while at(s, i + n) == c { n += 1 }
+            let before: u8 = if i > 0 { s.byte(i - 1) } else { 0 }
+            let after = at(s, i + n)
+            let left = !spacey(after) && (!is_punct(after) || spacey(before) || is_punct(before))
+            let right = !spacey(before) && (!is_punct(before) || spacey(after) || is_punct(after))
+            let (open, close) = if c == '_' { (left && (!right || is_punct(before)), right && (!left || is_punct(after))) } else { (left, right) }
+            if (open || close) && (c != '~' || n >= 2) {
+                l.add(held, marks, link)
+                l.all.push(Piece { text: s[i..i + n].clone(), marks, link })
+                runs.push(Run { at: l.all.len() - 1, c, n, all: n, open, close })
+                // What follows must not be added to the run.
+                l.all.push(Piece { marks, link })
+                i += n
+                from = i
+                continue
+            }
+            i += n
+            continue
+        }
+        i += 1
+    }
+    l.add(s[from..].clone(), marks, link)
+    pair(mut l, mut runs)
+}
+
+priv fn word(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128 }
+
+/// Finds which runs open and close which styles, as CommonMark says.
+priv fn pair(mut l: Line, mut runs: Vec<Run>) {
+    for j in 0..runs.len() {
+        while runs[j].close && runs[j].n > 0 {
+            let found: Option<u64> = .None
+            let k = j
+            let least = if j > 200 { j - 200 } else { 0 }
+            while k > least {
+                k -= 1
+                let r = runs[k]
+                if r.c != runs[j].c || !r.open || r.n == 0 { continue }
+                if r.c == '~' && r.n != runs[j].n { continue }
+                if r.c != '~' && (r.close || runs[j].open) && (r.all + runs[j].all) % 3 == 0 && (r.all % 3 != 0 || runs[j].all % 3 != 0) { continue }
+                found = .Some(k)
+                break
+            }
+            let .Some(o) = found else { break }
+            let use: u64 = if runs[o].n >= 2 && runs[j].n >= 2 { 2 } else { 1 }
+            let m = if runs[j].c == '~' { potion.doc.STRIKE } else if use == 2 { potion.doc.BOLD } else { potion.doc.ITALIC }
+            for x in runs[o].at + 1..runs[j].at { l.all[x].marks = l.all[x].marks | m }
+            runs[o].n -= use
+            runs[j].n -= use
+            for x in o + 1..j { runs[x].open = false; runs[x].close = false }
+        }
+    }
+    for r in runs { l.all[r.at].text = l.all[r.at].text[..r.n].clone() }
+}
+
+/// For a `[` at `from`: its `]`, where it leads, and where the text goes on.
+fn Draft.goes(d: Draft, s: str, from: u64) -> Option<(u64, str, u64)> {
+    let deep: u64 = 0
+    let i = from
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '[' { deep += 1 }
+        if c == ']' {
+            deep -= 1
+            if deep == 0 { break }
+        }
+        i = skip(s, i)
+    }
+    if i >= s.len() { return .None }
+    let close = i
+    if at(s, close + 1) == '(' {
+        // Addresses can have brackets of their own.
+        let open: u64 = 1
+        let z = close + 2
+        if at(s, z) == '<' { z = (try s.find_from(">", z)).ok() ?? s.len() }
+        while z < s.len() {
+            if s.byte(z) == '\\' { z += 2; continue }
+            if s.byte(z) == '(' { open += 1 }
+            if s.byte(z) == ')' { open -= 1; if open == 0 { break } }
+            z += 1
+        }
+        if z >= s.len() { return .None }
+        let (url, _note) = split_url(s[close + 2..z])
+        return .Some((close, spelled(url.replace("\\(", "(").replace("\\)", ")").replace("\\_", "_")), z + 1))
+    }
+    let name = std.text.lower(s[from + 1..close])
+    let end = close + 1
+    if at(s, end) == '[' {
+        let .Ok(z) = try s.find_from("]", end) else { return .None }
+        if z > end + 1 { name = std.text.lower(s[end + 1..z]) }
+        end = z + 1
+    }
+    let .Some(url) = d.refs.lookup(name) else { return .None }
+    .Some((close, url, end))
+}
+
+/// Where an address in plain text ends: before a space, and without the full stop of its sentence.
+priv fn url_end(s: str, from: u64) -> u64 {
+    let z = from
+    let open: i64 = 0
+    while z < s.len() {
+        let c = s.byte(z)
+        if spacey(c) || c == '<' || c == '"' || c == '`' || c == '|' { break }
+        if c == '(' { open += 1 }
+        if c == ')' { open -= 1; if open < 0 { break } }
+        z += 1
+    }
+    while z > from { let c = s.byte(z - 1); if c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == '\'' || c == '*' || c == '_' { z -= 1 } else { break } }
+    z
+}
+
+/// For a `$` at `i`: where the equation starts and ends, and where the text goes on. Sums of money are not one.
+priv fn sum_at(s: str, i: u64) -> Option<(u64, u64, u64)> {
+    let two = at(s, i + 1) == '$'
+    let from = if two { i + 2 } else { i + 1 }
+    let first = at(s, from)
+    if first == 0 || first == '$' || (!two && spacey(first)) { return .None }
+    let z = from
+    while z < s.len() {
+        if s.byte(z) == '\\' { z += 2; continue }
+        if s.byte(z) == '`' && !two { return .None }
+        if s.byte(z) == '$' {
+            if two { if at(s, z + 1) == '$' { return .Some((from, z, z + 2)) } }
+            else if !spacey(s.byte(z - 1)) && !(at(s, z + 1) >= '0' && at(s, z + 1) <= '9') { return .Some((from, z, z + 1)) }
+            else { return .None }
+        }
+        z += 1
+    }
+    .None
+}

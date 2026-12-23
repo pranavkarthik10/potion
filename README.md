@@ -37,6 +37,8 @@ Shorter is better. Measured on one Mac, an M5 Pro, on December 23, 2026, against
   export to HTML, Markdown and PDF.
 - **Quick capture:** ⌃⌥⌘N opens a small panel over any app while Potion runs. What you write goes to the end of
   a page, or into a database as a new row. **Settings > Preferences** changes the keys and where it goes.
+- **Import:** Markdown, text, CSV and HTML files, folders of them, and Zip archives, such as Notion's own
+  Markdown & CSV export. **File > Import…**, or drop them on a page in the sidebar.
 - **Offline:** pages you can open are saved slowly in the background, and can be read and edited without a
   connection. Edits wait on disk and are sent in order later. Databases with more than 10,000 rows are only
   partly saved, and saving stops at 700 MB or when the disk is nearly full.

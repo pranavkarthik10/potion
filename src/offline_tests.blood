@@ -45,6 +45,7 @@ pub layer Wire: potion.mac.Mac needs { std.sys.Fs } {
     fn pick(_pictures: bool, _many: bool) -> str { "" }
     fn paste_files() -> str { "" }
     fn dropped() -> Option<str> { .None }
+    fn files(_what: str, _a: str, _b: str) -> Option<str> { .None }
     fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
     fn pic_next() -> Option<potion.mac.Pic> { .None }
 }

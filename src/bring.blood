@@ -1,0 +1,530 @@
+/// Importing: what someone chose becomes pages and databases, a few at a time, through the queue that every edit
+/// goes through. What is still to be made waits on the disk, so quitting halfway loses nothing and makes nothing
+/// twice: how far it is and what it queued are written down together.
+namespace potion.bring
+
+/// An import under way, as it is kept between runs.
+@derive(std.Json)
+pub struct Job {
+    /// Where the parts wait.
+    pub dir: str = ""
+    /// The page it goes in, or nothing for the top of the workspace.
+    pub into: str = ""
+    pub space: str = ""
+    /// 0 while the outermost pages are to be made, then the part that is next, counted from 1.
+    pub at: u64 = 0
+    /// How many rows of a database were queued.
+    pub row: u64 = 0
+    pub parts: u64 = 0
+    pub pages: u64 = 0
+    pub bases: u64 = 0
+    pub shots: u64 = 0
+    /// The outermost pages, by their ids here.
+    pub tops: Vec<str> = []
+    pub lost: Vec<str> = []
+    /// Pictures and files whose blocks were queued.
+    pub files: Vec<Due> = []
+    /// Everything was queued, and everything was sent.
+    pub queued: bool = false
+    pub done: bool = false
+    pub stopped: bool = false
+}
+
+@derive(std.Json)
+pub struct Due { pub page: str = "", pub block: str = "", pub file: potion.sync.File = potion.sync.File {}, pub art: potion.doc.Art = potion.doc.Art {} }
+
+pub struct Bring {
+    pub plan: Option<Plan> = .None
+    pub job: Option<Job> = .None
+    /// The card that tells how far it is was put away.
+    pub quiet: bool = false
+    /// The parts of the job, once they were read again, and the database being filled.
+    parts: Vec<Part> = []
+    table: Option<(u64, potion.table.Table)> = .None
+}
+
+/// Rows in one save, and how much may wait in the queue before more is added.
+priv const ROWS: u64 = 100
+priv const WAITING: u64 = 1_500_000
+/// Operations gathered into one save, when pages are small.
+priv const TOGETHER: u64 = 120
+
+priv const TAG: str = "import "
+
+// ---- starting
+
+/// Asks which files, then shows what they would become in page `into`, or at the top of the workspace.
+pub fn choose(mut s: potion.app.State, into: str) needs { std.sys.Fs, potion.mac.Mac } {
+    if !may(mut s, into) { return }
+    let .Some(got) = potion.mac.Mac.files("pick", "", "") else { return }
+    let paths: Vec<str> = []
+    for x in got.split("\n") { if x != "" { paths.push(x.clone()) } }
+    start(mut s, paths, into)
+}
+
+/// Whether anything can be imported there now. Says why when it can't.
+priv fn may(mut s: potion.app.State, into: str) -> bool needs { potion.mac.Mac } {
+    if !potion.sync.on(s) || s.lib.root == "" { potion.mac.Mac.beep(); s.notice = "Sign in to Notion to import."; return false }
+    if s.around.bring.plan is .Some(_) || (if s.around.bring.job is .Some(j) { !j.done } else { false }) { potion.mac.Mac.beep(); s.around.bring.quiet = false; s.notice = "Another import is still going on."; return false }
+    if into == "" { return true }
+    if !takes(s, into) { potion.mac.Mac.beep(); s.notice = "Files can only be imported into a page in Notion."; return false }
+    true
+}
+
+/// Whether new pages can go in this one.
+pub fn takes(s: potion.app.State, id: str) -> bool {
+    let .Some(x) = s.lib.live.get_view(id) else { return false }
+    x.table is .None && !x.fresh && !x.dead && !x.locked && !x.stencil && x.space != ""
+}
+
+/// Starts looking through files and folders.
+pub fn start(mut s: potion.app.State, paths: [str], into: str) needs { std.sys.Fs, potion.mac.Mac } {
+    if paths.is_empty() || !may(mut s, into) { return }
+    // Everyone has their own, as someone who signed out halfway can have an import that waits for them.
+    let all = "${s.lib.root}/.import/${s.net.user.replace("/", "-")}"
+    // What an import that was put away left behind.
+    let _ = try std.sys.Fs.remove_tree(all)
+    let dir = "$all/${s.net.maker.uuid()}"
+    if !((try std.sys.Fs.make_dir_all(dir)) is .Ok(_)) { s.notice = "Couldn’t make room for the import on this Mac."; return }
+    let _ = try std.sys.Fs.create_dir_mode("$dir/files", 448)
+    s.around.bring = Bring { plan: .Some(plan(paths, into, dir)) }
+}
+
+/// Puts a plan away that nobody said yes to.
+pub fn cancel(mut s: potion.app.State) needs { std.sys.Fs } {
+    if s.around.bring.plan is .Some(p) { let _ = try std.sys.Fs.remove_tree(p.dir) }
+    s.around.bring.plan = .None
+}
+
+/// Says yes to the plan. From here on it carries on by itself, also after a restart.
+pub fn agree(mut s: potion.app.State) needs { std.sys.Fs } {
+    let .Some(p) = s.around.bring.plan.clone() else { return }
+    if p.stage != .Ready || p.parts.is_empty() { return }
+    // The page may have gone while the question was open.
+    if p.into != "" && !takes(s, p.into) { s.notice = "That page can’t be changed any more."; return }
+    let j = Job { dir: p.dir.clone(), into: p.into.clone(), space: potion.sync.home(s), parts: p.parts.len(), shots: p.shots, lost: p.lost.clone() }
+    if s.lib.live.get_view(p.into) is .Some(x) { j.space = x.space.clone() }
+    for x in p.parts {
+        if x.kind == "db" { j.bases += 1 } else { j.pages += 1 }
+        if x.up == 0 { j.tops.push(potion.notion.note_id(x.raw)) }
+    }
+    if (try potion.sync.write_private("${p.dir}/parts.json", std.json.encode(p.parts))) is .Err(_) { s.notice = "Couldn’t keep the import on this Mac. Its disk may be full."; return }
+    s.around.bring = Bring { job: .Some(move j), parts: p.parts.clone() }
+    potion.sync.keep_out(mut s)
+    s.around.bring.quiet = false
+}
+
+/// Whether there is something to do right away, so that the window should ask often.
+pub fn busy(s: potion.app.State) -> bool {
+    if s.around.bring.plan is .Some(p) { return p.stage != .Ready }
+    if s.around.bring.job is .Some(j) { !j.queued && s.net.quit_at == 0 && potion.sync.on(s) && room(s) } else { false }
+}
+
+/// Whether the queue can take more. All of it is written to the disk each time it changes.
+priv fn room(s: potion.app.State) -> bool {
+    let n: u64 = 0
+    for t in s.net.out { for o in t.ops { n += o.len() } }
+    n < WAITING
+}
+
+/// Whether quitting now leaves something to be made.
+pub fn waits(s: potion.app.State) -> bool { if s.around.bring.job is .Some(j) { !j.done } else { false } }
+
+// ---- a little at a time
+
+pub fn tick(mut s: potion.app.State) needs { potion.layout.Metrics, std.sys.Fs, potion.mac.Mac } {
+    if s.around.bring.plan is .Some(_) {
+        let .Some(p) = std.mem.take(mut s.around.bring.plan) else { return }
+        if p.stage != .Ready && p.step(mut s.net.maker, s.now.ns / 1_000_000) && p.parts.is_empty() {
+            let _ = try std.sys.Fs.remove_tree(p.dir)
+            s.notice = if p.lost.is_empty() { "There is nothing to import there. Potion reads Markdown, text, CSV and HTML files." } else { "Nothing could be imported: ${p.lost[0]}." }
+            return
+        }
+        s.around.bring.plan = .Some(move p)
+        return
+    }
+    let .Some(j) = s.around.bring.job.clone() else { return }
+    if j.done || !potion.sync.on(s) || s.net.mute { return }
+    if j.queued { settle(mut s, j); return }
+    if s.net.quit_at != 0 || !room(s) { return }
+    if s.around.bring.parts.is_empty() && !learn(mut s, j) { return }
+    if j.at <= j.parts { more(mut s) } else { file(mut s) }
+}
+
+/// Reads the parts of an import that was under way when the app last stopped.
+priv fn learn(mut s: potion.app.State, j: Job) -> bool needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("${j.dir}/parts.json")
+    if text is .Some(t) { if (try std.json.decode<Vec<Part>>(t)) is .Ok(all) { if all.len() == j.parts { s.around.bring.parts = all.clone(); return true } } }
+    let n = j.clone()
+    n.lost.push("The rest of the import couldn’t be read back")
+    n.at = n.parts + 1
+    n.files = []
+    n.queued = true
+    s.around.bring.job = .Some(move n)
+    potion.sync.keep_out(mut s)
+    false
+}
+
+/// Everything was queued. It is done once the queue has none of it left, and the pictures have arrived.
+priv fn settle(mut s: potion.app.State, j: Job) needs { std.sys.Fs } {
+    if s.net.out.any({ t => t.page.starts_with(TAG) }) || !s.net.files.is_empty() { return }
+    let n = j.clone()
+    n.done = true
+    s.around.bring.job = .Some(move n)
+    s.around.bring.parts = []
+    let _ = try std.sys.Fs.remove_tree(j.dir)
+    potion.sync.keep_out(mut s)
+}
+
+/// Queues the next pages or rows. Small pages share a save.
+priv fn more(mut s: potion.app.State) needs { potion.layout.Metrics, std.sys.Fs, potion.mac.Mac } {
+    let .Some(j) = s.around.bring.job.clone() else { return }
+    let saves: Vec<Vec<str>> = []
+    let ups: Vec<str> = []
+    let n: u64 = 0
+    while j.at <= j.parts && n < TOGETHER {
+        let made = if j.at == 0 { tops(mut s, mut j, mut ups) }
+            else if s.around.bring.parts[j.at - 1].kind == "db" { rows(mut s, mut j) }
+            else { page(mut s, mut j) }
+        for one in made {
+            n += one.len()
+            let last = saves.len()
+            if last > 0 && saves[last - 1].len() + one.len() <= TOGETHER { for o in one { saves[last - 1].push(o.clone()) } } else if !one.is_empty() { saves.push(one.clone()) }
+        }
+    }
+    if j.at > j.parts && j.files.is_empty() { j.queued = true }
+    let space = j.space.clone()
+    s.around.bring.job = .Some(j.clone())
+    potion.sync.send_all(mut s, "$TAG${j.dir}", space, move saves, ups)
+    s.list()
+    s.arrange()
+}
+
+/// Whether a save in the queue is part of an import.
+pub fn owns(page: str) -> bool { page.starts_with(TAG) }
+
+/// The queue gave up on an import, because Notion wouldn't have it. What would come next belongs in what was
+/// refused, so nothing more is made.
+pub fn refused(mut s: potion.app.State, page: str) needs { std.sys.Fs } {
+    if !owns(page) { return }
+    let .Some(j) = s.around.bring.job.clone() else { return }
+    if j.stopped { return }
+    j.lost.push("Notion didn’t accept a part of it, so the import stopped there")
+    j.queued = true
+    j.stopped = true
+    j.files = []
+    s.around.bring.job = .Some(move j)
+    s.around.bring.quiet = false
+    s.notice = "Notion didn’t accept part of the import, so it stopped."
+    potion.sync.keep_out(mut s)
+}
+
+// ---- parts
+
+/// The start of a part, with its ids and its place, and nothing in it.
+priv fn bare(s: potion.app.State, j: Job, n: u64) -> potion.notion.Item {
+    let x = s.around.bring.parts[n - 1]
+    let (up, within, parent) = if x.up > 0 {
+        let u = s.around.bring.parts[x.up - 1]
+        (u.raw.clone(), if x.kind == "row" { "collection" } else { "block" }, potion.notion.note_id(u.raw))
+    } else if s.lib.live.get_view(j.into) is .Some(i) { (i.raw.clone(), "block", j.into.clone()) }
+    else { (j.space.clone(), "space", "") }
+    let title = potion.doc.Block.plain(.Title, x.title)
+    title.src = x.raw.clone()
+    let ns = s.now.ns
+    let it = potion.notion.Item { id: potion.notion.note_id(x.raw), raw: x.raw.clone(), space: j.space.clone(), parent, block: potion.notion.Holder { id: if x.kind == "db" { x.block.clone() } else { x.raw.clone() }, up, within: within.clone() }, view_id: x.view.clone(), blocks: [move title], made: ns, edited: ns }
+    it.print = it.printed()
+    it
+}
+
+/// Shows a page here before Notion has said that it has it.
+priv fn show(mut s: potion.app.State, move x: potion.notion.Item) {
+    let id = x.id.clone()
+    if s.lib.index(id) is .None { s.lib.adopt(move x, s.now.ns) }
+    else { s.lib.put_live(move x) }
+    let .Some(i) = s.lib.index(id) else { return }
+    s.lib.notes[i].seen_at = 1
+    if s.lib.live.lookup(id) is .Some(y) { if y.table is .None { s.lib.notes[i].describe(y.blocks) } }
+}
+
+priv fn table_of(mut s: potion.app.State, j: Job, n: u64) -> potion.table.Table needs { std.sys.Fs } {
+    if s.around.bring.table is .Some((k, t)) { if k == n { return t.clone() } }
+    let text: Option<str> = try std.sys.Fs.read_text(leaf_path(j.dir, n - 1))
+    let got: Option<potion.table.Table> = if text is .Some(t) { try std.json.decode<potion.table.Table>(t) } else { .None }
+    let t = got ?? potion.table.Table { columns: [potion.table.Column { name: "Name", kind: .Text, id: "title", wire: "title" }], title: s.around.bring.parts[n - 1].title.clone() }
+    s.around.bring.table = .Some((n, t.clone()))
+    t
+}
+
+/// What makes part `n`, still empty.
+priv fn begin(mut s: potion.app.State, j: Job, n: u64) -> Vec<str> needs { std.sys.Fs } {
+    let x = bare(s, j, n)
+    let user = s.net.user.clone()
+    let now = s.now.ns / 1_000_000
+    if s.around.bring.parts[n - 1].kind != "db" {
+        let ops = potion.push.shell(x, user, now)
+        show(mut s, move x)
+        return ops
+    }
+    let t = table_of(mut s, j, n)
+    let p = potion.push.lay_table(mut s.net.maker, x, t, "collection_view_page", user, now)
+    show(mut s, p.item.clone())
+    p.ops.clone()
+}
+
+/// The outermost pages. They go at the end of the page they were meant for.
+priv fn tops(mut s: potion.app.State, mut j: Job, mut ups: Vec<str>) -> Vec<Vec<str>> needs { std.sys.Fs } {
+    let out: Vec<Vec<str>> = []
+    // Gone since, or not on this Mac any more: the top of the workspace is the safe place.
+    if j.into != "" && !takes(s, j.into) { j.lost.push("The page it was meant for is gone, so it is at the top of the workspace"); j.into = "" }
+    let up = if s.lib.live.get_view(j.into) is .Some(x) { x.raw.clone() } else { "" }
+    if up != "" { ups.push(up.clone()) }
+    let ops: Vec<str> = []
+    for n in 1..s.around.bring.parts.len() + 1 {
+        if s.around.bring.parts[n - 1].up != 0 { continue }
+        for o in begin(mut s, j, n) { ops.push(o.clone()) }
+        let x = s.around.bring.parts[n - 1]
+        if up != "" { ops.push(potion.push.hang(up, if x.kind == "db" { x.block } else { x.raw }, j.space)) }
+        if ops.len() >= 200 { out.push(std.mem.take(mut ops)) }
+    }
+    if !ops.is_empty() { out.push(move ops) }
+    j.at = 1
+    out
+}
+
+/// The next rows of a database.
+priv fn rows(mut s: potion.app.State, mut j: Job) -> Vec<Vec<str>> needs { std.sys.Fs } {
+    let n = j.at
+    let t = table_of(mut s, j, n)
+    let to = std.num.min(j.row + ROWS, t.rows.len())
+    let some = t.rows.slice(j.row, to)
+    let x = bare(s, j, n)
+    let ops = potion.push.new_rows(x, t.columns, some, s.net.user)
+    // One on show has them as soon as they are read back, and must not change under someone's hands.
+    if x.id != s.open && x.id != s.hub.note {
+        if s.lib.live.lookup(x.id) is .Some(y) {
+            if y.table.clone() is .Some(own) && own.rows.len() == j.row {
+                for r in some { own.rows.push(r.clone()) }
+                y.table = .Some(move own)
+                y.print = y.printed()
+                s.lib.put_live(move y)
+                if to == t.rows.len() { if s.lib.index(x.id) is .Some(i) { s.lib.notes[i].describe_table(t) } }
+            }
+        }
+    }
+    j.row = to
+    if to >= t.rows.len() { j.at += 1; j.row = 0; s.around.bring.table = .None }
+    [ops]
+}
+
+/// Everything in a page, and the pages in it, which are filled later.
+priv fn page(mut s: potion.app.State, mut j: Job) -> Vec<Vec<str>> needs { potion.layout.Metrics, std.sys.Fs, potion.mac.Mac } {
+    let n = j.at
+    j.at += 1
+    let x = bare(s, j, n)
+    let text: Option<str> = try std.sys.Fs.read_text(leaf_path(j.dir, n - 1))
+    let got: Option<Leaf> = if text is .Some(t) { try std.json.decode<Leaf>(t) } else { .None }
+    let .Some(leaf) = got else { j.lost.push("“${s.around.bring.parts[n - 1].title}” couldn’t be read back"); return [] }
+    if leaf.blocks.is_empty() { return [] }
+    let user = s.net.user.clone()
+    let now = s.now.ns / 1_000_000
+    // Someone may have opened it already and typed in it.
+    let open = x.id == s.open
+    if open { let _ = s.save() }
+    if s.lib.live.lookup(x.id) is .Some(y) { if !y.partial && !y.away && y.table is .None && !y.blocks.is_empty() { x = move y } }
+    let base = x.blocks.len()
+    let shift = x.links.len().to_u32()
+    let links = x.links.clone()
+    for l in leaf.links { links.push(l.clone()) }
+    let first = Map.new<str, Vec<str>>()
+    for m in s.around.bring.parts[n - 1].kids.clone() {
+        let kid = s.around.bring.parts[m - 1].clone()
+        if kid.kind == "row" { continue }
+        let id = if kid.kind == "db" { kid.block.clone() } else { kid.raw.clone() }
+        let _ = first.put(id.clone(), begin(mut s, j, m))
+        let _ = x.gone.put(id, potion.notion.Node { up: x.raw.clone(), wire: if kid.kind == "db" { "collection_view_page" } else { "page" } })
+    }
+    for k in 0..leaf.grids.len() {
+        if k >= leaf.names.len() { break }
+        let raw = leaf.names[k].clone()
+        let blank = potion.notion.Item { id: potion.notion.note_id(raw), raw: raw.clone(), space: x.space.clone(), parent: x.id.clone(), block: potion.notion.Holder { id: raw.clone(), up: x.raw.clone(), within: "block" }, made: s.now.ns, edited: s.now.ns }
+        let p = potion.push.full_table(mut s.net.maker, blank, leaf.grids[k], leaf.links, user, now)
+        show(mut s, p.item.clone())
+        let _ = first.put(raw.clone(), p.ops.clone())
+        let _ = x.gone.put(raw, potion.notion.Node { up: x.raw.clone(), wire: "table" })
+    }
+    let blocks = leaf.blocks.clone()
+    if shift > 0 { for b in mut blocks { for z in mut b.spans { if z.link != 0 { z.link += shift }; if z.extra != 0 { z.extra += shift }; if z.original != 0 { z.original += shift } } } }
+    let (saves, item) = potion.push.fill(mut s.net.maker, x, blocks, links, first, user, now)
+    for f in leaf.shots {
+        let b = item.blocks[base + f.at]
+        if b.art is .Some(a) { j.files.push(Due { page: item.id.clone(), block: b.src.clone(), file: f.file.clone(), art: a.clone() }) }
+    }
+    let id = item.id.clone()
+    show(mut s, item)
+    if open { s.open = ""; s.show(id) }
+    saves
+}
+
+/// Hands the next picture or file to what uploads them, which keeps a copy of it.
+priv fn file(mut s: potion.app.State) needs { std.sys.Fs, potion.mac.Mac } {
+    let .Some(j) = s.around.bring.job.clone() else { return }
+    let due = j.files.try_remove(0)
+    if j.files.is_empty() { j.queued = true }
+    if due is .Some(d) && (try std.sys.Fs.stat(d.file.path)) is .Err(_) { j.lost.push("The file ${d.file.name} is gone") ; due = .None }
+    s.around.bring.job = .Some(j.clone())
+    let .Some(d) = due else { potion.sync.keep_out(mut s); return }
+    // After a restart the page can be unknown here for a moment, but where it is has to be known.
+    if s.lib.live.get_view(d.page) is .None {
+        let raw = potion.notion.uuid_of(d.page)
+        if s.around.bring.parts.find_index({ x => x.raw == raw }) is .Some(k) { let x = bare(s, j, k + 1); x.partial = true; show(mut s, move x) }
+    }
+    potion.sync.upload(mut s, d.page, d.block, "art", d.file, .Some(d.art))
+    if d.file.mime.starts_with("image/") {
+        let key = potion.sync.local_key(d.file.path)
+        let _ = s.previews.put(d.block.clone(), key.clone())
+        if d.page == s.open { potion.mac.Mac.pic_file(d.file.path, key, 1600.0, 0.0) }
+    }
+}
+
+// ---- afterwards
+
+/// Leaves the rest unmade. What was queued is still sent.
+pub fn stop(mut s: potion.app.State) needs { std.sys.Fs } {
+    let .Some(j) = s.around.bring.job.clone() else { return }
+    if j.queued { return }
+    j.queued = true
+    j.stopped = true
+    j.files = []
+    s.around.bring.job = .Some(move j)
+    potion.sync.keep_out(mut s)
+}
+
+/// Moves everything that was imported to the Trash, by its outermost pages.
+pub fn undo(mut s: potion.app.State) needs { potion.layout.Metrics, std.sys.Fs, potion.mac.Mac } {
+    let .Some(j) = s.around.bring.job.clone() else { return }
+    // The page on show can be in one of them.
+    let at = s.open.clone()
+    for _ in 0..100u64 {
+        let .Some(i) = s.lib.index(at) else { break }
+        if j.tops.contains(at) { if at != s.open { s.show(at) }; break }
+        at = s.lib.notes[i].parent.clone()
+    }
+    for id in j.tops { if s.lib.index(id) is .Some(i) { if !s.lib.notes[i].trashed { s.note_command(potion.cmd.TRASH, id) } } }
+    shut(mut s)
+}
+
+/// Puts the card away. An import that is done is forgotten with it.
+pub fn shut(mut s: potion.app.State) needs { std.sys.Fs } {
+    if s.around.bring.plan is .Some(_) { cancel(mut s); return }
+    let .Some(j) = s.around.bring.job.clone() else { return }
+    if !j.done { s.around.bring.quiet = true; return }
+    s.around.bring = Bring {}
+    potion.sync.keep_out(mut s)
+}
+
+// ---- commands
+
+/// Keys and clicks while the question is open answer it, and never reach the page behind it.
+pub fn keyed(mut s: potion.app.State, ev: ui.InputEvent) -> bool needs { std.sys.Fs } {
+    if s.around.bring.plan is .None { return false }
+    if ev.kind is .Key { key, .. } { if key is .Enter { agree(mut s) } else if key is .Escape { shut(mut s) } }
+    true
+}
+
+/// Commands 500 to 509.
+pub fn run(mut s: potion.app.State, id: i32) needs { potion.layout.Metrics, std.sys.Fs, potion.mac.Mac } {
+    match id {
+        potion.cmd.IMPORT => choose(mut s, "")
+        potion.cmd.IMPORT_YES => agree(mut s)
+        potion.cmd.IMPORT_SHUT => shut(mut s)
+        potion.cmd.IMPORT_STOP => stop(mut s)
+        potion.cmd.IMPORT_TRASH => undo(mut s)
+        potion.cmd.IMPORT_OPEN => {
+            let .Some(j) = s.around.bring.job.clone() else { return }
+            if !j.tops.is_empty() && s.lib.index(j.tops[0]) is .Some(_) { s.show(j.tops[0]) }
+            shut(mut s)
+        }
+        _ => {}
+    }
+}
+
+/// Files dragged over the sidebar, or let go on it: into the page under them, or at the top of the workspace.
+/// Says whether they were there.
+pub fn dropped(mut s: potion.app.State, what: str, x: f32, y: f32, told: str) -> bool needs { std.sys.Fs, potion.mac.Mac } {
+    let here = s.side && what != "away" && x < s.side_w()
+    if s.rail.held is .None { s.rail.aim = .None }
+    if !here { return false }
+    let into: str = ""
+    let at = y - potion.app.BAR - 42.0
+    if at >= 0.0 && s.row_at(at) is .Some(r) {
+        let id = s.lib.notes[s.rows[r].note].id.clone()
+        if what == "over" && takes(s, id) { s.rail.aim = .Some(potion.side.Aim { to: potion.push.Nest { up: id.clone(), within: "block" }, kind: .Into, row: r, y: at }) }
+        into = id
+    }
+    if what != "drop" { return true }
+    let paths: Vec<str> = []
+    for f in potion.sync.files_in(told) { paths.push(f.path.clone()) }
+    start(mut s, paths, into)
+    true
+}
+
+// ---- words
+
+/// "3 pages · 1 database · 12 pictures and files".
+pub fn sum(pages: u64, bases: u64, shots: u64) -> str {
+    let out: Vec<str> = []
+    if pages > 0 { out.push(if pages == 1 { "1 page" } else { "$pages pages" }) }
+    if bases > 0 { out.push(if bases == 1 { "1 database" } else { "$bases databases" }) }
+    if shots > 0 { out.push(if shots == 1 { "1 picture or file" } else { "$shots pictures and files" }) }
+    let t: str = ""
+    for x in out { if t != "" { t.push(" · ") }; t.push(x) }
+    t
+}
+
+/// The name of the place it goes.
+pub fn place(s: potion.app.State, into: str) -> str {
+    if s.lib.index(into) is .Some(i) { return "“${s.title_of(i)}”" }
+    "the top of your workspace"
+}
+
+/// How far it is, from 0 to 1. Making things is the first half, sending them the second.
+pub fn far(s: potion.app.State, j: Job) -> f32 {
+    if j.done { return 1.0 }
+    let all = std.num.max(j.parts, 1).to_f32()
+    if !j.queued { return std.num.min(std.num.max(j.at, 1).to_f32() - 1.0, all) / all * 0.9 }
+    let left = s.net.out.filter({ t => t.page.starts_with(TAG) }).len().to_f32() + s.net.files.len().to_f32()
+    0.9 + 0.1 / (1.0 + left)
+}
+
+/// What it is doing, in a line.
+pub fn doing(s: potion.app.State, j: Job) -> str {
+    if !potion.sync.on(s) { return "Waiting until you sign in again." }
+    if potion.sync.stuck(s) { return "Notion can’t be reached. The rest is sent when it can." }
+    if j.queued && !s.net.files.is_empty() { return "Sending pictures and files, ${s.net.files.len()} to go…" }
+    if j.queued { return "Sending the last of it to Notion…" }
+    if j.at > j.parts { return "Adding pictures and files, ${j.files.len()} to go…" }
+    if j.at == 0 || s.around.bring.parts.len() < j.at { return "Starting…" }
+    let x = s.around.bring.parts[j.at - 1]
+    if j.row > 0 { "“${x.title}”, ${j.row} rows so far" } else { "“${x.title}”, ${j.at} of ${j.parts}" }
+}
+
+/// Made-up imports for a picture.
+pub fn stage(mut s: potion.app.State, more: str) needs { std.sys.Fs } {
+    s.signed_in = true
+    s.net.user = "me"
+    let lost: Vec<str> = ["Budget.xlsx isn’t a kind Potion reads, and no page has it in it", "scan.md isn’t text"]
+    if more == "read" || more == "ask" {
+        let p = plan([], s.open, "")
+        p.shots = 12
+        for t in ["Travel", "Recipes", "Reading list", "Work"] { p.parts.push(Part { kind: if t == "Reading list" { "db" } else { "page" }, title: t.clone() }) }
+        for k in 0..23u64 { p.parts.push(Part { kind: "page", title: "Page $k", up: 1 }) }
+        if more == "ask" { p.stage = .Ready; p.lost = move lost }
+        s.around.bring = Bring { plan: .Some(move p) }
+        return
+    }
+    let j = Job { at: 11, parts: 27, pages: 26, bases: 1, shots: 12, tops: ["a"] }
+    if more == "done" { j.done = true; j.queued = true; j.lost = move lost }
+    s.around.bring = Bring { job: .Some(move j) }
+    for _ in 0..27u64 { s.around.bring.parts.push(Part { kind: "page", title: "Flights and trains" }) }
+}

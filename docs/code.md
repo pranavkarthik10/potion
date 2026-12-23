@@ -18,6 +18,9 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/bin.blood` | The Trash. |
 | `src/bin_view.blood` | How the Trash looks. |
 | `src/blocks.blood` | What the pointer, keys and menus do to blocks. |
+| `src/bring.blood` | Importing: what someone chose is made in Notion a few pages at a time, and goes on after a restart. |
+| `src/bring_plan.blood` | Works out which pages and databases files and folders make, before anything is sent. |
+| `src/bring_view.blood` | The question before an import, and the card that tells how far it is. |
 | `src/buttons.blood` | Buttons in pages and in databases. |
 | `src/capture.blood` | Quick capture: what its panel offers, and what is sent where. |
 | `src/chart.blood` | What a chart view asks for, and the numbers that answer it. |
@@ -28,12 +31,14 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/code.blood` | Finds the words, strings, numbers and comments in code, to colour them. |
 | `src/columns.blood` | Changes to a database's columns and choices. |
 | `src/copy.blood` | The offline copy. |
+| `src/csv.blood` | Reads comma separated files, and guesses what each column holds. |
 | `src/days.blood` | The calendar a date is picked from. |
 | `src/dbpush.blood` | What to tell Notion after a change to a database. |
 | `src/dbread.blood` | Reads a database out of Notion's records. |
 | `src/desk.blood` | The databases on screen. |
 | `src/doc.blood` | The note a person is editing. |
 | `src/doc_talk.blood` | Comments in the text. |
+| `src/draft.blood` | What a file from elsewhere becomes, before it is a page. |
 | `src/drive.blood` | Plays clicks and keys from a script on the sample database or on records from a file, the way a person would make them. |
 | `src/emoji.blood` | Which characters people see as little pictures. |
 | `src/emojis.blood` | Every emoji the Mac draws, in Unicode's order, with its name to search by. |
@@ -50,15 +55,18 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/keys.blood` | Shortcuts. |
 | `src/labels.blood` | What the buttons drawn by hand in a page and its databases are called when the pointer rests on them. |
 | `src/layout.blood` | Where every line and run of a note goes, and which character is under a point. |
+| `src/letters.blood` | The words of a file, whatever way its letters are written. |
 | `src/live.blood` | Hears of changes the moment they are made in Notion, and makes sure a save never overwrites one. |
 | `src/mac.blood` | The Mac beyond the toolkit. |
 | `src/main.blood` | Starting up, and the loop. |
 | `src/md.blood` | Notes on disk and on the clipboard are Markdown. |
 | `src/md_typed.blood` | Reads what is typed in the quick capture panel, with the editor's shortcuts. |
+| `src/mdfile.blood` | Reads Markdown and text files from elsewhere. |
 | `src/menus.blood` | The commands and menus for blocks. |
 | `src/merge.blood` | Puts together two people's changes to one piece of text, so that neither's words are lost. |
 | `src/moment.blood` | A date the way Notion keeps one. |
 | `src/nest.blood` | Edits that change which block is inside which. |
+| `src/newpage.blood` | What to tell Notion to make pages, tables and rows with everything in them. |
 | `src/notion.blood` | Turns Notion's records into notes. |
 | `src/notion_templates.blood` | What Notion's records say about the templates of a database. |
 | `src/page.blood` | What the … menu does to a page. |
@@ -119,6 +127,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/values.blood` | Draws one value of a database the way Notion does, for tables, cards and the top of a row's page. |
 | `src/view.blood` | Draws the window from the state. |
 | `src/views.blood` | A database's views. |
+| `src/webpage.blood` | Reads HTML files. |
 | `src/welcome.blood` | What someone sees the first time they open Potion. |
 | `src/when.blood` | Dates the way Apple Notes writes them. |
 | `mac/shell.m` | Menus, dialogs, the clipboard, signing in, requests, pictures, reading SQLite. |
@@ -129,6 +138,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `mac/pdf.m` | Printing a page to PDF. |
 | `mac/spotlight.m` | Core Spotlight indexing and AppKit hooks for Spotlight results and `potion://` links. |
 | `mac/update.m` | Asks GitHub which version is newest. |
+| `mac/bring.m` | Choosing files to import, their encodings, and unpacking Zip archives. |
 
 Tests are in the `src/*_tests.blood` files. They use made-up pages and never reach the network.
 

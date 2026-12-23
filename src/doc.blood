@@ -14,7 +14,7 @@ pub const MAX_INDENT: u64 = 60
 /// `Title` is always the first block and only the first block, as in Apple Notes. The last five are
 /// only there to hold what is inside them, and have no line of their own: side by side columns and
 /// each of them, a callout with no words of its own, a synced block, and a copy of one.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Kind { Title, H1, H2, H3, Body, Bullet, Number, Todo, Toggle, Quote, Callout, Code, Math, Divider, Page, Media, Toc, Crumb, Columns, Column, Box, Group, Ref }
 
 pub fn Kind.is_list(k: Kind) -> bool { k is .Bullet | .Number | .Todo | .Toggle }
@@ -50,7 +50,7 @@ pub struct Art {
 }
 
 /// A run of bytes sharing one style. `link` is 0, or one more than an index into `Doc.links`.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Span {
     pub len: u64
     pub marks: u8 = 0
@@ -63,6 +63,7 @@ pub struct Span {
     pub solo: bool = false
 }
 
+@derive(std.Json)
 pub struct Block {
     /// Changes on every edit, so a cached layout knows when it is stale.
     pub rev: u64 = 0

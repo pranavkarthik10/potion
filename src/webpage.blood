@@ -1,0 +1,416 @@
+/// Reads web pages saved as files, for importing them: their words, lists, tables and pictures. How a page is
+/// laid out, what it runs and its menus of links to nowhere are left behind.
+namespace potion.md
+
+/// A tag with what is in it, or a piece of text, which has no name.
+struct Node { tag: str = "", raw: str = "", text: str = "", kids: Vec<u64> = [] }
+
+struct Tree { all: Vec<Node> = [] }
+
+/// A tag's name in small letters, from what stands between its brackets.
+priv fn tag_name(raw: str) -> str {
+    let i: u64 = if raw.starts_with("/") { 1 } else { 0 }
+    let from = i
+    while i < raw.len() && (word(raw.byte(i)) || raw.byte(i) == '-' || raw.byte(i) == ':') { i += 1 }
+    std.text.lower(raw[from..i])
+}
+
+/// What a tag says for `name`, or nothing.
+priv fn attr(raw: str, name: str) -> str {
+    let i: u64 = 0
+    while i < raw.len() && !spacey(raw.byte(i)) { i += 1 }
+    while i < raw.len() {
+        while i < raw.len() && (spacey(raw.byte(i)) || raw.byte(i) == '/') { i += 1 }
+        let from = i
+        while i < raw.len() && !spacey(raw.byte(i)) && raw.byte(i) != '=' { i += 1 }
+        let key = std.text.lower(raw[from..i])
+        while i < raw.len() && spacey(raw.byte(i)) { i += 1 }
+        let value: str = ""
+        if at(raw, i) == '=' {
+            i += 1
+            while i < raw.len() && spacey(raw.byte(i)) { i += 1 }
+            let c = at(raw, i)
+            if c == '"' || c == '\'' {
+                let z = (try raw.find_from(if c == '"' { "\"" } else { "'" }, i + 1)).ok() ?? raw.len()
+                value = raw[i + 1..z].clone()
+                i = std.num.min(z + 1, raw.len())
+            } else {
+                let a = i
+                while i < raw.len() && !spacey(raw.byte(i)) { i += 1 }
+                value = raw[a..i].clone()
+            }
+        }
+        if key == name { return if value == "" { key } else { value } }
+        if i == from { i += 1 }
+    }
+    ""
+}
+
+priv const ALONE: [str; 14] = ["br", "img", "hr", "input", "meta", "link", "area", "base", "col", "embed", "source", "track", "wbr", "param"]
+priv const PARTS: [str; 36] = ["p", "div", "ul", "ol", "table", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr", "section", "article", "aside", "header", "footer", "main", "nav", "figure", "dl", "details", "address", "form", "fieldset", "center", "body", "html", "li", "dt", "dd", "tr", "td", "th"]
+
+/// The end of a tag, past any `>` inside quotes.
+priv fn tag_end(t: str, from: u64) -> u64 {
+    let quote: u8 = 0
+    let i = from
+    while i < t.len() {
+        let c = t.byte(i)
+        if quote != 0 { if c == quote { quote = 0 } } else if (c == '"' || c == '\'') && t.byte(i - 1) == '=' { quote = c } else if c == '>' { return i }
+        i += 1
+    }
+    // A quote that never ends would take the whole page.
+    (try t.find_from(">", from)).ok() ?? t.len()
+}
+
+/// What an opening tag ends without saying so, and what it can't reach past.
+priv fn ends(tag: str, top: str) -> bool {
+    match top {
+        "p" => has(PARTS, tag)
+        "li" => tag == "li"
+        "dt" | "dd" => tag == "dt" || tag == "dd"
+        "td" | "th" => tag == "td" || tag == "th" || tag == "tr" || tag == "tbody" || tag == "tfoot"
+        "tr" => tag == "tr" || tag == "tbody" || tag == "tfoot"
+        "thead" | "tbody" => tag == "tbody" || tag == "tfoot"
+        "option" => tag == "option"
+        _ => false
+    }
+}
+
+/// Where the text goes on after an element whose words aren't for reading.
+priv fn past(low: str, tag: str, from: u64) -> (u64, u64) {
+    let end = (try low.find_from("</$tag", from)).ok() ?? low.len()
+    (end, std.num.min(((try low.find_from(">", end)).ok() ?? low.len()) + 1, low.len()))
+}
+
+priv fn grow(t: str) -> Tree {
+    let tree = Tree { all: [Node { tag: "html" }] }
+    let low = std.text.lower(t)
+    // Letters that change length in small print would put the two out of step.
+    if low.len() != t.len() { low = ascii_lower(t) }
+    let open: Vec<u64> = [0]
+    let i: u64 = 0
+    while i < t.len() {
+        let next = (try t.find_from("<", i)).ok() ?? t.len()
+        if next > i { let k = tree.all.len(); tree.all.push(Node { text: spelled(t[i..next].clone()) }); tree.all[open[open.len() - 1]].kids.push(k); i = next; continue }
+        if std.text.matches_at(t, i, "<!--") { i = std.num.min(((try t.find_from("-->", i + 4)).ok() ?? t.len()) + 3, t.len()); continue }
+        let c = at(t, i + 1)
+        if c == '!' || c == '?' { i = std.num.min(tag_end(t, i + 1) + 1, t.len()); continue }
+        if c != '/' && !word(c) { let k = tree.all.len(); tree.all.push(Node { text: "<" }); tree.all[open[open.len() - 1]].kids.push(k); i += 1; continue }
+        let end = tag_end(t, i + 1)
+        let raw = t[i + 1..end].clone()
+        let tag = tag_name(raw)
+        i = std.num.min(end + 1, t.len())
+        if raw.starts_with("/") {
+            // Closes the nearest one that is open, but no list or table around it.
+            let k = open.len()
+            while k > 1 {
+                k -= 1
+                let name = tree.all[open[k]].tag.clone()
+                if name == tag { open.truncate(k); break }
+                if (name == "table" || name == "ul" || name == "ol" || name == "td" || name == "th") && !has(PARTS, tag) { break }
+            }
+            continue
+        }
+        if tag == "script" || tag == "style" || tag == "noscript" || tag == "template" || tag == "svg" || tag == "select" { if !raw.ends_with("/") { let (_a, z) = past(low, tag, i); i = z }; continue }
+        while open.len() > 1 && ends(tag, tree.all[open[open.len() - 1]].tag) { let _ = open.try_pop() }
+        // The cell or item being ended can have an open style in it.
+        if tag == "li" || tag == "tr" || tag == "td" || tag == "th" {
+            let k = open.len()
+            while k > 1 {
+                k -= 1
+                let name = tree.all[open[k]].tag.clone()
+                if name == "ul" || name == "ol" || name == "table" { break }
+                if ends(tag, name) { open.truncate(k) }
+            }
+        }
+        let k = tree.all.len()
+        let up = open[open.len() - 1]
+        tree.all.push(Node { tag: tag.clone(), raw: raw.clone() })
+        tree.all[up].kids.push(k)
+        if tag == "title" || tag == "textarea" {
+            let (a, z) = past(low, tag, i)
+            tree.all.push(Node { text: spelled(t[i..a].clone()) })
+            tree.all[k].kids.push(k + 1)
+            i = z
+            continue
+        }
+        if has(ALONE, tag) || raw.ends_with("/") && tag != "p" && tag != "div" { continue }
+        if open.len() < 400 { open.push(k) }
+    }
+    tree
+}
+
+priv fn ascii_lower(t: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity<u8>(t.len())
+    for i in 0..t.len() { let c = t.byte(i); out.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The first element with this name at or in `k`.
+fn Tree.first(t: Tree, k: u64, tag: str) -> Option<u64> {
+    if t.all[k].tag == tag { return .Some(k) }
+    for x in t.all[k].kids { if t.first(x, tag) is .Some(f) { return .Some(f) } }
+    .None
+}
+
+/// All words in `k`, as they are written.
+fn Tree.words(t: Tree, k: u64) -> str {
+    let out: str = ""
+    t.say(k, mut out)
+    out
+}
+fn Tree.say(t: Tree, k: u64, mut out: str) {
+    if t.all[k].tag == "" { out.push(t.all[k].text) }
+    if t.all[k].tag == "br" { out.push("\n") }
+    for x in t.all[k].kids { t.say(x, mut out) }
+}
+
+fn Tree.has(t: Tree, k: u64, class: str) -> bool { " ${attr(t.all[k].raw, "class")} ".contains(" $class ") }
+
+/// The TeX a drawn equation was made from, which the page keeps beside it.
+fn Tree.tex(t: Tree, k: u64) -> str {
+    if t.all[k].tag == "annotation" { return if attr(t.all[k].raw, "encoding").contains("tex") { t.words(k).trim() } else { "" } }
+    for x in t.all[k].kids { let got = t.tex(x); if got != "" { return got } }
+    ""
+}
+
+// ---- reading
+
+pub fn html(text: str) -> Draft {
+    let d = Draft {}
+    let t = grow(text)
+    if t.first(0, "title") is .Some(k) { d.title = tidy(t.words(k)).trim() }
+    let top = match t.first(0, "body") { .Some(k) => k, .None => 0 }
+    // Pages that say which part is theirs are taken at their word.
+    if t.first(top, "article") is .Some(k) { if !(t.first(k, "h1") is .None) || t.first(top, "h1") is .None { top = k } }
+    let l = Line {}
+    for k in t.all[top].kids { d.flow(t, k, mut l, 0, 0, 0) }
+    d.close(mut l, .Body, 0)
+    let name = d.title.clone()
+    d.title = ""
+    d.crown()
+    if d.title == "" { d.title = move name }
+    d
+}
+
+/// Runs of spaces and line ends are one space in a web page.
+priv fn tidy(t: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < t.len() {
+        let from = i
+        while i < t.len() && !spacey(t.byte(i)) && t.byte(i) != '\r' { i += 1 }
+        out.push(t[from..i])
+        if i >= t.len() { break }
+        while i < t.len() && (spacey(t.byte(i)) || t.byte(i) == '\r') { i += 1 }
+        out.push(" ")
+    }
+    out
+}
+
+/// Ends the line so far as a block, and starts an empty one.
+fn Draft.close(mut d: Draft, mut l: Line, kind: potion.doc.Kind, indent: u64) {
+    let own = std.mem.take(mut l.all)
+    // A space beside a line break shows nowhere.
+    for i in 0..own.len() {
+        if own[i].extra != 0 { continue }
+        let s = own[i].text.replace(" \n", "\n").replace("\n ", "\n")
+        if i > 0 && s.starts_with(" ") && own[i - 1].extra == 0 && (own[i - 1].text.ends_with("\n") || own[i - 1].text.ends_with(" ")) { s = s[1..].clone() }
+        own[i].text = move s
+    }
+    let shots = std.mem.take(mut l.shots)
+    d.put(Line { all: move own, shots: move shots }, kind, indent)
+}
+
+impl std.Default for Line { fn default() -> Line { Line {} } }
+
+fn Tree.lang(t: Tree, k: u64) -> str {
+    for x in attr(t.all[k].raw, "class").split(" ") {
+        if x.starts_with("language-") { return x[9..].clone() }
+        if x.starts_with("lang-") { return x[5..].clone() }
+    }
+    for x in t.all[k].kids { if t.all[x].tag == "code" { return t.lang(x) } }
+    ""
+}
+
+/// Reads an element into the line so far, or as blocks of its own after it.
+fn Draft.flow(mut d: Draft, t: Tree, k: u64, mut l: Line, marks: u8, link: u32, indent: u64) {
+    let n = t.all[k]
+    let tag = n.tag.clone()
+    if tag == "" { l.add(tidy(n.text), marks, link); return }
+    if tag == "br" { l.add("\n", marks, link); return }
+    if tag == "img" { l.shots.push(Shot { url: spelled(attr(n.raw, "src")), note: spelled(attr(n.raw, "alt")) }); return }
+    if tag == "head" || tag == "title" || tag == "button" || tag == "textarea" || tag == "input" || attr(n.raw, "hidden") != "" { return }
+    if tag == "math" || t.has(k, "katex") || t.has(k, "notion-text-equation-token") || t.has(k, "equation") {
+        let tex = t.tex(k)
+        if tex != "" {
+            if tag == "figure" || t.has(k, "katex-display") || attr(n.raw, "display") == "block" {
+                d.close(mut l, .Body, indent)
+                d.blocks.push(potion.doc.Block { kind: .Math, indent: std.num.min(indent, potion.doc.MAX_INDENT), target: move tex })
+            } else { d.sum(mut l, tex, marks & ~potion.doc.CODE) }
+            return
+        }
+    }
+    if tag == "a" {
+        let to = spelled(attr(n.raw, "href"))
+        // Places in the page itself aren't kept.
+        let own = if to.starts_with("#") || to.starts_with("javascript:") || link != 0 { link } else { d.link(to) }
+        for x in n.kids { d.flow(t, x, mut l, marks, own, indent) }
+        return
+    }
+    if !has(PARTS, tag) && tag != "summary" && tag != "iframe" && tag != "video" && tag != "audio" && tag != "figcaption" {
+        let more = tag_marks(tag) ?? 0
+        for x in n.kids { d.flow(t, x, mut l, marks | more, link, indent) }
+        return
+    }
+    d.close(mut l, .Body, indent)
+    match tag {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            let own = Line {}
+            for x in n.kids { d.flow(t, x, mut own, 0, 0, indent) }
+            d.close(mut own, if tag == "h1" { .H1 } else if tag == "h2" { .H2 } else { .H3 }, indent)
+        }
+        "ul" | "ol" => d.items(t, k, tag == "ol", indent)
+        "li" => d.one(t, k, false, indent)
+        "hr" => d.blocks.push(potion.doc.Block { kind: .Divider, indent: std.num.min(indent, potion.doc.MAX_INDENT) })
+        "pre" => {
+            let text = t.words(k)
+            if text.starts_with("\n") { text = text[1..].clone() }
+            d.code([trim_end(text)], t.lang(k), indent)
+        }
+        "blockquote" => d.around(t, n.kids, potion.doc.Block { kind: .Quote }, indent)
+        "details" => {
+            let b = potion.doc.Block { kind: .Toggle }
+            let rest: Vec<u64> = []
+            for x in n.kids {
+                if t.all[x].tag != "summary" { rest.push(x); continue }
+                let own = Line {}
+                for y in t.all[x].kids { d.flow(t, y, mut own, 0, 0, indent) }
+                b = own.block(.Toggle, indent)
+            }
+            b.indent = std.num.min(indent, potion.doc.MAX_INDENT)
+            d.blocks.push(move b)
+            d.inside(t, rest, indent + 1)
+        }
+        "table" => d.tabled(t, k, indent)
+        "iframe" | "video" | "audio" => {
+            let to = spelled(attr(n.raw, "src"))
+            if to == "" { if t.first(k, "source") is .Some(x) { to = spelled(attr(t.all[x].raw, "src")) } }
+            if to != "" && to != "src" { let own = Line {}; let id = d.link(to); own.add(to, 0, id); d.close(mut own, .Body, indent) }
+        }
+        "figcaption" => {
+            // What stands under a picture belongs to it.
+            let text = tidy(t.words(k)).trim()
+            let last = d.blocks.len()
+            if last > 0 && d.blocks[last - 1].art is .Some(a) { d.blocks[last - 1].art = .Some(potion.doc.Art { note: text, ..a.clone() }); return }
+            d.inside(t, n.kids, indent)
+        }
+        "figure" | "aside" if t.has(k, "callout") => {
+            let icon: str = ""
+            let rest = n.kids.clone()
+            let left = t.words(k).trim()
+            if left != "" { let (e, _r) = sign(left); icon = move e }
+            let at = d.blocks.len()
+            d.around(t, rest, potion.doc.Block { kind: .Callout, icon: icon.clone() }, indent)
+            // The emoji was in the words too, often on a line of its own.
+            if icon != "" && d.blocks[at].text.starts_with(icon) { unsigned(mut d.blocks[at], icon.len()); if d.blocks[at].text == "" { d.lift(at) } }
+        }
+        _ => d.inside(t, n.kids, indent)
+    }
+}
+
+/// Takes the first bytes off a block's text, and the spaces after them.
+priv fn unsigned(mut b: potion.doc.Block, n: u64) {
+    let z = n
+    while z < b.text.len() && spacey(b.text.byte(z)) { z += 1 }
+    b.splice(0, z, "", 0, 0)
+}
+
+/// Reads elements as blocks.
+fn Draft.inside(mut d: Draft, t: Tree, kids: [u64], indent: u64) {
+    let l = Line {}
+    for x in kids { d.flow(t, x, mut l, 0, 0, indent) }
+    d.close(mut l, .Body, indent)
+}
+
+/// A block with others in it, which has the first line of them as its own words.
+fn Draft.around(mut d: Draft, t: Tree, kids: [u64], b: potion.doc.Block, indent: u64) {
+    let k = d.blocks.len()
+    let own = b.clone()
+    own.indent = std.num.min(indent, potion.doc.MAX_INDENT)
+    d.blocks.push(move own)
+    d.inside(t, kids, indent + 1)
+    d.lift(k)
+}
+
+fn Draft.items(mut d: Draft, t: Tree, k: u64, numbers: bool, indent: u64) {
+    for x in t.all[k].kids {
+        let tag = t.all[x].tag.clone()
+        if tag == "li" { d.one(t, x, numbers, indent) }
+        // Some put a list straight into a list.
+        else if tag == "ul" || tag == "ol" { d.items(t, x, tag == "ol", indent + 1) }
+        else if tag != "" || t.all[x].text.trim() != "" { d.inside(t, [x], indent) }
+    }
+}
+
+fn Draft.one(mut d: Draft, t: Tree, k: u64, numbers: bool, indent: u64) {
+    let b = potion.doc.Block { kind: if numbers { .Number } else { .Bullet } }
+    if t.first(k, "input") is .Some(x) { if attr(t.all[x].raw, "type") == "checkbox" && t.near(k, x) { b.kind = .Todo; b.done = attr(t.all[x].raw, "checked") != "" } }
+    for x in t.all[k].kids { if t.has(x, "checkbox") { b.kind = .Todo; b.done = t.has(x, "checkbox-on") } }
+    let kids = t.all[k].kids.clone()
+    // Notion writes a toggle as a list with one folded part in it.
+    let solid: Vec<u64> = []
+    for x in kids { if t.all[x].tag != "" || t.all[x].text.trim() != "" { solid.push(x) } }
+    if solid.len() == 1 && t.all[solid[0]].tag == "details" { d.inside(t, solid, indent); return }
+    d.around(t, kids, b, indent)
+}
+
+/// Whether `x` is in `k` without another list between them.
+fn Tree.near(t: Tree, k: u64, x: u64) -> bool {
+    for y in t.all[k].kids { if y == x { return true }; if t.all[y].tag != "ul" && t.all[y].tag != "ol" && t.near(y, x) { return true } }
+    false
+}
+
+fn Tree.lines(t: Tree, k: u64, mut out: Vec<u64>) {
+    for x in t.all[k].kids { if t.all[x].tag == "tr" { out.push(x) } else if t.all[x].tag != "table" && t.all[x].tag != "td" { t.lines(x, mut out) } }
+}
+
+/// A table of values. One that only lays out a page, with a table or list inside a cell, is read as text.
+fn Draft.tabled(mut d: Draft, t: Tree, k: u64, indent: u64) {
+    let lines: Vec<u64> = []
+    t.lines(k, mut lines)
+    let cells: Vec<Vec<u64>> = []
+    let layout = false
+    for r in lines {
+        let row: Vec<u64> = []
+        for x in t.all[r].kids { if t.all[x].tag == "td" || t.all[x].tag == "th" { row.push(x); if !(t.first(x, "table") is .None && t.first(x, "h1") is .None && t.first(x, "h2") is .None && t.first(x, "pre") is .None) { layout = true } } }
+        if !row.is_empty() { cells.push(move row) }
+    }
+    if cells.len() == 1 && cells[0].len() == 1 { layout = true }
+    if layout { for row in cells { for x in row { d.inside(t, t.all[x].kids, indent) } }; return }
+    if t.first(k, "caption") is .Some(x) { d.inside(t, t.all[x].kids, indent) }
+    let g = Grid {}
+    let shots: Vec<Shot> = []
+    for r in 0..cells.len() {
+        if r == 0 { g.head = cells[r].all({ x => t.all[x].tag == "th" }) }
+        let row: Vec<potion.doc.Block> = []
+        for x in cells[r] {
+            // Paragraphs in a cell are lines there.
+            let side = Draft { links: std.mem.take(mut d.links) }
+            side.inside(t, t.all[x].kids, 0)
+            let one = Line {}
+            for i in 0..side.blocks.len() {
+                let b = side.blocks[i]
+                if b.art is .Some(a) { shots.push(Shot { url: a.url.clone(), note: a.note.clone() }); continue }
+                if !one.all.is_empty() { one.add("\n", 0, 0) }
+                let at: u64 = 0
+                for z in b.spans { let text = b.text[at..at + z.len].clone(); at += z.len; if z.extra != 0 { one.all.push(Piece { text: move text, marks: z.marks, extra: z.extra }) } else { one.add(text, z.marks, z.link) } }
+            }
+            d.links = std.mem.take(mut side.links)
+            row.push(one.block(.Body, 0))
+        }
+        g.rows.push(move row)
+    }
+    d.grid(move g, indent)
+    for x in shots { d.shot(x, indent) }
+}

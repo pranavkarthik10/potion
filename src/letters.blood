@@ -1,0 +1,55 @@
+/// The words of a file, whatever way its letters are written, as far as that can be told for sure.
+namespace potion.letters
+
+/// UTF-8, or UTF-16 as some Windows programs write it. Nothing for any other, or for a file that isn't text.
+pub fn read(d: [u8]) -> Option<str> {
+    let n = d.len()
+    if n >= 3 && d[0] == 0xef && d[1] == 0xbb && d[2] == 0xbf { return plain(d[3..]) }
+    if n >= 2 && d[0] == 0xff && d[1] == 0xfe { return wide(d[2..], false) }
+    if n >= 2 && d[0] == 0xfe && d[1] == 0xff { return wide(d[2..], true) }
+    // Without a mark at the start, every other byte of Western text is empty.
+    if n >= 4 && n % 2 == 0 {
+        let some = std.num.min(n, 400)
+        let (even, odd): (u64, u64) = (0, 0)
+        for i in 0..some { if d[i] == 0 { if i % 2 == 0 { even += 1 } else { odd += 1 } } }
+        if odd * 5 > some * 2 && even == 0 { return wide(d, false) }
+        if even * 5 > some * 2 && odd == 0 { return wide(d, true) }
+    }
+    plain(d)
+}
+
+priv fn plain(d: [u8]) -> Option<str> {
+    if odd(d) { return .None }
+    let got: Option<str> = try std.text.from_utf8_slice(d)
+    got
+}
+
+/// Whether a file has bytes that no text has.
+pub fn odd(d: [u8]) -> bool { d.any({ b => b == 0 }) }
+
+priv fn wide(d: [u8], big: bool) -> Option<str> {
+    if d.len() % 2 != 0 { return .None }
+    let out: str = ""
+    let i: u64 = 0
+    while i < d.len() {
+        let c = unit(d, i, big)
+        i += 2
+        if c >= 0xd800 && c <= 0xdbff && i < d.len() {
+            let e = unit(d, i, big)
+            if e < 0xdc00 || e > 0xdfff { return .None }
+            c = 0x10000 + (c - 0xd800) * 0x400 + (e - 0xdc00)
+            i += 2
+        } else if c == 0 || (c >= 0xd800 && c <= 0xdfff) { return .None }
+        std.text.push_scalar(mut out, c)
+    }
+    .Some(out)
+}
+
+priv fn unit(d: [u8], i: u64, big: bool) -> u32 { if big { d[i].to_u32() * 256 + d[i + 1].to_u32() } else { d[i + 1].to_u32() * 256 + d[i].to_u32() } }
+
+/// Every byte as a letter of Western Windows, which always gives something.
+pub fn western(d: [u8]) -> str {
+    let out: str = ""
+    for b in d { std.text.push_char(mut out, std.text.windows_1252_char(b)) }
+    out
+}

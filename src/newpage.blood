@@ -1,0 +1,134 @@
+/// Operations for things that are made whole, with ids chosen before: pages and rows from files.
+namespace potion.push
+
+/// A page with only its title, in Notion before what is in it. Its place in the page around it is said there.
+pub fn shell(x: potion.notion.Item, who: str, now: i64) -> Vec<str> {
+    let ops: Vec<str> = [create(x.raw, x.space, "page", x.block.up, x.block.within, "{\"title\":${segments(x.blocks[0], x.links)}}", mine(x.block.within, who), who, now)]
+    if x.block.within == "space" { ops.push(listed(x.space, x.raw)) }
+    ops
+}
+
+/// Puts a new page or database at the end of a page that is there already.
+pub fn hang(up: str, id: str, space: str) -> str { append(up, id, space) }
+
+/// Gives a database's columns and choices the ids Notion will know them by, before it is made.
+pub fn name_table(mut mk: Maker, mut t: potion.table.Table) {
+    if t.columns.is_empty() { return }
+    t.columns[0].id = "title"
+    t.columns[0].wire = "title"
+    // Four letters are few enough that two in a wide file can be the same.
+    let used = Map.new<str, bool>()
+    let _ = used.put("title", true)
+    for k in 1..t.columns.len() {
+        while t.columns[k].id == "" || used.contains(t.columns[k].id) { t.columns[k].id = mk.uuid()[0..4].clone() }
+        let _ = used.put(t.columns[k].id.clone(), true)
+    }
+    name_columns(mut mk, mut t)
+}
+
+/// New rows, each a page in the database.
+pub fn new_rows(x: potion.notion.Item, columns: [potion.table.Column], rows: [potion.table.Row], who: str) -> Vec<str> {
+    let ops: Vec<str> = []
+    for r in rows {
+        let props: Vec<str> = []
+        for k in 0..columns.len() {
+            if columns[k].locked { continue }
+            let v = potion.props.value(columns[k], r, k)
+            if !nothing(columns[k].wire, v) { props.push("${q(columns[k].id)}:$v") }
+        }
+        let all = list(props)
+        ops.push(create(r.id, x.space, "page", x.raw, "collection", "{${all[1..all.len() - 1]}}", "", who, r.made))
+    }
+    ops
+}
+
+/// The pieces of a text as Notion writes them, each with what is shown for it.
+priv fn pieces(b: potion.doc.Block, links: [str]) -> Vec<potion.table.Part> fails { std.json.Bad } {
+    let out: Vec<potion.table.Part> = []
+    let each = std.json.Cursor.new(segments(b, links))
+    while each.next_elem()? is .Some(x) {
+        let json = std.text.from_utf8_lossy(x.raw()?)
+        let first = x
+        let shown = if first.next_elem()? is .Some(t) { t.as_str()? } else { "" }
+        if shown == "⁍" { let sum = potion.props.mark_in(json, "e"); if sum != "" { shown = potion.tex.plain(sum) } }
+        out.push(potion.table.Part { shown: move shown, json: move json })
+    }
+    out
+}
+
+/// A plain table with something in it, for a page. `x` is a blank item with its ids.
+pub fn full_table(mut mk: Maker, x: potion.notion.Item, g: potion.md.Grid, links: [str], who: str, now: i64) -> Push {
+    let item = x.clone()
+    item.blocks = []
+    item.fresh = false
+    item.simple = true
+    let sp = item.space.clone()
+    let t = potion.table.Table { title: "Table" }
+    let cols = if g.rows.is_empty() { 0 } else { g.rows[0].len() }
+    let order: Vec<str> = []
+    for c in 0..cols {
+        let id = mk.uuid()[0..4].clone()
+        while item.listed.contains(id) { id = mk.uuid()[0..4].clone() }
+        order.push(q(id))
+        item.listed.push(id.clone())
+        t.columns.push(potion.table.Column { name: "Column ${c + 1}", kind: .Text, width: if c == 0 { 240 } else { 180 }, id: move id, wire: "text" })
+    }
+    let head = if g.head { ",\"table_block_column_header\":true" } else { "" }
+    let ops: Vec<str> = [create(item.raw, sp, "table", item.block.up, "block", "{}", ",\"format\":{\"table_block_column_order\":${list(order)}$head}", who, now)]
+    let after: str = ""
+    for r in g.rows {
+        let id = mk.uuid()
+        let props: Vec<str> = []
+        let row = potion.table.Row { cells: Vec.filled<str>(cols, ""), id: id.clone() }
+        for c in 0..cols {
+            if r[c].text == "" { continue }
+            let col = item.listed[c].clone()
+            props.push("${q(col)}:${segments(r[c], links)}")
+            let ps = (try pieces(r[c], links)).ok() ?? []
+            let shown: str = ""
+            for p in ps { shown.push(p.shown) }
+            row.cells[c] = shown.clone()
+            if r[c].spans.any({ s => s.marks != 0 || s.link != 0 || s.extra != 0 }) { row.rich.push(potion.table.Rich { col, text: move shown, parts: move ps }) }
+        }
+        let all = list(props)
+        ops.push(create(id, sp, "table_row", item.raw, "block", "{${all[1..all.len() - 1]}}", "", who, now))
+        ops.push(insert(item.raw, id, sp, after))
+        after = id.clone()
+        t.rows.push(move row)
+    }
+    if g.head && t.rows.try_remove(0) is .Some(row) {
+        item.head = row.id.clone()
+        t.headings = row.rich.clone()
+        for c in 0..cols { if row.cells[c] != "" { t.columns[c].name = row.cells[c].clone() } }
+    }
+    t.settle()
+    item.table = .Some(move t)
+    item.print = item.printed()
+    Push { ops: move ops, item: move item }
+}
+
+/// Fills a new page, a few blocks at a time, so that no one save is too large. `gone` in `old` knows the pages and
+/// tables that go in it, and `first` has what has to be made just before each of them, by its id.
+pub fn fill(mut mk: Maker, old: potion.notion.Item, blocks: [potion.doc.Block], links: [str], first: Map<str, Vec<str>>, who: str, now: i64) -> (Vec<Vec<str>>, potion.notion.Item) {
+    let saves: Vec<Vec<str>> = []
+    let item = old.clone()
+    let all = old.blocks.clone()
+    let at: u64 = 0
+    let step = std.num.max(100u64, blocks.len() / 40)
+    while at < blocks.len() {
+        let ops: Vec<str> = []
+        let to = at
+        while to < blocks.len() && to - at < step && ops.len() < 300 {
+            if first.lookup(blocks[to].src) is .Some(before) { for o in before { ops.push(o.clone()) } }
+            all.push(blocks[to].clone())
+            to += 1
+        }
+        let p = page(mut mk, item, all, links, who, now)
+        for o in p.ops { ops.push(o.clone()) }
+        saves.push(move ops)
+        item = p.item.clone()
+        all = item.blocks.clone()
+        at = to
+    }
+    (move saves, move item)
+}
