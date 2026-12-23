@@ -26,6 +26,8 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
     if snap && (args[1].contains("page:") || args[1] == "quiet") {
         provide { potion.mac.Sys, potion.mac.Mac.Live } { if potion.mac.Mac.query(s.notion_db, potion.notion.QUERY) is .Got(t) { own = t.clone() } }
         s.lib.root = home.clone()
+        // Only looking: nothing is written or sent.
+        s.net.mute = true
         potion.sync.wake(mut s)
         // Something Notion's servers said, to draw what the Notion app hasn't fetched.
         if std.sys.Env.var_non_empty("POTION_ANSWER") is .Some(f) { let said: Option<str> = try std.sys.Fs.read_text(f); let _ = s.net.over.absorb(said ?? "") }
