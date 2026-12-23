@@ -353,9 +353,8 @@ fn Plan.base(mut p: Plan, n: u64, t: potion.table.Table, kids: [u64], mut mk: po
         pages.push((k, r))
     }
     own.settle()
-    // Notion puts rows it has no order for in the order they were made.
-    let total = own.rows.len().to_i64()
-    for i in 0..own.rows.len() { own.rows[i].id = mk.uuid(); own.rows[i].made = now - total + i.to_i64() }
+    // Notion shows rows it has no order for with the newest first.
+    for i in 0..own.rows.len() { own.rows[i].id = mk.uuid(); own.rows[i].made = now - 1 - i.to_i64() }
     for (k, r) in pages {
         let f = p.found[k].clone()
         if f.draft is .Some(d) { p.found[k].draft = .Some(unlisted(d, names)) }

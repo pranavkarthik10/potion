@@ -257,7 +257,8 @@ priv fn put_row(mut s: potion.app.State, at: Where, name: str) -> u64 {
     if by != "" { if s.desk.t.columns.find_index({ c => c.id == by }) is .Some(c) { join_group(mut s, n, c, "", lane, part) } }
     potion.alter.prefill(mut s.desk.t, n, plan, potion.views.today(s.now))
     let id = s.desk.t.rows[n].id.clone()
-    if plan.sorts.is_empty() && !(at is .End(_)) { potion.alter.place(mut s.desk.t, k ?? 0, [id.clone()], before) }
+    // One at the end has to be put there, or Notion would show it first.
+    if plan.sorts.is_empty() { potion.alter.place(mut s.desk.t, k ?? 0, [id.clone()], before) }
     s.hub.stay.push(id.clone())
     s.hub.pick = move id
     s.cell = (0, 0)

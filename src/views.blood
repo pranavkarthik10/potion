@@ -439,7 +439,7 @@ priv fn compare(a: Key, b: Key, down: bool) -> Ordering {
     match up { .Less => .Greater, .Greater => .Less, .Equal => .Equal }
 }
 
-/// Every row, in the order it was dragged into, with rows that were never dragged after them.
+/// Every row, in the order it was dragged into. Rows that were never dragged come after, the newest first.
 pub fn View.manual(v: View, t: potion.table.Table) -> Vec<u64> {
     let out: Vec<u64> = []
     let at = Map.new<str, u64>()
@@ -448,7 +448,7 @@ pub fn View.manual(v: View, t: potion.table.Table) -> Vec<u64> {
     for id in v.order { if at.lookup(id) is .Some(r) { if !done[r] { done[r] = true; out.push(r) } } }
     let rest: Vec<u64> = []
     for r in 0..t.rows.len() { if !done[r] { rest.push(r) } }
-    rest.sort_by({ a, b => let x = t.rows[a].made; let y = t.rows[b].made; if x < y { .Less } else if x > y { .Greater } else { .Equal } })
+    rest.sort_by({ a, b => let x = t.rows[a].made; let y = t.rows[b].made; if x > y { .Less } else if x < y { .Greater } else { .Equal } })
     for r in rest { out.push(r) }
     out
 }

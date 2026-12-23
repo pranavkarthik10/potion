@@ -3,7 +3,7 @@ namespace potion.sample
 
 priv fn row(mut out: str, id: str, up: str, props: str, icon: str, made: u64) {
     if !out.ends_with("{") { out.push(",") }
-    out.push("\"$id\":{\"value\":{\"id\":\"$id\",\"version\":1,\"type\":\"page\",\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"$up\",\"parent_table\":\"collection\",\"properties\":$props,\"format\":{\"page_icon\":\"$icon\"},\"created_time\":${1797000000000 + made * 86400000},\"last_edited_time\":1797900000000,\"created_by_id\":\"u1\",\"last_edited_by_id\":\"u2\"}}")
+    out.push("\"$id\":{\"value\":{\"id\":\"$id\",\"version\":1,\"type\":\"page\",\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"$up\",\"parent_table\":\"collection\",\"properties\":$props,\"format\":{\"page_icon\":\"$icon\"},\"created_time\":${1797000000000 - made * 86400000},\"last_edited_time\":1797900000000,\"created_by_id\":\"u1\",\"last_edited_by_id\":\"u2\"}}")
 }
 
 priv fn view(id: str, up: str, db: str) -> str { "\"$up\":{\"value\":{\"id\":\"$up\",\"version\":1,\"type\":\"collection_view_page\",\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"s\",\"parent_table\":\"space\",\"collection_id\":\"$db\",\"view_ids\":[\"$id\"]}}" }

@@ -19,7 +19,7 @@ priv fn sample(n: u64) -> str {
     for i in 1..n + 1 {
         let st = if i % 3 == 0 { "" } else { ",\"st\":[[\"${if i % 3 == 1 { "Todo" } else { "Done" }}\"]]" }
         let props = "{\"title\":[[\"Chore $i\"]]$st,\"nu\":[[\"$i\"]],\"da\":[[\"‣\",[[\"d\",{\"type\":\"date\",\"start_date\":\"2026-12-${if i % 28 < 9 { "0" } else { "" }}${i % 28 + 1}\"}]]]]}"
-        l.push("{\"t\":\"b\",\"id\":\"r$i\",\"space\":\"s\",\"kind\":\"page\",\"up\":\"cc\",\"within\":\"collection\",\"props\":${q(props)},\"made\":${100 + i},\"edited\":6}\n")
+        l.push("{\"t\":\"b\",\"id\":\"r$i\",\"space\":\"s\",\"kind\":\"page\",\"up\":\"cc\",\"within\":\"collection\",\"props\":${q(props)},\"made\":${100 + n - i},\"edited\":6}\n")
     }
     l
 }
@@ -70,7 +70,7 @@ test "tabs are in order, switch, and are remembered" {
         let bar: str = ""
         if s.face() is .Some(f) { for b in f.bar { if b.what is .Tab(_) { bar.push("${b.name}${if b.on { "*" } else { "" }} ") } } }
         assert bar == "All* Finished Board "
-        // Dragged order first, then the rest as they were made.
+        // Dragged order first, then the rest, the newest first.
         assert names(s) == "3,1,2,4,5,6,7,8,9"
         tab(mut s, "v2")
         assert names(s) == "8,5,2" && potion.grid.shown_cols(s) == 2

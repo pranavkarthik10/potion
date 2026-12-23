@@ -178,7 +178,7 @@ priv fn read_table(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
         t.columns.push(move c)
     }
 
-    // Rows in the order Notion shows them, then the rest by age.
+    // Rows in the order Notion shows them, then the rest with the newest first, as Notion has them.
     let rows = ix.rows.lookup(r.id) ?? []
     // A template that was opened has its values here too, though no view shows it.
     for id in ix.keep { if ix.blocks.lookup(id) is .Some(k) { if ix.recs[k].up == r.id && ix.recs[k].stencil() && !rows.contains(k) { rows.push(k) } } }
@@ -188,7 +188,7 @@ priv fn read_table(ix: Index, r: Rec, mut item: Item) -> potion.table.Table {
         let x = place.lookup(ix.recs[a].id) ?? 1_000_000
         let y = place.lookup(ix.recs[b].id) ?? 1_000_000
         if x != y { if x < y { .Less } else { .Greater } }
-        else if ix.recs[a].made != ix.recs[b].made { if ix.recs[a].made < ix.recs[b].made { .Less } else { .Greater } }
+        else if ix.recs[a].made != ix.recs[b].made { if ix.recs[a].made > ix.recs[b].made { .Less } else { .Greater } }
         else { std.text.cmp(ix.recs[a].id, ix.recs[b].id) }
     })
     let arts = potion.views.arts(t.views)
