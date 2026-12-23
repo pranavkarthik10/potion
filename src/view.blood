@@ -196,13 +196,31 @@ priv fn sidebar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
         v.on_input { move ev => .Send(.Side { ev: move ev }) }
         v.row("foot", ui.Box { h: .Fixed(44.0), align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 6.0 } }) { mut v =>
             let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover), pressed_bg: .Some(p.ink.picked) })
-            v.row("trash", ui.Box { w: .Fill, h: .Fixed(30.0), align: .Center, style: st, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
-                v.system_symbol("i", if s.trash { "arrow.uturn.backward" } else { "trash" }, 20.0, 13.5, 1, ui.IconTint.Color { color: p.ink.soft })
-                gap(mut v, "g", 6.0)
-                label(mut v, "t", if s.trash { "Back to pages" } else { "Trash" }, .Fill, p.ink.soft, 14.0, ui.FACE_MEDIUM)
-            }
-            v.on_click(.Cmd { id: potion.cmd.SHOW_TRASH })
-            v.describe(0, if s.trash { "Back to pages" } else { "Trash" })
+            if !s.net.spaces.is_empty() {
+                let only = potion.sync.shown(s)
+                let k = s.net.spaces.find_index({ x => x == only })
+                let name: str = "All workspaces"
+                let icon: str = ""
+                if k is .Some(n) { name = if n < s.net.names.len() { s.net.names[n].clone() } else { "Notion" }; if n < s.net.icons.len() { icon = s.net.icons[n].clone() } }
+                v.row("space", ui.Box { w: .Fill, h: .Fixed(30.0), align: .Center, style: st, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                    v.stack("i", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0) }) { mut v =>
+                        if icon != "" && potion.emoji.any(icon) { glyph(s, p, mut v, icon, false, 1.0, 1.0, 18.0) }
+                        else if k is .Some(_) {
+                            fill(mut v, 0.0, 0.0, 20.0, 20.0, p.ink.well, 4.0)
+                            write_mid(mut v, name[..name.next_grapheme(0)], 0.0, 0.0, 20.0, 20.0, p.ink.soft, 12.0, ui.FACE_SEMIBOLD)
+                        } else { mark(mut v, "square.stack.3d.up", .Symbol, 1.0, 1.0, 18.0, p.ink.soft) }
+                        v.spacer("sp", .Fill, .Fill)
+                    }
+                    gap(mut v, "g", 6.0)
+                    label(mut v, "t", name, .Hug, p.ink.text, 14.0, ui.FACE_MEDIUM)
+                    gap(mut v, "g2", 4.0)
+                    v.system_symbol("down", "chevron.down", 14.0, 9.5, 2, ui.IconTint.Color { color: p.ink.soft })
+                    v.spacer("sp", .Fill, .Fixed(1.0))
+                }
+                v.on_click(.Cmd { id: potion.cmd.SPACES })
+                v.describe(0, "Switch workspace")
+            } else { v.spacer("sp", .Fill, .Fixed(1.0)) }
+            tool(mut v, p, "trash", if s.trash { "arrow.uturn.backward" } else { "trash" }, if s.trash { "Back to pages" } else { "Trash" }, s.trash, potion.cmd.SHOW_TRASH)
         }
     }
 }
@@ -220,7 +238,10 @@ priv fn rows(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
         if y + r.h < 0.0 { continue }
         if y > view { break }
         if r.head != "" {
-            write(mut v, r.head, 16.0, y + 5.0, 210.0, 20.0, p.ink.soft, 12.0, ui.FACE_MEDIUM)
+            let over = s.side_hover is .Some(h) && h == i && r.key != ""
+            if over { fill(mut v, 8.0, y + (if r.more { 0.5 } else { 3.0 }), potion.app.SIDE - 16.0, if r.more { potion.app.ROW - 1.0 } else { 24.0 }, p.ink.hover, 6.0) }
+            if r.more { write(mut v, r.head, 40.0, y, 180.0, potion.app.ROW, p.ink.faint, 14.0, ui.FACE_MEDIUM) }
+            else { write(mut v, r.head, 16.0, y + 5.0, 210.0, 20.0, p.ink.soft, 12.0, ui.FACE_MEDIUM) }
             continue
         }
         let m = s.lib.notes[r.note]
@@ -244,8 +265,10 @@ priv fn rows(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     for i in 0..s.rows.len() {
         let r = s.rows[i]
         let y = r.y - s.side_scroll
-        if r.head != "" || y + r.h < 0.0 { continue }
+        if y + r.h < 0.0 { continue }
         if y > view { break }
+        if r.more { mark(mut v, if r.head == "View all" { "ellipsis" } else { "chevron.up" }, .Symbol, 15.0, y + 7.0, 16.0, p.ink.faint) }
+        if r.head != "" { continue }
         let over = s.side_hover is .Some(h) && h == i
         let x = 14.0 + r.deep.to_f32() * potion.app.STEP
         // A page's icon makes way for the arrow while the pointer is on the line.

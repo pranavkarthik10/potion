@@ -13,6 +13,8 @@ pub const ERASE: i32 = 9
 pub const SIDEBAR: i32 = 10
 pub const FIND: i32 = 11
 pub const SHOW_TRASH: i32 = 12
+pub const SPACES: i32 = 400
+pub const SPACE_ALL: i32 = 401
 pub const BACK: i32 = 13
 pub const SIGN_IN: i32 = 14
 pub const SIGN_OUT: i32 = 15
@@ -182,6 +184,18 @@ pub fn styles(k: potion.doc.Kind) -> str {
 priv fn style_line(mut m: str, c: i32, k: potion.doc.Kind) {
     let .Some(made) = kind_of(c) else { return }
     line(mut m, c, if made == k { "c" } else { "" }, "", kind_name(made), "")
+}
+
+/// The workspaces to look at. `on` is the one on show, or none when all are.
+pub fn spaces_menu(names: [str], icons: [str], on: Option<u64>) -> str {
+    let m: str = ""
+    for i in 0..names.len() {
+        let icon = if i < icons.len() && potion.emoji.any(icons[i]) { "${icons[i]}  " } else { "" }
+        line(mut m, SPACE_ALL + 1 + i.to_i32(), if on == .Some(i) { "c" } else { "" }, "", "$icon${if names[i] != "" { names[i].clone() } else { "Notion" }}", "")
+    }
+    m.push("-\n")
+    line(mut m, SPACE_ALL, if on is .None { "c" } else { "" }, "", "All workspaces", "")
+    m
 }
 
 /// What a right-click on text offers.

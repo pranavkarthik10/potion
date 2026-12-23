@@ -38,7 +38,7 @@ pub enum Msg {
 }
 
 /// One line of the list: a heading, or a page, `deep` levels down, with pages of its own or not.
-pub struct Row { pub head: str = "", pub note: u64 = 0, pub y: f32 = 0.0, pub h: f32 = 0.0, pub deep: u64 = 0, pub kids: bool = false, pub unfolded: bool = false }
+pub struct Row { pub head: str = "", pub key: str = "", pub more: bool = false, pub note: u64 = 0, pub y: f32 = 0.0, pub h: f32 = 0.0, pub deep: u64 = 0, pub kids: bool = false, pub unfolded: bool = false }
 
 /// A picture the window has, and its size.
 pub struct Pic { pub id: ui.ImageId, pub w: f32, pub h: f32 }
@@ -103,6 +103,9 @@ pub struct State {
     side_at: u64 = 0
     /// Pages unfolded in the list, and toggles opened in pages.
     pub tree: Map<str, bool> = Map.new()
+    /// Parts of the list that are folded away, and those showing every page.
+    pub shut: Map<str, bool> = Map.new()
+    pub whole: Map<str, bool> = Map.new()
     pub opened: Map<str, bool> = Map.new()
     pub pics: Map<str, Pic> = Map.new()
     pub pics_size: u64 = 0
@@ -244,7 +247,8 @@ pub fn State.list(mut s: State) {
     s.pics_due = true
     if query != "" || s.trash {
         if s.trash && query == "" { rows.push(Row { head: "Trash" }) }
-        for i in s.lib.listed(query, s.trash) { rows.push(Row { note: i }) }
+        let only = potion.sync.shown(s)
+        for i in s.lib.listed(query, s.trash) { if s.in_space(i, only) { rows.push(Row { note: i }) } }
     } else {
         // Pages by the page they are in. A table in the middle of a page is part of that page.
         let kids = Map.new<str, Vec<u64>>()
@@ -254,43 +258,48 @@ pub fn State.list(mut s: State) {
             if m.table && s.lib.live.get_view(m.id) is .Some(x) && x.simple { continue }
             kids.push_entry(m.parent.clone(), i)
         }
+        let only = potion.sync.shown(s)
         let pinned: Vec<u64> = []
-        for i in 0..s.lib.notes.len() { if s.lib.notes[i].pinned && !s.lib.notes[i].trashed { pinned.push(i) } }
+        for i in 0..s.lib.notes.len() { if s.lib.notes[i].pinned && !s.lib.notes[i].trashed && s.in_space(i, only) { pinned.push(i) } }
         // In the order Notion keeps them.
         let place = Map.new<u64, u64>()
         for i in pinned { let _ = place.put(i, if s.lib.live.get_view(s.lib.notes[i].id) is .Some(x) { s.net.stars.find_index({ p => p == x.block.id }) ?? 1_000_000 } else { 1_000_000 }) }
         pinned.sort_by({ a, b => let x = place.lookup(a) ?? 0; let y = place.lookup(b) ?? 0; if x < y { .Less } else if x > y { .Greater } else { .Equal } })
-        if !pinned.is_empty() {
-            rows.push(Row { head: "Favorites" })
-            for i in pinned { s.branch(mut rows, kids, i, 0) }
-        }
+        s.section(mut rows, kids, "favorites", "Favorites", pinned)
+        // Newest edit first, as Notion has them.
         let tops = s.lib.listed("", false)
         for k in 0..s.net.spaces.len() {
-            let mine: Vec<(u64, u64)> = []
+            let space = s.net.spaces[k].clone()
+            if only != "" && space != only { continue }
+            let mine: Vec<u64> = []
+            let others: Vec<u64> = []
+            let shared: Vec<u64> = []
             for i in tops {
                 let .Some(x) = s.lib.live.get_view(s.lib.notes[i].id) else { continue }
-                if x.space == s.net.spaces[k] && !x.simple { mine.push((s.net.order.find_index({ p => p == x.block.id }) ?? 1_000_000, i)) }
+                if x.space != space || x.simple { continue }
+                if s.net.shared.contains(x.block.id) { shared.push(i) } else if s.net.order.contains(x.block.id) { mine.push(i) } else { others.push(i) }
             }
-            if mine.is_empty() { continue }
-            // Pages Notion's own list leaves out follow, newest first.
-            mine.sort_by({ a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if s.lib.notes[a.1].created != s.lib.notes[b.1].created { if s.lib.notes[a.1].created > s.lib.notes[b.1].created { .Less } else { .Greater } } else { std.text.cmp(s.lib.notes[a.1].id, s.lib.notes[b.1].id) } })
-            rows.push(Row { head: if k < s.net.names.len() && s.net.names[k] != "" { s.net.names[k].clone() } else { "Notion" } })
-            for (_n, i) in mine { s.branch(mut rows, kids, i, 0) }
+            by_edit(s, mut mine)
+            by_edit(s, mut others)
+            by_edit(s, mut shared)
+            // Pages Notion's own list leaves out come last.
+            for i in others { mine.push(i) }
+            let name = if k < s.net.names.len() && s.net.names[k] != "" { s.net.names[k].clone() } else { "Notion" }
+            s.section(mut rows, kids, "private $space", if only != "" { "Private" } else { name.clone() }, mine)
+            s.section(mut rows, kids, "shared $space", if only != "" { "Shared" } else { "$name · Shared" }, shared)
         }
         let rest: Vec<u64> = []
         for i in tops {
             let known = if s.lib.live.get_view(s.lib.notes[i].id) is .Some(x) { s.net.spaces.contains(x.space) || x.simple } else { false }
             if !known { rest.push(i) }
         }
-        if !rest.is_empty() {
-            rows.push(Row { head: if s.net.spaces.is_empty() { "Pages" } else { "On this Mac" } })
-            for i in rest { s.branch(mut rows, kids, i, 0) }
-        }
+        s.section(mut rows, kids, "mac", if s.net.spaces.is_empty() { "Pages" } else { "On this Mac" }, rest)
     }
     let y: f32 = 2.0
     for r in mut rows {
-        r.h = if r.head != "" { HEADING } else { ROW }
-        if r.head != "" && y > 4.0 { y += 10.0 }
+        let title = r.head != "" && !r.more
+        r.h = if title { HEADING } else { ROW }
+        if title && y > 4.0 { y += 10.0 }
         r.y = y
         y += r.h
     }
@@ -298,6 +307,34 @@ pub fn State.list(mut s: State) {
     s.rows_h = y + 8.0
     let view = s.side_view_h()
     s.side_scroll = clamp(s.side_scroll, s.rows_h - view)
+}
+
+/// Whether a page belongs to a workspace. Pages kept only on this Mac belong to all of them.
+priv fn State.in_space(s: State, i: u64, space: str) -> bool {
+    if space == "" { return true }
+    if s.lib.live.get_view(s.lib.notes[i].id) is .Some(x) { x.space == space || !s.net.spaces.contains(x.space) } else { true }
+}
+
+priv fn by_edit(s: State, mut ids: Vec<u64>) {
+    ids.sort_by({ a, b =>
+        let x = s.lib.notes[a]
+        let y = s.lib.notes[b]
+        if x.updated != y.updated { if x.updated > y.updated { .Less } else { .Greater } } else { std.text.cmp(x.id, y.id) }
+    })
+}
+
+/// How many pages a part of the list shows before "View all".
+pub const FEW: u64 = 10
+
+/// One part of the list: its name, its first few pages, and the way to the rest.
+priv fn State.section(s: State, mut rows: Vec<Row>, kids: Map<str, Vec<u64>>, key: str, name: str, ids: [u64]) {
+    if ids.is_empty() { return }
+    let shut = s.shut.lookup(key) ?? false
+    rows.push(Row { head: name.clone(), key: key.clone(), unfolded: !shut })
+    if shut { return }
+    let whole = s.whole.lookup(key) ?? false
+    for n in 0..ids.len() { if whole || n < FEW { s.branch(mut rows, kids, ids[n], 0) } }
+    if ids.len() > FEW { rows.push(Row { head: if whole { "Show less" } else { "View all" }, key: key.clone(), more: true }) }
 }
 
 /// Adds a page to the list, and the pages in it when it is unfolded.
@@ -839,6 +876,7 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         potion.cmd.NEW_TABLE => s.make(true, mut c)
         potion.cmd.SIGN_IN => if potion.mac.Mac.notion_ready() { let _ = potion.sync.ask_who(); s.notice = "You’re signed in to Notion." } else { potion.mac.Mac.notion_sign_in() }
         potion.cmd.SIGN_OUT => { potion.mac.Mac.notion_sign_out(); s.signed_in = false; s.net.user = ""; s.notice = "Signed out of Notion." }
+        potion.cmd.SPACES => s.pick_space()
         potion.cmd.SIDEBAR => { s.side = !s.side }
         potion.cmd.FIND => { s.side = true; s.typing = false; c.focus(ui.key("root").child("side").child("well").child("find")) }
         potion.cmd.SHOW_TRASH => {
@@ -1342,13 +1380,41 @@ pub fn State.row_at(s: State, y: f32) -> Option<u64> {
     s.rows.find_index({ r => at >= r.y && at < r.y + r.h && r.head == "" })
 }
 
+pub fn State.any_at(s: State, y: f32) -> Option<u64> { if s.row_at(y) is .Some(r) { .Some(r) } else { s.head_at(y) } }
+
+/// The heading or "View all" at a height.
+pub fn State.head_at(s: State, y: f32) -> Option<u64> {
+    let at = y + s.side_scroll
+    s.rows.find_index({ r => at >= r.y && at < r.y + r.h && r.head != "" })
+}
+
+/// Lets a workspace be picked, or all of them at once.
+priv fn State.pick_space(mut s: State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if s.net.spaces.is_empty() { return }
+    let got = potion.mac.Mac.menu(potion.cmd.spaces_menu(s.net.names, s.net.icons, s.net.spaces.find_index({ p => p == potion.sync.shown(s) })), 12.0, s.h - 60.0)
+    if got == potion.cmd.SPACE_ALL { potion.sync.choose(mut s, potion.sync.ALL) }
+    else if got > potion.cmd.SPACE_ALL && (got - potion.cmd.SPACE_ALL - 1).to_u64() < s.net.spaces.len() { let to = s.net.spaces[(got - potion.cmd.SPACE_ALL - 1).to_u64()].clone(); potion.sync.choose(mut s, to) }
+    else { return }
+    s.side_scroll = 0.0
+    s.list()
+    // Go to a page of that workspace, unless one is open already.
+    if s.index() is .Some(i) { if s.in_space(i, potion.sync.shown(s)) { return } }
+    s.show_first()
+}
+
 priv fn State.sidebar(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     match ev.kind {
-        .Wheel { dy, .. } => { s.side_scroll = clamp(s.side_scroll + dy, s.rows_h - s.side_view_h()); s.side_hover = s.row_at(ev.y) }
-        .Move => { s.side_hover = s.row_at(ev.y); s.side_x = ev.x; s.cursor = .Default }
+        .Wheel { dy, .. } => { s.side_scroll = clamp(s.side_scroll + dy, s.rows_h - s.side_view_h()); s.side_hover = s.any_at(ev.y) }
+        .Move => { s.side_hover = s.any_at(ev.y); s.side_x = ev.x; s.cursor = .Default }
         .Leave => s.side_hover = .None
         .Focus => { s.typing = false; s.finding = false }
         .Down { button, .. } => {
+            if s.head_at(ev.y) is .Some(h) {
+                let r = s.rows[h].clone()
+                if r.more { let _ = s.whole.put(r.key, r.head == "View all") } else if r.key != "" { let _ = s.shut.put(r.key, r.unfolded) }
+                s.list()
+                return
+            }
             let .Some(r) = s.row_at(ev.y) else { return }
             let id = s.lib.notes[s.rows[r].note].id.clone()
             let row = s.rows[r].clone()

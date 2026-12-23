@@ -8,15 +8,19 @@ pub struct Tx { page: str = "", space: str = "", request: str = "", id: str = ""
 
 /// What has to outlive the app: who we are, and edits Notion hasn't had yet.
 @derive(std.Json)
-pub struct Kept { user: str = "", spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], stars: Vec<str> = [], out: Vec<Tx> = [] }
+pub struct Kept { user: str = "", spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [] }
 
 pub struct Net {
     pub maker: potion.push.Maker = potion.push.Maker {}
     pub user: str = ""
     pub spaces: Vec<str> = []
-    /// What each workspace is called, and the top pages of all of them in Notion's order.
+    /// What each workspace is called and its icon, the private pages of all of them, and those shared with others.
     pub names: Vec<str> = []
+    pub icons: Vec<str> = []
     pub order: Vec<str> = []
+    pub shared: Vec<str> = []
+    /// The workspace being looked at, `ALL` of them, or nothing chosen yet.
+    pub space: str = ""
     /// Each workspace's sidebar record, and the pages starred in them.
     views: Vec<(str, str)> = []
     pub stars: Vec<str> = []
@@ -66,12 +70,15 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
     s.net.names = k.names.clone()
     s.net.order = k.order.clone()
     s.net.stars = k.stars.clone()
+    s.net.shared = k.shared.clone()
+    s.net.icons = k.icons.clone()
+    s.net.space = k.space.clone()
     s.net.out = k.out.clone()
 }
 
 priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
     if s.lib.root == "" { return }
-    let k = Kept { user: s.net.user.clone(), spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), stars: s.net.stars.clone(), out: s.net.out.clone() }
+    let k = Kept { user: s.net.user.clone(), spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone() }
     if (try std.sys.Fs.write_durable(file(s), std.json.encode(k), .Ordered)) is .Err(e) { s.notice = "Couldn’t keep a copy of unsent changes: ${e.kind}." }
 }
 
@@ -171,13 +178,16 @@ priv fn learn_who(mut s: potion.app.State, body: str) fails { std.json.Bad } {
         s.net.views = []
         s.net.stars = []
         s.net.names = []
+        s.net.icons = []
         s.net.order = []
+        s.net.shared = []
         let shared: Vec<str> = []
         while spaces.next_field()? is .Some(sp) {
             s.net.spaces.push(sp.key_str()?)
             let r = sp.value.field("value")?
             if r.opt_field("value")? is .Some(inner) { r = inner }
             s.net.names.push(r.str_or("name", "")?)
+            s.net.icons.push(r.str_or("icon", "")?)
             pages_in(r, "pages", mut shared)?
         }
         let .Some(views) = f.value.opt_field("space_view")? else { return }
@@ -185,10 +195,11 @@ priv fn learn_who(mut s: potion.app.State, body: str) fails { std.json.Bad } {
             let r = v.value.field("value")?
             if r.opt_field("value")? is .Some(inner) { r = inner }
             pages_in(r, "private_pages", mut s.net.order)?
+            pages_in(r, "shared_pages_manual_sort", mut s.net.shared)?
             s.net.views.push((r.str_or("space_id", "")?, v.key_str()?))
             if r.opt_field("bookmarked_pages")? is .Some(b) { if b.kind()? is .Array { for p in b.decode<Vec<str>>()? { s.net.stars.push(p.clone()) } } }
         }
-        for p in shared { s.net.order.push(p.clone()) }
+        for p in shared { if !s.net.order.contains(p) && !s.net.shared.contains(p) { s.net.shared.push(p.clone()) } }
         return
     }
 }
@@ -358,8 +369,17 @@ pub fn fresh_items(mut s: potion.app.State) -> Vec<str> {
 
 // ---- making and removing
 
-/// The workspace new notes go to: the one with the most pages here.
+pub const ALL: str = "*"
+
+/// The workspace on show, or nothing when all of them are. Until one is chosen it is the fullest.
+pub fn shown(s: potion.app.State) -> str { if s.net.space == ALL { "" } else { home(s) } }
+
+/// Looks at another workspace from now on.
+pub fn choose(mut s: potion.app.State, space: str) needs { std.sys.Fs } { s.net.space = space.clone(); keep(mut s) }
+
+/// The workspace new notes go to: the one on show, or the one with the most pages here.
 pub fn home(s: potion.app.State) -> str {
+    if s.net.spaces.contains(s.net.space) { return s.net.space.clone() }
     let best: str = ""
     let most: u64 = 0
     for space in s.net.spaces {

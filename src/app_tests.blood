@@ -152,3 +152,41 @@ test "deleting shows the next note, and a deleted note can't be typed in" {
         assert !s.frozen()
     }
 }
+
+test "a workspace shows ten pages, the rest under View all, and the others when asked" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        s.net.spaces = ["one", "two"]
+        s.net.names = ["One", "Two"]
+        let items: Vec<potion.notion.Item> = []
+        for n in 0..14 {
+            let id = "p$n"
+            // The last two are in the other workspace, and p3 is shared.
+            items.push(potion.notion.Item { id: id.clone(), raw: id.clone(), space: if n < 12 { "one" } else { "two" }, block: potion.notion.Holder { id: id.clone(), up: "one", within: "space" }, made: 5, edited: 100 + n.to_i64(), blocks: [potion.doc.Block { kind: .Title, text: "Page $n", src: id.clone() }] })
+            s.net.order.push(id.clone())
+        }
+        s.net.shared = ["p3"]
+        let _ = s.lib.set_live(items)
+        s.list()
+        let seen: Vec<str> = []
+        for r in s.rows { seen.push(if r.head != "" { r.head.clone() } else { s.lib.notes[r.note].title.clone() }) }
+        // Newest edit first; eleven private pages, so one is behind View all.
+        assert seen == ["Private", "Page 11", "Page 10", "Page 9", "Page 8", "Page 7", "Page 6", "Page 5", "Page 4", "Page 2", "Page 1", "View all", "Shared", "Page 3"]
+        let y = s.rows[11].y + 4.0
+        send(mut s, .Side { ev: event(.Down { button: .Left, clicks: 1 }, 60.0, y, ui.Mods {}) })
+        assert s.rows.len() == 15 && s.rows[12].head == "Show less"
+        // A heading folds its part away.
+        send(mut s, .Side { ev: event(.Down { button: .Left, clicks: 1 }, 60.0, s.rows[0].y + 4.0, ui.Mods {}) })
+        assert s.rows.len() == 3
+        potion.sync.choose(mut s, "two")
+        s.list()
+        assert s.rows.len() == 3 && potion.sync.home(s) == "two"
+        potion.sync.choose(mut s, potion.sync.ALL)
+        s.list()
+        assert s.rows[0].head == "One" && s.rows.any({ r => r.head == "One · Shared" }) && s.rows.any({ r => r.head == "Two" })
+        // The choice is remembered.
+        s.net.space = ""
+        potion.sync.wake(mut s)
+        assert s.net.space == potion.sync.ALL
+    }
+}
