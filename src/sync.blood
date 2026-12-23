@@ -614,9 +614,9 @@ pub fn fresh_items(mut s: potion.app.State) -> Vec<str> {
     // Pages with edits that wait stay as they are, and so does what is known of them.
     if s.net.out.is_empty() { s.around.live.sent = Map.new() }
     let haul = gathered(mut s)
-    s.net.people = haul.people.clone()
-    let changed = s.lib.set_live(haul.items)
-    for m in mut s.lib.notes { if m.notion { if s.lib.live.lookup(m.id) is .Some(x) { m.pinned = s.net.stars.contains(x.block.id) } } }
+    s.net.people = move haul.people
+    let changed = s.lib.set_live_move(move haul.items)
+    for m in mut s.lib.notes { if m.notion { if s.lib.live.get_view(m.id) is .Some(x) { m.pinned = s.net.stars.contains(x.block.id) } } }
     changed
 }
 

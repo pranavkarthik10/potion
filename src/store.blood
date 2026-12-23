@@ -206,17 +206,36 @@ pub fn Library.rescan(mut l: Library) -> Vec<str> needs { std.sys.Fs } fails { s
 
 /// Replaces what is known of Notion. Returns the ids whose content is different now.
 pub fn Library.set_live(mut l: Library, items: [potion.notion.Item]) -> Vec<str> {
+    l.set_live_move(items.to_vec())
+}
+
+/// Replaces what is known of Notion, taking ownership of the items without cloning them.
+pub fn Library.set_live_move(mut l: Library, move items: Vec<potion.notion.Item>) -> Vec<str> {
     l.puts += 1
     let changed: Vec<str> = []
+    let old_notes = std.mem.take(mut l.notes)
+    let old_live = std.mem.take(mut l.live)
+    let old_idx = Map.new<str, u64>()
     let next = Map.new<str, potion.notion.Item>()
     let notes: Vec<Meta> = []
-    for m in l.notes { if !m.notion { notes.push(m.clone()) } }
-    for x in items {
-        let same = match l.live.lookup(x.id) { .Some(old) => old.print == x.print, .None => false }
-        let m = Meta { id: x.id.clone(), table: !(x.table is .None), notion: true, seen_at: 1 }
-        if same { if l.index(x.id) is .Some(i) { m = l.notes[i].clone() } }
+    for i in 0..old_notes.len() {
+        if old_notes[i].notion { let _ = old_idx.put(old_notes[i].id.clone(), i) }
+        else { notes.push(old_notes[i].clone()) }
+    }
+    items.reverse()
+    while items.try_pop() is .Some(x) {
+        let id = x.id.clone()
+        let same = false
+        let kept_look: Option<potion.table.Look> = .None
+        if old_live.get_view(id) is .Some(old) {
+            same = old.print == x.print
+            if !old.gone.is_empty() { x.gone = old.gone.clone() }
+            if old.table is .Some(was) { kept_look = .Some(was.look) }
+        }
+        let m = Meta { id: id.clone(), table: !(x.table is .None), notion: true, seen_at: 1 }
+        if same { if old_idx.lookup(id) is .Some(i) { m = old_notes[i].clone() } }
         else {
-            changed.push(x.id.clone())
+            changed.push(id.clone())
             if x.table is .Some(t) { m.describe_table(t) } else { m.describe(x.blocks) }
         }
         if x.dead { m.trashed = true }
@@ -224,20 +243,30 @@ pub fn Library.set_live(mut l: Library, items: [potion.notion.Item]) -> Vec<str>
         m.created = x.made
         m.updated = x.edited
         notes.push(move m)
-        let kept = x.clone()
-        if l.live.lookup(x.id) is .Some(old) {
-            kept.gone = old.gone.clone()
-            // Grid or board is chosen here, not in Notion.
-            if old.table.clone() is .Some(was) { if x.table.clone() is .Some(t) { kept.table = .Some(potion.table.Table { look: was.look, ..t.clone() }) } }
+        if kept_look is .Some(look) {
+            if std.mem.take(mut x.table) is .Some(t) {
+                t.look = look
+                x.table = .Some(move t)
+            }
         }
-        let _ = next.put(x.id.clone(), move kept)
+        let _ = next.put(move id, move x)
     }
     // What isn't in Notion yet, or was just deleted there from here, is only known to us.
-    for m in l.notes {
+    old_notes.reverse()
+    while old_notes.try_pop() is .Some(m) {
         if !m.notion || next.contains(m.id) { continue }
-        if l.live.lookup(m.id) is .Some(old) { if old.fresh || old.dead || old.away { notes.push(m.clone()); let _ = next.put(m.id.clone(), old.clone()) } }
+        if old_live.remove(m.id) is .Some(old) {
+            if old.fresh || old.dead || old.away {
+                let id = m.id.clone()
+                notes.push(move m)
+                let _ = next.put(move id, move old)
+            } else {
+                changed.push(m.id.clone())
+            }
+        } else {
+            changed.push(m.id.clone())
+        }
     }
-    for m in l.notes { if m.notion && !next.contains(m.id) { changed.push(m.id.clone()) } }
     l.notes = move notes
     l.live = move next
     changed
@@ -256,12 +285,12 @@ pub fn Library.adopt(mut l: Library, move x: potion.notion.Item, now: i64) {
 
 /// Makes the next look at Notion count this page as changed.
 pub fn Library.forget_print(mut l: Library, id: str) {
-    if l.live.lookup(id) is .Some(x) { x.print = 0; l.put_live(move x) }
+    if l.live.remove(id) is .Some(x) { x.print = 0; l.put_live(move x) }
 }
 
 pub fn Library.read_note(l: Library, i: u64) -> Option<potion.md.Parsed> needs { std.sys.Fs } {
     if l.notes[i].notion {
-        let .Some(x) = l.live.lookup(l.notes[i].id) else { return .None }
+        let .Some(x) = l.live.get_view(l.notes[i].id) else { return .None }
         return .Some(potion.md.Parsed { blocks: x.blocks.clone(), links: x.links.clone() })
     }
     let .Some(text) = read_file(l.notes[i].path(l.root)) else { return .None }
@@ -272,7 +301,7 @@ pub fn Library.read_note(l: Library, i: u64) -> Option<potion.md.Parsed> needs {
 
 pub fn Library.read_table(l: Library, i: u64) -> Option<potion.table.Table> needs { std.sys.Fs } {
     if l.notes[i].notion {
-        let .Some(x) = l.live.lookup(l.notes[i].id) else { return .None }
+        let .Some(x) = l.live.get_view(l.notes[i].id) else { return .None }
         return x.table.clone()
     }
     let .Some(text) = read_file(l.notes[i].path(l.root)) else { return .None }

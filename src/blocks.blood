@@ -1023,7 +1023,7 @@ priv fn place(t: str) -> f32 { let n: Option<f64> = try std.num.parse_f64(t); (n
 /// Whether all that changed in the open page is what Notion found out about its bookmarks and pictures.
 pub fn State.only_arts(mut s: State) -> bool {
     if s.is_table() { return false }
-    let .Some(x) = s.lib.live.lookup(s.open) else { return false }
+    let .Some(x) = s.lib.live.get_view(s.open) else { return false }
     let done = s.ed.take_arts(x.blocks, x.links, x.look)
     if done { s.pics_due = true }
     done
@@ -1031,10 +1031,14 @@ pub fn State.only_arts(mut s: State) -> bool {
 
 /// Works out the colours of code that changed.
 pub fn State.color_code(mut s: State) {
+    if !s.ed.blocks.any({ b => b.kind is .Code && b.target != "" }) {
+        if !s.hues.is_empty() { s.hues = Map.new() }
+        return
+    }
     let now = Map.new<u64, Vec<potion.code.Run>>()
     for b in s.ed.blocks {
         if !(b.kind is .Code) || b.target == "" { continue }
-        let _ = now.put(b.rev, s.hues.lookup(b.rev) ?? potion.code.runs(b.text, b.target))
+        let _ = now.put(b.rev, s.hues.remove(b.rev) ?? potion.code.runs(b.text, b.target))
     }
     s.hues = move now
 }

@@ -71,7 +71,11 @@ priv fn framed(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u
     let .Some(f) = s.hub.faces.get_view(at) else { return }
     let .Some(d) = s.lib.live.get_view(to) else { return }
     let .Some(kept) = d.table else { return }
-    let t = if s.hub.inner == at { s.desk.t.clone() } else { kept.clone() }
+    if s.hub.inner == at { framed_table(s, p, mut v, b, top, on, at, to, f, s.desk.t) }
+    else { framed_table(s, p, mut v, b, top, on, at, to, f, kept) }
+}
+
+priv fn framed_table(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u64, top: f32, on: bool, at: str, to: str, f: potion.face.Face, t: potion.table.Table) {
     let q = potion.grid.port(s, at)
     if on { fill(mut v, q.left - 4.0, top + 1.0, q.w + 8.0, s.lay.blocks[b].h - 2.0, p.ink.select, 4.0) }
     let k = s.lib.index(to)
