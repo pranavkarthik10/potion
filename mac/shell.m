@@ -452,6 +452,18 @@ static BOOL notion_host(NSString *h) {
 }
 @end
 
+// For live.m: the session as headers for a host, and a way to hand the app an answer.
+NSString *rn_notion_host(void) { return g_notion.host; }
+NSString *rn_notion_cookie(NSString *host) {
+    NSMutableArray *send = [NSMutableArray array];
+    for (NSHTTPCookie *k in g_notion.cookies) {
+        NSString *d = [k.domain hasPrefix:@"."] ? [k.domain substringFromIndex:1] : k.domain;
+        if ([host isEqualToString:d] || [host hasSuffix:[@"." stringByAppendingString:d]]) [send addObject:k];
+    }
+    return [NSHTTPCookie requestHeaderFieldsWithCookies:send][@"Cookie"];
+}
+void rn_notion_tell(NSString *text) { [g_notion.replies addObject:text]; wake(); }
+
 // Whether there is a session: 1 or 0. The first call starts looking for one.
 int32_t rn_notion_ready(void) {
     if (!g_notion) g_notion = [RNNotion new];
