@@ -68,6 +68,8 @@ pub const SEEK: i32 = 358
 pub const SEEK_NEXT: i32 = 359
 pub const TAB_1: i32 = 360
 pub const SEEK_PREV: i32 = 369
+pub const COMMENT: i32 = 370
+pub const COMMENTS: i32 = 371
 
 /// The kind of block a command makes, if it makes one.
 pub fn kind_of(c: i32) -> Option<potion.doc.Kind> {
@@ -157,7 +159,7 @@ pub fn bar() -> str {
     line(mut m, H2, "", "cs:j", "Subheading", "")
     line(mut m, H3, "", "cs:k", "Small Heading", "")
     line(mut m, BODY, "", "cs:b", "Body", "")
-    line(mut m, CODE, "", "cs:m", "Code", "")
+    line(mut m, CODE, "", "co:8", "Code", "")
     line(mut m, QUOTE, "", "c:'", "Block Quote", "")
     m.push("-\n")
     line(mut m, TODO, "", "cs:l", "Checklist", "")
@@ -167,6 +169,7 @@ pub fn bar() -> str {
     marks(mut m, 0, true)
     m.push("<\n")
     line(mut m, LINK, "", "c:k", "Link…", "")
+    line(mut m, COMMENT, "", "cs:m", "Comment", "")
     m.push("-\n")
     line(mut m, INDENT, "", "", "Increase Indent", "")
     line(mut m, OUTDENT, "", "", "Decrease Indent", "")
@@ -177,6 +180,7 @@ pub fn bar() -> str {
     line(mut m, FIND, "", "co:f", "Search", "")
     line(mut m, BACK, "", "cs:u", "Go to Parent Page", "")
     m.push("-\n")
+    line(mut m, COMMENTS, "", "", "Show or Hide Comments", "")
     line(mut m, QUICK, "", "c:p", "Quick Find", "")
     line(mut m, GO_BACK, "", "c:[", "Back", "")
     line(mut m, GO_AHEAD, "", "c:]", "Forward", "")
@@ -228,6 +232,7 @@ pub fn text_menu(selected: bool, link: bool, on: u8, k: potion.doc.Kind) -> str 
     m.push("<\n")
     line(mut m, LINK, "", "", if link { "Edit Link…" } else { "Add Link…" }, "link")
     if link { line(mut m, UNLINK, "", "", "Remove Link", "") }
+    line(mut m, COMMENT, "", "", "Comment", "text.bubble")
     m.push("-\n")
     line(mut m, UP, "", "", "Move Up", "arrow.up")
     line(mut m, DOWN, "", "", "Move Down", "arrow.down")

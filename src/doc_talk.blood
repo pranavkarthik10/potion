@@ -1,0 +1,70 @@
+/// Comments in the text: the words a discussion is about carry its id, among the styling that is
+/// kept but not shown as style.
+namespace potion.doc
+
+/// Marks bytes `lo..hi` of a block as what a discussion is about. It is no step of its own in Undo,
+/// and earlier versions of the text get it too, so that Undo never takes a comment's place away.
+pub fn Editor.talk_on(mut e: Editor, b: u64, lo: u64, hi: u64, id: str) {
+    let src = e.blocks[b].src.clone()
+    let words = e.blocks[b].text[lo..hi].clone()
+    tag(mut e.blocks[b], mut e.links, lo, hi, id)
+    e.touch(b)
+    for s in mut e.undo { tag_again(mut s, mut e.links, src, lo, hi, words, id) }
+    for s in mut e.redo { tag_again(mut s, mut e.links, src, lo, hi, words, id) }
+    e.edits += 1
+}
+
+priv fn tag_again(mut s: Snap, mut links: Vec<str>, src: str, lo: u64, hi: u64, words: str, id: str) {
+    if src == "" { return }
+    let .Some(b) = s.blocks.find_index({ x => x.src == src }) else { return }
+    let t = s.blocks[b].text.clone()
+    if hi <= t.len() && t.is_char_boundary(lo) && t.is_char_boundary(hi) && t[lo..hi] == words { tag(mut s.blocks[b], mut links, lo, hi, id); return }
+    if (try t.find(words)) is .Ok(at) { tag(mut s.blocks[b], mut links, at, at + words.len(), id) }
+}
+
+priv fn tag(mut b: Block, mut links: Vec<str>, lo: u64, hi: u64, id: str) {
+    let mark = "[\"m\",\"$id\"]"
+    let out = spans_slice(b.spans, 0, lo)
+    for s in spans_slice(b.spans, lo, hi) {
+        let had = if s.extra == 0 { "\x01\x01" } else { links[s.extra.to_u64() - 1].clone() }
+        let new = if had.ends_with("\x01") { "$had$mark" } else { "$had,$mark" }
+        let at = match links.find_index({ l => l == new }) { .Some(i) => i + 1, .None => { links.push(move new); links.len() } }
+        push_span(mut out, Span { extra: at.to_u32(), ..s })
+    }
+    for s in spans_slice(b.spans, hi, b.text.len()) { push_span(mut out, s) }
+    b.spans = move out
+}
+
+/// Takes a discussion's mark off the text, in every version of it.
+pub fn Editor.talk_off(mut e: Editor, id: str) {
+    let mark = "[\"m\",\"$id\"]"
+    let any = false
+    for i in 0..e.links.len() {
+        if !e.links[i].contains(mark) { continue }
+        e.links[i] = e.links[i].replace(",$mark", "").replace("$mark,", "").replace(mark, "")
+        any = true
+    }
+    if any { e.edits += 1; for i in 0..e.blocks.len() { e.touch(i) } }
+}
+
+/// The discussions the text at a place is part of.
+pub fn Editor.talks_at(e: Editor, p: Pos) -> Vec<str> {
+    if e.blocks[p.b].text.len() == 0 { return [] }
+    let at: u64 = 0
+    for s in e.blocks[p.b].spans {
+        if p.o < at + s.len { return if s.extra == 0 { [] } else { talks_in(e.links[s.extra.to_u64() - 1]) } }
+        at += s.len
+    }
+    []
+}
+
+pub fn talks_in(kept: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while (try kept.find_from("[\"m\",\"", from)) is .Ok(at) {
+        let end = (try kept.find_from("\"", at + 6)).ok() ?? kept.len()
+        out.push(kept[at + 6..end].clone())
+        from = end
+    }
+    out
+}

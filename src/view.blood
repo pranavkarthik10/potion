@@ -124,6 +124,7 @@ pub fn draw(s: potion.app.State, mut v: ui.View<potion.app.Msg>) {
                 seek(s, p, mut v)
             }
         }
+        if potion.talk.wide(s) > 0.0 { talk_side(s, p, mut v) }
     }
 }
 
@@ -273,6 +274,7 @@ priv fn toolbar(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
             } else {
                 label(mut v, "when", if s.dirty || !s.net.out.is_empty() { "Saving…" } else { "Edited ${potion.when.brief(s.now, m.updated)}" }, .Hug, p.ink.soft, 13.0, ui.FACE_REGULAR)
                 gap(mut v, "g3", 8.0)
+                if m.notion { tool(mut v, p, "talk", if potion.talk.count(s) > 0 { "text.bubble.fill" } else { "text.bubble" }, "Comments", s.around.talk.open, potion.cmd.COMMENTS) }
                 tool(mut v, p, "star", if m.pinned { "star.fill" } else { "star" }, if m.pinned { "Remove from Favorites" } else { "Add to Favorites" }, false, potion.cmd.PIN)
                 tool(mut v, p, "more", "ellipsis", "More", false, potion.cmd.MENU_MORE)
             }
@@ -369,6 +371,7 @@ priv fn tools(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
             tool(mut v, p, "c", "chevron.left.forwardslash.chevron.right", "Code", s.ed.has_style(potion.doc.CODE), potion.cmd.MONO)
             tool(mut v, p, "todo", "checklist", "To-do list", k is .Todo, potion.cmd.TODO)
             tool(mut v, p, "link", "link", "Link", false, potion.cmd.LINK)
+            tool(mut v, p, "talk", "text.bubble", "Comment", false, potion.cmd.COMMENT)
         }
     }
 }
@@ -440,6 +443,7 @@ priv fn page(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
     let live = s.typing && s.focused && !s.frozen()
     if live && s.blink && s.ed.sel.empty() && !s.ed.blocks[s.ed.sel.caret.b].kind.is_atom() { caret(s, p, mut v, cx, off) }
     scroll_bar(s, p, mut v)
+    talk_badges(s, p, mut v)
 }
 
 /// A band across the top. The picture was cut to about this shape, and fills the width.
@@ -582,6 +586,7 @@ priv fn block(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, b: u6
             let to_page = f.link != 0 && s.ed.links[f.link.to_u64() - 1].starts_with(potion.md.PAGE_LINK)
             let shade = color
             if f.extra != 0 {
+                talk_mark(s, p, mut v, s.ed.links[f.extra.to_u64() - 1], fx, y, f.w, l.line)
                 let hue = hue_in(s.ed.links[f.extra.to_u64() - 1])
                 if potion.theme.named(p.dark, hue) is .Some(c) { if hue.ends_with("_background") { fill(mut v, fx, y + 2.0, f.w, l.line - 4.0, c, 2.0) } else { shade = c } }
             }

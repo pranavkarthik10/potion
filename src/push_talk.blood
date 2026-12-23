@@ -1,0 +1,34 @@
+/// The operations behind comments.
+namespace potion.push
+
+/// Plain words the way Notion writes them.
+pub fn worded(text: str) -> str { "[[${q(text)}]]" }
+
+priv fn remark(id: str, talk: str, space: str, words: str, who: str, now: i64) -> str {
+    op("comment", id, space, "[]", "set", "{\"id\":${q(id)},\"version\":1,\"parent_id\":${q(talk)},\"parent_table\":\"discussion\",\"text\":$words,\"created_time\":$now,\"last_edited_time\":$now,\"alive\":true,\"created_by_table\":\"notion_user\",\"created_by_id\":${q(who)},\"space_id\":${q(space)}}")
+}
+
+/// A new discussion with its first comment. `about` is the words it is on, or empty for the whole block.
+pub fn talk(id: str, block: str, space: str, about: str, first: str, words: str, who: str, now: i64) -> Vec<str> {
+    let context = if about == "" { "" } else { ",\"context\":$about" }
+    [
+        op("discussion", id, space, "[]", "set", "{\"id\":${q(id)},\"version\":1,\"type\":\"default\",\"parent_id\":${q(block)},\"parent_table\":\"block\",\"resolved\":false$context,\"space_id\":${q(space)},\"comments\":[${q(first)}]}")
+        remark(first, id, space, words, who, now)
+        op("block", block, space, "[\"discussions\"]", "listAfter", "{\"id\":${q(id)}}")
+    ]
+}
+
+pub fn reply(id: str, talk: str, space: str, words: str, who: str, now: i64) -> Vec<str> {
+    [remark(id, talk, space, words, who, now), op("discussion", talk, space, "[\"comments\"]", "listAfter", "{\"id\":${q(id)}}")]
+}
+
+pub fn reword(id: str, space: str, words: str, now: i64) -> Vec<str> { [op("comment", id, space, "[]", "update", "{\"text\":$words,\"last_edited_time\":$now}")] }
+
+/// Deletes a comment, and its discussion along with the last one.
+pub fn unsay(id: str, talk: str, block: str, space: str, last: bool, now: i64) -> Vec<str> {
+    let ops: Vec<str> = [op("comment", id, space, "[]", "update", "{\"alive\":false,\"last_edited_time\":$now}"), op("discussion", talk, space, "[\"comments\"]", "listRemove", "{\"id\":${q(id)}}")]
+    if last { ops.push(op("block", block, space, "[\"discussions\"]", "listRemove", "{\"id\":${q(talk)}}")) }
+    ops
+}
+
+pub fn resolve(talk: str, space: str, done: bool) -> Vec<str> { [op("discussion", talk, space, "[]", "update", "{\"resolved\":$done}")] }

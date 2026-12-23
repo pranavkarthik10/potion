@@ -100,14 +100,14 @@ priv fn quick(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, q: po
                     v.text_field("q", if q.what == .Move { "Move page to…" } else { "Search pages…" }, q.field, ui.FieldSpec { h: .Fixed(36.0), style: field }, { move change => .Around { m: .Quick { change: move change } } })
                 }
                 let line = v.style(ui.Style { bg: .Some(p.ink.rule) })
-                v.spacer_styled("r1", .Fill, .Fixed(1.0), line)
+                v.rect("r1", ui.Box { w: .Fill, h: .Fixed(1.0), style: line })
                 let clip = v.style(ui.Style { clip_children: true })
                 v.stack("list", ui.Box { w: .Fill, h: .Fixed(list), style: clip }) { mut v =>
                     hits(s, p, mut v, q, list)
                     v.spacer("sp", .Fill, .Fill)
                 }
                 v.on_input { move ev => .Send(.Around { m: .QuickList { ev: move ev } }) }
-                v.spacer_styled("r2", .Fill, .Fixed(1.0), line)
+                v.rect("r2", ui.Box { w: .Fill, h: .Fixed(1.0), style: line })
                 v.row("foot", ui.Box { h: .Fixed(potion.quick.FOOT), align: .Center, pad: ui.Insets.xy(14.0, 0.0), gap: 14.0 }) { mut v =>
                     label(mut v, "a", "↑↓  Select", .Hug, p.ink.soft, 12.0, ui.FACE_REGULAR)
                     label(mut v, "b", if q.what == .Move { "↵  Move here" } else { "↵  Open" }, .Hug, p.ink.soft, 12.0, ui.FACE_REGULAR)

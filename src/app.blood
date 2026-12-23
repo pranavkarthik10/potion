@@ -152,7 +152,7 @@ impl std.Default for Drag { fn default() -> Drag { .None } }
 // ---- questions the view asks too
 
 pub fn State.side_w(s: State) -> f32 { if s.side { SIDE } else { 0.0 } }
-pub fn State.body_w(s: State) -> f32 { std.num.max(s.w - s.side_w(), 100.0) }
+pub fn State.body_w(s: State) -> f32 { std.num.max(s.w - s.side_w() - potion.talk.wide(s), 100.0) }
 pub fn State.body_h(s: State) -> f32 { std.num.max(s.h - s.top_h(), 50.0) }
 /// Height of everything above the page.
 pub fn State.top_h(s: State) -> f32 { potion.tabs.HIGH + CRUMBS + s.banner_h() + (if s.open != "" && s.is_table() { DB_HEAD } else { 0.0 }) }
@@ -941,7 +941,7 @@ pub fn State.tools_at(s: State) -> (f32, f32) {
     }
     (std.num.max(std.num.min(cx + p.x - 6.0, cx + w - TOOLS_W), 8.0), y)
 }
-pub const TOOLS_W: f32 = 366.0
+pub const TOOLS_W: f32 = 400.0
 pub fn State.shows_tools(s: State) -> bool { s.open != "" && !s.is_table() && !s.frozen() && !s.ed.sel.empty() && !(s.drag is .Text { .. }) && s.slash is .None && s.edit is .None }
 
 // ---- the slash menu
@@ -1208,6 +1208,8 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
         }
         return
     }
+    let badge = potion.talk.on_badge(s, ev.x, ev.y)
+    if badge != "" { potion.talk.open(mut s, badge, mut c); return }
     if s.on_tick(ev.x, ev.y) is .Some(b) { if s.frozen() { potion.mac.Mac.beep() } else { s.ed.toggle_done(b) }; return }
     if s.on_fold(ev.x, ev.y) is .Some(b) {
         let id = s.ed.blocks[b].src.clone()
@@ -1276,7 +1278,7 @@ priv fn State.body_move(mut s: State, ev: ui.InputEvent) needs { potion.layout.M
         _ => {}
     }
     if s.is_table() { potion.grid.moved(mut s, ev); return }
-    let hand = !(s.on_tick(ev.x, ev.y) is .None) || !(s.on_fold(ev.x, ev.y) is .None) || !(s.on_page(ev.x, ev.y) is .None) || s.on_link(ev.x, ev.y) != ""
+    let hand = !(s.on_tick(ev.x, ev.y) is .None) || !(s.on_fold(ev.x, ev.y) is .None) || !(s.on_page(ev.x, ev.y) is .None) || s.on_link(ev.x, ev.y) != "" || potion.talk.on_badge(s, ev.x, ev.y) != ""
     s.cursor = if hand { .Pointer } else if s.open == "" || ev.x > s.body_w() - 14.0 { .Default } else { .Text }
 }
 
@@ -1316,6 +1318,7 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
                     return
                 }
                 if url != "" && !potion.mac.Mac.open_url(url) { s.complain("This link can’t be opened: $url") }
+                if url == "" { let _ = potion.talk.tapped(mut s, ev.x, ev.y, mut c) }
             }
             s.drag = .None
             return

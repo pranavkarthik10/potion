@@ -12,19 +12,21 @@ pub enum Msg {
     Seek { change: ui.FieldChange }
     SeekStep { ahead: bool }
     SeekShut
+    Talk { m: potion.talk.Msg }
     /// A click outside a panel, or Escape.
     Shut
 }
 
 /// Which text field has the keyboard.
 @derive(Copy, Eq)
-pub enum Field { None, Quick, Seek }
+pub enum Field { None, Quick, Seek, Talk }
 impl std.Default for Field { fn default() -> Field { .None } }
 
 pub struct Around {
     pub quick: Option<potion.quick.Panel> = .None
     pub field: Field = .None
     pub seek: Option<potion.seek.Seek> = .None
+    pub talk: potion.talk.Side = potion.talk.Side {}
     pub tabs_due: bool = false
     /// Where people have been in Notion on other devices, and when that was asked.
     pub visits: Vec<potion.tabs.Visit> = []
@@ -197,6 +199,7 @@ pub fn on(mut s: potion.app.State, move m: Msg, mut c: ui.Cmds<potion.app.Msg>) 
         }
         .SeekStep { ahead } => potion.seek.step(mut s, ahead)
         .SeekShut => { potion.seek.shut(mut s); s.focus_body(mut c) }
+        .Talk { m } => potion.talk.on(mut s, move m, mut c)
         .Shut => shut(mut s, mut c)
     }
 }
@@ -227,6 +230,8 @@ pub fn run(mut s: potion.app.State, id: i32, mut c: ui.Cmds<potion.app.Msg>) nee
         potion.cmd.TAB_CLOSE => { let on = s.tabs.on; if !potion.tabs.close(mut s, on) { c.send(.Quit) } else { s.focus_body(mut c) } }
         potion.cmd.TAB_REOPEN => { potion.tabs.reopen(mut s); s.focus_body(mut c) }
         potion.cmd.TAB_NEXT | potion.cmd.TAB_PREV => { potion.tabs.step(mut s, id == potion.cmd.TAB_NEXT); s.focus_body(mut c) }
+        potion.cmd.COMMENT => potion.talk.begin(mut s, mut c)
+        potion.cmd.COMMENTS => if s.is_notion() { potion.talk.on(mut s, .Toggle, mut c) } else { potion.mac.Mac.beep() }
         potion.cmd.SEEK => {
             if s.open == "" { potion.mac.Mac.beep(); return }
             potion.seek.open(mut s)
@@ -239,7 +244,8 @@ pub fn run(mut s: potion.app.State, id: i32, mut c: ui.Cmds<potion.app.Msg>) nee
 }
 
 /// After every message.
-pub fn after(mut s: potion.app.State) {
+pub fn after(mut s: potion.app.State) needs { potion.mac.Mac } {
+    potion.talk.follow(mut s)
     potion.seek.follow(mut s)
 }
 
@@ -283,6 +289,7 @@ pub fn edit(mut s: potion.app.State, id: i32) -> bool needs { potion.mac.Mac, st
         if id == potion.cmd.CUT || id == potion.cmd.PASTE { potion.seek.look(mut s, true) }
         return true
     }
+    if s.around.field == .Talk { return edit_field(mut s.around.talk.field, id) }
     false
 }
 
@@ -308,6 +315,11 @@ pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>)
         potion.tabs.pick(mut s, 0)
         if more == "hide" { s.side = false }
         let _ = was
+    }
+    if what == "talk" {
+        if more == "new" { s.net.user = "me"; s.ed.select(potion.doc.Sel { anchor: potion.doc.Pos { b: 1, o: 2 }, caret: potion.doc.Pos { b: 1, o: 14 } }); potion.talk.begin(mut s, mut c); if s.around.talk.draft is .Some(_) { s.around.talk.field.set("Looks right to me") } }
+        else { let id = if potion.talk.shown(s, false).is_empty() { "" } else { potion.talk.shown(s, false)[0].id.clone() }; potion.talk.open(mut s, if more == "all" { "" } else { id }, mut c) }
+        s.arrange()
     }
     if what == "seek" {
         potion.seek.open(mut s)

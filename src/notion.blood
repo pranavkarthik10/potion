@@ -10,7 +10,7 @@ select json_object('t','b','id',id,'ver',cast(coalesce(version,0) as integer),'s
  'kids',case when alive=1 then coalesce(content,'') else '' end,
  'props',case when alive=1 then coalesce(properties,'') else '' end,
  'format',case when alive=1 and json_valid(format) then json_remove(format,'$.copied_from_pointer','$.metadata','$.installation_imprint')||'' else '' end,
- 'coll',coalesce(collection_id,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from block
+ 'coll',coalesce(collection_id,''),'who',coalesce(created_by_id,''),'by',coalesce(last_edited_by_id,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from block
 union all
 select json_object('t','c','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'up',parent_id,'dead',json(case when alive=1 then 'false' else 'true' end),
  'name',coalesce(name,''),'icon',coalesce(icon,''),'schema',coalesce(schema,''),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from collection
@@ -18,6 +18,12 @@ union all
 select json_object('t','v','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'kind',type,'up',parent_id,'format',coalesce(format,''),'kids',coalesce(page_sort,'')) from collection_view where alive=1
 union all
 select json_object('t','u','id',id,'name',coalesce(name,'')) from notion_user
+union all
+select json_object('t','d','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'up',coalesce(parent_id,''),'within',coalesce(parent_table,''),'name',coalesce(context,''),'kids',coalesce(comments,''),
+ 'done',json(case when resolved=1 then 'true' else 'false' end)) from discussion
+union all
+select json_object('t','m','id',id,'ver',cast(coalesce(version,0) as integer),'space',coalesce(space_id,''),'up',coalesce(parent_id,''),'within',coalesce(parent_table,''),'name',coalesce(text,''),'who',coalesce(created_by_id,''),
+ 'dead',json(case when alive=1 then 'false' else 'true' end),'made',cast(coalesce(created_time,0) as integer),'edited',cast(coalesce(last_edited_time,0) as integer)) from comment
 "
 
 @derive(std.Json)
@@ -41,6 +47,11 @@ pub struct Rec {
     edited: i64 = 0
     ver: i64 = 0
     space: str = ""
+    /// Who made it, and who changed it last.
+    who: str = ""
+    by: str = ""
+    /// A discussion that was resolved.
+    done: bool = false
 }
 
 /// Records as Notion's servers last gave them.
@@ -117,6 +128,12 @@ pub struct Item {
     pub table: Option<potion.table.Table> = .None
     /// The same for as long as the content is.
     pub print: u64 = 0
+    pub talks: Vec<Talk> = []
+    /// Who made it and who changed it last, by name.
+    pub who: str = ""
+    pub by: str = ""
+    /// Locked in Notion, so that nothing in it changes by accident.
+    pub locked: bool = false
     /// Blocks deleted here, in case Undo brings them back.
     pub gone: Map<str, Node> = Map.new()
 }
@@ -137,6 +154,9 @@ struct Index {
     /// Rows by database, and views by the block that holds them.
     rows: Map<str, Vec<u64>> = Map.new()
     views: Map<str, Vec<u64>> = Map.new()
+    /// Discussions by the block they are on, and comments by id.
+    talks: Map<str, Vec<u64>> = Map.new()
+    remarks: Map<str, u64> = Map.new()
     /// Rows to treat as pages although nothing is in them yet.
     keep: Vec<str> = []
 }
@@ -180,11 +200,14 @@ priv fn rec_in(t: str, v: std.json.Cursor) -> Rec fails { std.json.Bad } {
         r.kids = raw_of(v, "content")?
         r.props = raw_of(v, "properties")?
         r.coll = v.str_or("collection_id", "")?
+        r.who = v.str_or("created_by_id", "")?
+        r.by = v.str_or("last_edited_by_id", "")?
     } else if t == "c" {
         r.name = raw_of(v, "name")?
         r.icon = v.str_or("icon", "")?
         r.schema = raw_of(v, "schema")?
     } else if t == "v" { r.kids = raw_of(v, "page_sort")? }
+    else if t == "d" || t == "m" { talk_rec(t, v, mut r)? }
     else { r.name = v.str_or("name", "")? }
     r
 }
@@ -198,7 +221,7 @@ pub fn Over.absorb(mut o: Over, answer: str) -> Vec<str> {
 
 priv fn Over.absorb_in(mut o: Over, answer: str, mut got: Vec<str>) fails { std.json.Bad } {
     let .Some(all) = std.json.Cursor.new(answer).opt_field("recordMap")? else { return }
-    for (table, t) in [("block", "b"), ("collection", "c"), ("collection_view", "v"), ("notion_user", "u")] {
+    for (table, t) in [("block", "b"), ("collection", "c"), ("collection_view", "v"), ("notion_user", "u"), ("discussion", "d"), ("comment", "m")] {
         let .Some(recs) = all.opt_field(table)? else { continue }
         let each = recs
         while each.next_field()? is .Some(f) {
@@ -305,6 +328,8 @@ priv fn index(text: str, over: Over, mut bad: u64) -> Index {
         }
         else if t == "u" { let _ = ix.users.put(id, i) }
         else if t == "v" && !ix.recs[i].dead { ix.views.push_entry(up, i) }
+        else if t == "d" { ix.talks.push_entry(up, i) }
+        else if t == "m" { let _ = ix.remarks.put(id, i) }
     }
     for i in 0..ix.recs.len() {
         let r = ix.recs[i].clone()
@@ -391,6 +416,9 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
         item.look.cover = said(r.format, "page_cover")
         item.look.cover_at = amount(r.format, "page_cover_position")
         item.look.wide = yes(r.format, "page_full_width")
+        item.locked = yes(r.format, "block_locked")
+        if ix.users.lookup(r.who) is .Some(u) { item.who = ix.recs[u].name.clone() }
+        if ix.users.lookup(r.by) is .Some(u) { item.by = ix.recs[u].name.clone() }
         if r.t == "c" { item.table = .Some(database(ix, r, mut item)) }
         else if r.kind == "table" { item.simple = true; item.table = .Some(simple_table(ix, r, mut item)) }
         else {
@@ -411,6 +439,7 @@ pub fn gather(text: str, over: Over, keep: [str]) -> Haul {
             item.quoting = move p.quoting
             item.partial = p.partial
             item.twice = p.twice
+            if !ix.talks.is_empty() { let ids: Vec<str> = []; for b in item.blocks { ids.push(b.src.clone()) }; item.talks = talks_on(ix, ids) }
         }
         // A database's own time doesn't move when its rows do.
         if r.t == "c" { for k in ix.rows.lookup(r.id) ?? [] { item.edited = std.num.max(item.edited, ix.recs[k].edited * 1_000_000) } }
@@ -487,6 +516,8 @@ priv fn pieces_in(ix: Index, c: std.json.Cursor) -> Vec<Piece> fails { std.json.
                 let more = mk.next_elem()?
                 if !(what == "b" || what == "i" || what == "_" || what == "s" || what == "c" || what == "a") {
                     if kept != "" { kept.push(",") }
+                    // Always written the same way, so that it can be looked for.
+                    if what == "m" { if more is .Some(d) { whole = "[\"m\",${std.json.encode(d.as_str()?)}]" } }
                     kept.push(whole)
                     if what == "e" || what == "p" || what == "u" || what == "d" || what == "lm" { token = true }
                 }
