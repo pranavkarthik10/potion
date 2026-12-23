@@ -34,6 +34,8 @@ pub fn busy(s: potion.app.State, block: str) -> bool { if s.around.rack.run is .
 
 /// How wide a button is, for a name as wide as `text`.
 pub fn wide(text: f32, icon: bool, room: f32) -> f32 { std.num.min(text + 24.0 + (if icon { 24.0 } else { 0.0 }), room) }
+/// The same for the one in a cell.
+pub fn pill(text: f32, room: f32) -> f32 { std.num.min(text + 18.0, room) }
 pub const TALL: f32 = 32.0
 
 /// The button of a page under the pointer.

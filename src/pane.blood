@@ -262,6 +262,11 @@ priv fn lines(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>, at: s
                             from = ends[n]
                         }
                     } else if k.wrap && potion.views.many(t.columns[k.c]) { pills(p, mut v, t, r, k.c, cx, ly + 5.0, k.w) }
+                    else if k.c != 0 && potion.props.wire(t.columns[k.c]) == "button" {
+                        let wide = potion.buttons.pill(v.measure_text(t.columns[k.c].name, ui.Font.sized(13.0, ui.FACE_REGULAR)), k.w - potion.face.PAD * 2.0)
+                        let over = hot == (potion.face.Hit.Cell { r: d, c }) && s.x < potion.grid.port(s, at).x + k.x + potion.face.PAD + wide
+                        pill(p, mut v, t.columns[k.c].name, cx + potion.face.PAD, ly, wide, potion.face.LINE, over)
+                    }
                     else { value(s, p, mut v, t, r, k.c, cx, ly, k.w - (if open { 58.0 } else { 0.0 }), potion.face.LINE, false) }
                     if open {
                         let on = hot == potion.face.Hit.Open(d)

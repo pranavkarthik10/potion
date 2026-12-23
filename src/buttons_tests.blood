@@ -145,3 +145,22 @@ test "a button in a row edits that row, adds a page and opens it" {
         assert s.around.rack.run is .None && s.open != was
     }
 }
+
+test "a page a button adds starts from the template once Notion has it, though no database is open" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = world("/b6", potion.jobs.PG)
+        potion.sync.send(mut s, potion.notion.note_id("n1"), "sp", potion.push.add_page("n1", potion.jobs.CC, "sp", [], "me", 1))
+        potion.templates.begin_apart(mut s, "n1", potion.notion.note_id(potion.jobs.CC), "sp", potion.jobs.TPL)
+        tick(mut s)
+        assert s.around.shelf.fills[0].step == 0
+        for _ in 0..3 { for _ in 0..s.net.out.len() { potion.sync.heard(mut s, "save 200\n{}") }; tick(mut s) }
+        assert s.around.shelf.fills[0].step == 1
+        // Two copies into one page are told apart.
+        potion.templates.copy_in(mut s, potion.jobs.PG, potion.jobs.PG, "sp", ["a"], ["x1"])
+        potion.templates.copy_in(mut s, potion.jobs.PG, potion.jobs.PG, "sp", ["b"], ["x2"])
+        for _ in 0..3 { for _ in 0..s.net.out.len() { potion.sync.heard(mut s, "save 200\n{}") }; tick(mut s) }
+        potion.sync.heard(mut s, "around filled x2 500\n{}")
+        assert s.around.shelf.fills.any({ f => f.kids.contains("x1") }) && !s.around.shelf.fills.any({ f => f.kids.contains("x2") })
+    }
+}

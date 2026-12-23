@@ -168,7 +168,7 @@ priv fn begin(mut s: potion.app.State, r: u64, c: u64, text: str) {
 }
 
 /// How much of a cell its button takes, from the cell's left edge.
-pub fn button_w(s: potion.app.State, c: u64, room: f32) -> f32 needs { potion.layout.Metrics } { std.num.min(potion.layout.Metrics.width(s.desk.t.columns[c].name, 13.0, ui.FACE_REGULAR) + 18.0, room - PAD * 2.0) + PAD }
+pub fn button_w(s: potion.app.State, c: u64, room: f32) -> f32 needs { potion.layout.Metrics } { potion.buttons.pill(potion.layout.Metrics.width(s.desk.t.columns[c].name, 13.0, ui.FACE_REGULAR), room - PAD * 2.0) + PAD }
 
 priv fn press_button(mut s: potion.app.State, r: u64, c: u64) needs { potion.mac.Mac } {
     let db = s.desk_note()

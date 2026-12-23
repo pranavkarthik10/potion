@@ -72,6 +72,7 @@ pub fn pressable() -> str {
 pub fn show_buttons(mut s: potion.app.State, id: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     // The other one first: what is open isn’t read again.
     show(mut s, if id == CC { PG } else { CC })
+    if id == ROW { s.net.keep.push(ROW.clone()) }
     let _ = s.net.over.absorb(pressable())
     let _ = potion.sync.fresh_items(mut s)
     let _ = s.net.loaded.put(potion.notion.note_id(id), s.now.ns)
