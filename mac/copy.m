@@ -248,6 +248,8 @@ static void put(NSString *tag, NSString *script, NSArray<NSString *> *with, BOOL
                     if (rc == SQLITE_OK && whole) rc = run(g_write, @"commit", @[], out);
                     if (rc != SQLITE_OK) { [out setData:[@(sqlite3_errmsg(g_write)) dataUsingEncoding:NSUTF8StringEncoding]]; if (whole) run(g_write, @"rollback", @[], [NSMutableData data]); }
                 }
+                // An `ask` can attach another file; detach it even if a later statement failed.
+                if (sqlite3_db_filename(g_write, "n")) (void)sqlite3_exec(g_write, "detach database n", NULL, NULL, NULL);
             }
             if (tag.length && gen == g_gen) {
                 NSMutableData *say = [[NSString stringWithFormat:@"%@ %d\n", tag, rc] dataUsingEncoding:NSUTF8StringEncoding].mutableCopy;
@@ -322,7 +324,12 @@ int32_t rn_store(const uint8_t *w, uint64_t wn, const uint8_t *q, uint64_t qn, c
         if (!g_read) return 0;
         NSMutableData *out = [NSMutableData data];
         int rc = run(g_read, sql, with, out);
-        if (rc != SQLITE_OK) { give_text(@(sqlite3_errmsg(g_read))); return -1; }
+        if (rc != SQLITE_OK) {
+            give_text(@(sqlite3_errmsg(g_read)));
+            if (sqlite3_db_filename(g_read, "n")) (void)sqlite3_exec(g_read, "detach database n", NULL, NULL, NULL);
+            return -1;
+        }
+        if (sqlite3_db_filename(g_read, "n")) (void)sqlite3_exec(g_read, "detach database n", NULL, NULL, NULL);
         rn_give(out);
         return 1;
     }

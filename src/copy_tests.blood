@@ -486,3 +486,31 @@ test "answers already in flight or overheard never refill a cleared or paused co
     d.close()?
     }
 }
+
+test "a failed query after attach still detaches the other database" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        // Make a second SQLite file that lacks the expected tables so querying it fails after attach.
+        let other = "$root/other"
+        assert potion.mac.Mac.store("open", "create table unrelated(x)", other, "10", "") is .Some(_)
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+        let main_dir = "$root/main"
+        assert potion.mac.Mac.store("open", "create table a(x)", main_dir, "10", "") is .Some(_)
+        let bad = "attach ?1 as n; select * from n.missing; detach n"
+        let _ = potion.mac.Mac.store("ask fail", bad, "$other/copy.db", "", "")
+        let reply = potion.mac.Mac.store("reply", "", "", "", "") ?? ""
+        assert reply.starts_with("fail ") && !reply.starts_with("fail 0")
+        // A later attach as `n` and a normal write must both still succeed.
+        let good = "attach ?1 as n; select count(*) from n.unrelated; detach n"
+        let _ = potion.mac.Mac.store("ask ok", good, "$other/copy.db", "", "")
+        let reply2 = potion.mac.Mac.store("reply", "", "", "", "") ?? ""
+        assert reply2.starts_with("ok 0\n")
+        let _ = potion.mac.Mac.store("put", "insert into a values('still works')", "", "", "")
+        assert potion.mac.Mac.store("get", "select x from a", "", "", "") is .Some(r) && r == "still works\n"
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
