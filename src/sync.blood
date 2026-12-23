@@ -60,6 +60,7 @@ pub fn on(s: potion.app.State) -> bool { s.signed_in && s.net.user != "" }
 
 /// Picks up where the last run stopped.
 pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
+    s.wake_tabs()
     let text: Option<str> = try std.sys.Fs.read_text(file(s))
     let .Some(t) = text else { return }
     let .Ok(k) = (try std.json.decode<Kept>(t)) else { return }
@@ -69,7 +70,6 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
     s.net.order = k.order.clone()
     s.net.stars = k.stars.clone()
     s.net.out = k.out.clone()
-    s.wake_tabs()
 }
 
 priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {

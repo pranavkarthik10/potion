@@ -742,6 +742,17 @@ priv fn props_in(schema: str) -> Vec<Prop> fails { std.json.Bad } {
                 p.options.push(potion.table.Choice { name: o.str_or("value", "")?, color: color(o.str_or("color", "")?), id: o.str_or("id", "")?, tint: o.str_or("color", "")? })
             }
         }
+        // A status keeps its choices in groups, such as "To-do", which views can filter and group by.
+        if f.value.opt_field("groups")? is .Some(gs) {
+            let each = gs
+            while each.next_elem()? is .Some(g) {
+                let name = g.str_or("name", "")?
+                if g.opt_field("optionIds")? is .Some(ids) {
+                    let one = ids
+                    while one.next_elem()? is .Some(k) { let id = k.as_str()?; for o in mut p.options { if o.id == id { o.group = name.clone() } } }
+                }
+            }
+        }
         out.push(move p)
     }
     out

@@ -316,7 +316,7 @@ priv fn add_row(mut s: potion.app.State, at: Where) needs { potion.layout.Metric
 }
 
 /// Deletes rows on show. Rows a filter hides are never among them.
-priv fn drop_rows(mut s: potion.app.State, lo: u64, hi: u64) {
+pub fn drop_rows(mut s: potion.app.State, lo: u64, hi: u64) {
     let gone: Vec<u64> = []
     for r in lo..hi + 1 { if row_of(s, r) is .Some(n) { if !gone.contains(n) { gone.push(n) } } }
     if gone.is_empty() { return }
@@ -788,7 +788,7 @@ pub fn slide(mut s: potion.app.State, at: str, by: f32) {
     let _ = s.hub.slid.put(at.clone(), potion.app.clamp((s.hub.slid.lookup(at) ?? 0.0) + by, w - port(s, at).w))
 }
 
-priv fn clear(mut s: potion.app.State) {
+pub fn clear(mut s: potion.app.State) {
     if shown_rows(s) == 0 { return }
     let (lo, hi, a, b) = range(s)
     s.desk.mark()

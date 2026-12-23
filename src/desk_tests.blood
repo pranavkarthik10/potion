@@ -1,0 +1,247 @@
+/// Databases worked in through their views, one message at a time, on a made-up Notion.
+namespace potion.desk_tests
+
+priv fn q(s: str) -> str { std.json.encode(s.clone()) }
+
+/// A page holding a database of `n` chores with three views, and a second look at it further down.
+priv fn sample(n: u64) -> str {
+    let l: str = ""
+    l.push("{\"t\":\"b\",\"id\":\"pp\",\"space\":\"s\",\"kind\":\"page\",\"up\":\"s\",\"within\":\"space\",\"kids\":\"[\\\"b0\\\",\\\"db\\\",\\\"lk\\\"]\",\"props\":\"{\\\"title\\\":[[\\\"Home\\\"]]}\",\"made\":5,\"edited\":6}\n")
+    l.push("{\"t\":\"b\",\"id\":\"b0\",\"space\":\"s\",\"kind\":\"text\",\"up\":\"pp\",\"within\":\"block\",\"props\":\"{\\\"title\\\":[[\\\"Hello\\\"]]}\",\"made\":5,\"edited\":6}\n")
+    for (id, views) in [("db", "[\"v1\",\"v2\",\"v3\"]"), ("lk", "[\"w1\"]")] { l.push("{\"t\":\"b\",\"id\":\"$id\",\"space\":\"s\",\"kind\":\"collection_view\",\"up\":\"pp\",\"within\":\"block\",\"coll\":\"cc\",\"views\":${q(views)},\"format\":\"{\\\"collection_pointer\\\":{\\\"id\\\":\\\"cc\\\"}}\",\"made\":5,\"edited\":6}\n") }
+    let schema = "{\"title\":{\"name\":\"Chore\",\"type\":\"title\"},\"st\":{\"name\":\"State\",\"type\":\"select\",\"options\":[{\"id\":\"o1\",\"value\":\"Todo\",\"color\":\"red\"},{\"id\":\"o2\",\"value\":\"Done\",\"color\":\"green\"}]},\"nu\":{\"name\":\"Cost\",\"type\":\"number\"},\"da\":{\"name\":\"When\",\"type\":\"date\"}}"
+    l.push("{\"t\":\"c\",\"id\":\"cc\",\"space\":\"s\",\"up\":\"db\",\"name\":\"[[\\\"Chores\\\"]]\",\"schema\":${q(schema)},\"made\":5,\"edited\":6}\n")
+    let done = "{\"filter\":{\"operator\":\"and\",\"filters\":[{\"property\":\"st\",\"filter\":{\"operator\":\"enum_is\",\"value\":{\"type\":\"exact\",\"value\":\"Done\"}}}]},\"sort\":[{\"property\":\"nu\",\"direction\":\"descending\"}]}"
+    let lanes = "{\"board_columns_by\":{\"property\":\"st\",\"type\":\"select\",\"sort\":{\"type\":\"manual\"}},\"board_columns\":[{\"property\":\"st\",\"value\":{\"type\":\"select\",\"value\":\"Todo\"}},{\"property\":\"st\",\"value\":{\"type\":\"select\",\"value\":\"Done\"}},{\"property\":\"st\",\"hidden\":true,\"value\":{\"type\":\"select\"}}],\"unknown_setting\":{\"keep\":[1,2.50]}}"
+    for (id, home, kind, name, format, query) in [("v1", "db", "table", "All", "{}", ""), ("v2", "db", "table", "Finished", "{\"table_properties\":[{\"property\":\"title\",\"visible\":true,\"width\":240},{\"property\":\"nu\",\"visible\":true,\"width\":100}]}", done), ("v3", "db", "board", "", lanes, ""), ("w1", "lk", "list", "Elsewhere", "{}", "")] {
+        l.push("{\"t\":\"v\",\"id\":\"$id\",\"space\":\"s\",\"kind\":\"$kind\",\"up\":\"$home\",\"name\":\"$name\",\"format\":${q(format)},\"query\":${q(query)},\"kids\":\"[\\\"r3\\\",\\\"ghost\\\"]\"}\n")
+    }
+    for i in 1..n + 1 {
+        let st = if i % 3 == 0 { "" } else { ",\"st\":[[\"${if i % 3 == 1 { "Todo" } else { "Done" }}\"]]" }
+        let props = "{\"title\":[[\"Chore $i\"]]$st,\"nu\":[[\"$i\"]],\"da\":[[\"‣\",[[\"d\",{\"type\":\"date\",\"start_date\":\"2026-12-${if i % 28 < 9 { "0" } else { "" }}${i % 28 + 1}\"}]]]]}"
+        l.push("{\"t\":\"b\",\"id\":\"r$i\",\"space\":\"s\",\"kind\":\"page\",\"up\":\"cc\",\"within\":\"collection\",\"props\":${q(props)},\"made\":${100 + i},\"edited\":6}\n")
+    }
+    l
+}
+
+priv fn begin(n: u64) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.app.State {}
+    if (try potion.store.Library.open("/n")) is .Ok(l) { s.lib = l.clone() }
+    send(mut s, .Started)
+    potion.sync.wake(mut s)
+    let _ = s.lib.set_live(potion.notion.gather(sample(n), potion.notion.Over {}, []).items)
+    s.signed_in = true
+    s.net.user = "u"
+    send(mut s, .Body { ev: event(.Focus, 0.0, 0.0) })
+    s
+}
+
+priv fn send(mut s: potion.app.State, move m: potion.app.Msg) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.app.on(mut s, move m, mut c)
+}
+/// Lets the app notice what was done to it.
+priv fn rest(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { send(mut s, .Dismiss) }
+priv fn event(move kind: ui.InputKind, x: f32, y: f32) -> ui.InputEvent { ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, 832.0, 668.0), mods: ui.Mods {}, time_ns: 0 } }
+priv fn text(mut s: potion.app.State, t: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { send(mut s, .Body { ev: event(.Text { text: t.clone() }, 0.0, 0.0) }) }
+priv fn key(mut s: potion.app.State, k: ui.KeyIn) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { send(mut s, .Body { ev: event(.Key { key: k, repeat: false }, 0.0, 0.0) }) }
+priv fn click(mut s: potion.app.State, x: f32, y: f32) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    send(mut s, .Body { ev: event(.Down { button: .Left, clicks: 1 }, x, y) })
+    send(mut s, .Body { ev: event(.Up { button: .Left }, x, y) })
+}
+priv fn tab(mut s: potion.app.State, id: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { potion.tabs.act(mut s, .Pick(id.clone()), 0.0, 0.0); rest(mut s) }
+
+/// The names on show, in order.
+priv fn names(s: potion.app.State) -> str {
+    let out: str = ""
+    for i in 0..potion.grid.shown_rows(s) { if potion.grid.row_of(s, i) is .Some(r) { if i > 0 { out.push(",") }; out.push(s.desk.t.rows[r].cells[0].replace("Chore ", "")) } }
+    out
+}
+priv fn column(t: potion.table.Table, id: str) -> u64 { t.columns.find_index({ c => c.id == id }) ?? 99 }
+/// Every operation waiting for Notion.
+priv fn sent(s: potion.app.State) -> Vec<str> { let out: Vec<str> = []; for t in s.net.out { for o in t.ops { out.push(o.clone()) } }; out }
+priv fn about(ops: [str], word: str) -> u64 { let n: u64 = 0; for o in ops { if o.contains(word) { n += 1 } }; n }
+
+test "tabs are in order, switch, and are remembered" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin(9)
+        s.show("ncc")
+        rest(mut s)
+        let bar: str = ""
+        if s.face() is .Some(f) { for b in f.bar { if b.what is .Tab(_) { bar.push("${b.name}${if b.on { "*" } else { "" }} ") } } }
+        assert bar == "All* Finished Board "
+        // Dragged order first, then the rest as they were made.
+        assert names(s) == "3,1,2,4,5,6,7,8,9"
+        tab(mut s, "v2")
+        assert names(s) == "8,5,2" && potion.grid.shown_cols(s) == 2
+        let back = begin(9)
+        back.show("ncc")
+        rest(mut back)
+        assert names(back) == "8,5,2"
+        // The other block shows the same rows in its own view, whatever is picked here.
+        back.show("npp")
+        rest(mut back)
+        assert back.hub.faces.get_view("lk") is .Some(f) && f.shape is .List && f.rows.len() == 9
+        assert back.hub.faces.get_view("db") is .Some(g) && g.rows.len() == 3
+        assert sent(s).is_empty() && sent(back).is_empty()
+    }
+}
+
+test "a row added to a filtered and sorted view belongs there and leaves the others alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin(9)
+        s.show("ncc")
+        rest(mut s)
+        tab(mut s, "v2")
+        let c = ui.Cmds.new<potion.app.Msg>()
+        potion.grid.run(mut s, potion.cmd.ADD_ROW, mut c)
+        text(mut s, "New")
+        key(mut s, .Enter)
+        assert s.desk.t.rows.len() == 10 && s.desk.t.rows[9].cells[0] == "New" && s.desk.t.rows[9].cells[column(s.desk.t, "st")] == "Done"
+        assert names(s) == "8,5,2,New"
+        assert s.save()
+        let ops = sent(s)
+        assert ops.len() == 1 && ops[0].contains("\"command\":\"set\"") && ops[0].contains("Done")
+        // Saying it again changes nothing.
+        s.desk.edits += 1
+        rest(mut s)
+        let _ = s.save()
+        assert sent(s).len() == 1
+    }
+}
+
+test "deleting and pasting in a filtered view touches only rows on show" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin(9)
+        s.show("ncc")
+        rest(mut s)
+        tab(mut s, "v2")
+        s.cell = (1, 1)
+        s.mark = (1, 1)
+        // Two rows are under the selection, so the other two are new.
+        potion.grid.paste(mut s, "50\n40\n30\n20")
+        rest(mut s)
+        assert s.desk.t.rows.len() == 11
+        assert s.save()
+        let ops = sent(s)
+        assert about(ops, "\"r5\"") == 1 && about(ops, "\"r2\"") == 1 && ops.len() == 4
+        s.net.out = []
+        s.cell = (0, 0)
+        s.mark = (0, 0)
+        rest(mut s)
+        let c = ui.Cmds.new<potion.app.Msg>()
+        potion.grid.drop_rows(mut s, 0, 0)
+        rest(mut s)
+        assert s.save()
+        assert sent(s).len() == 1 && sent(s)[0].contains("\"alive\":false")
+        for k in ["r1", "r3", "r4", "r6", "r7", "r9"] { assert s.desk.t.rows.any({ r => r.id == k }) }
+    }
+}
+
+test "a card dropped in another lane changes its choice and its place" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin(9)
+        s.show("ncc")
+        rest(mut s)
+        tab(mut s, "v3")
+        let at: Option<u64> = .None
+        if s.face() is .Some(f) {
+            assert f.lanes.len() == 2 && f.hidden.len() == 1 && f.hidden[0].rows.len() == 3
+            at = f.cards.find_index({ k => f.ids[k.row] == "r4" })
+        }
+        let .Some(i) = at else { assert false; return }
+        potion.grid.drop_card(mut s, i, 1, potion.grid.port(s, "").y + 50.0)
+        rest(mut s)
+        assert s.save()
+        let ops = sent(s)
+        assert ops.len() == 2 && about(ops, "page_sort") == 1 && about(ops, "[[\\\"Done\\\"]]") + about(ops, "[[\"Done\"]]") == 1
+        // Rows not here, and ones in hidden groups, are still named in the order.
+        let .Some(k) = s.desk.t.views.find_index({ v => v.id == "v3" }) else { assert false; return }
+        assert s.desk.t.views[k].order == ["r3", "ghost", "r1", "r4", "r2", "r5", "r6", "r7", "r8", "r9"]
+        send(mut s, .Cmd { id: potion.cmd.UNDO })
+        rest(mut s)
+        assert s.save()
+        assert s.desk.t.views[k].order == ["r3", "ghost"]
+    }
+}
+
+test "settings change one key at a time, and undo puts them back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin(9)
+        s.show("ncc")
+        rest(mut s)
+        tab(mut s, "v3")
+        let was = s.desk.t.views.clone()
+        let each: Vec<(potion.tabs.Act, str, str)> = [
+            (.SortBy { id: "nu", down: true }, "[\"query2\"]", "descending")
+            (.Filter { id: "st", ask: "enum_is", kind: "exact", text: "Todo" }, "[\"format\",\"property_filters\"]", "enum_is")
+            (.Show { id: "da", on: true }, "[\"format\",\"board_properties\"]", "\"visible\":true")
+            (.HideGroup { key: "Done", on: true }, "[\"format\",\"board_columns\"]", "\"hidden\":true")
+            (.Layout("table"), "[\"type\"]", "table")
+        ]
+        for (a, path, word) in each {
+            s.net.out = []
+            potion.tabs.act(mut s, a.clone(), 0.0, 0.0)
+            rest(mut s)
+            assert s.save()
+            let ops = sent(s)
+            assert "$path ${about(ops, path)} ${about(ops, word)}" == "$path 1 ${about(ops, word)}" && about(ops, word) > 0 && about(ops, "unknown_setting") == 0
+            send(mut s, .Cmd { id: potion.cmd.UNDO })
+            rest(mut s)
+            assert s.save()
+            assert s.desk.t.views == was
+        }
+    }
+}
+
+test "views are added, renamed, moved and deleted" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin(9)
+        s.show("ncc")
+        rest(mut s)
+        potion.tabs.act(mut s, .Make("calendar"), 0.0, 0.0)
+        rest(mut s)
+        assert s.face() is .Some(f) && f.shape is .Calendar && f.plan.date == "da"
+        assert s.save()
+        let ops = sent(s)
+        assert ops.len() == 2 && about(ops, "\"table\":\"collection_view\"") == 1 && about(ops, "listAfter") == 1 && about(ops, "\"after\":\"v3\"") == 1
+        s.net.out = []
+        potion.tabs.rename(mut s, "Days")
+        potion.tabs.act(mut s, .Move(false), 0.0, 0.0)
+        rest(mut s)
+        assert s.save()
+        assert about(sent(s), "[\"name\"]") == 1 && about(sent(s), "listRemove") == 1 && sent(s).len() == 3
+        s.net.out = []
+        potion.tabs.delete(mut s)
+        rest(mut s)
+        assert s.save()
+        assert sent(s).len() == 2 && about(sent(s), "listRemove") == 1 && about(sent(s), "\"alive\":false") == 1
+        assert s.desk.t.views.len() == 4
+        // The only view of a block stays.
+        assert !potion.alter.drop(mut s.desk.t, 3)
+    }
+}
+
+test "a database in a page is edited where it is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin(60)
+        s.show("npp")
+        rest(mut s)
+        assert if s.hub.faces.get_view("db") is .Some(f) { "${f.rows.len()}" } else { "none ${s.ed.blocks.len()} ${s.framed(2)} ${s.open}" } == "50"
+        let p = potion.grid.port(s, "db")
+        // The first cell of its second row.
+        click(mut s, p.x + 20.0, p.y + potion.grid.HEAD + potion.grid.LINE + 10.0)
+        let (cr, cc) = s.cell
+        assert "${s.hub.inner} $cr $cc ${p.x} ${p.y}" == "db 1 0 ${p.x} ${p.y}"
+        text(mut s, "Sweep")
+        key(mut s, .Enter)
+        assert s.desk.t.rows.any({ r => r.id == "r1" && r.cells[0] == "Sweep" })
+        // Typing in the page again leaves it, and saves.
+        potion.grid.down(mut s, event(.Down { button: .Left, clicks: 1 }, p.x + 20.0, p.y + potion.grid.HEAD + 50.0 * potion.grid.LINE + 10.0), false, 1, mut ui.Cmds.new<potion.app.Msg>())
+        rest(mut s)
+        assert potion.grid.shown_rows(s) == 60
+        s.leave_inner()
+        assert s.hub.inner == "" && sent(s).len() == 1 && sent(s)[0].contains("Sweep") && !s.dirty
+        assert s.ed.blocks.len() == 4
+    }
+}
