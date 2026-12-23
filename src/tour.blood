@@ -1,0 +1,82 @@
+/// A small made-up workspace that looks lived in, for the pictures in the README.
+namespace potion.tour
+
+priv const HOME: str = "aaaaaaaa-0000-4000-8000-000000000001"
+priv const PLAN: str = "aaaaaaaa-0000-4000-8000-000000000002"
+priv const DB: str = "bbbbbbbb-0000-4000-8000-000000000001"
+
+/// Records as they are written, and the number of the last one.
+struct Book { out: str = "", n: u64 = 0 }
+
+/// Adds a block and gives its id. `inside` lists its children, which have to be there already.
+priv fn Book.add(mut b: Book, id: str, kind: str, up: str, table: str, props: str, format: str, inside: [str]) {
+    if b.out != "" { b.out.push(",") }
+    b.n += 1
+    let made = 1797800000000 + b.n * 60000
+    b.out.push("\"$id\":{\"value\":{\"id\":\"$id\",\"version\":1,\"type\":\"$kind\",\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"$up\",\"parent_table\":\"$table\",\"properties\":$props,\"format\":{$format},\"content\":${std.json.encode(inside.to_vec())},\"created_time\":$made,\"last_edited_time\":1797900000000,\"created_by_id\":\"u1\",\"last_edited_by_id\":\"u1\"}}")
+}
+priv fn Book.page(mut b: Book, id: str, name: str, icon: str, inside: [str]) { b.add(id, "page", "s", "space", "{\"title\":[[\"$name\"]]}", "\"page_icon\":\"$icon\"", inside) }
+/// A line of a page: what it is, its text, and what else its format says.
+priv fn Book.line(mut b: Book, id: str, kind: str, up: str, text: str, format: str) { b.add(id, kind, up, "block", "{\"title\":$text}", format, []) }
+priv fn Book.task(mut b: Book, id: str, name: str, icon: str, state: str, kind: str, day: str, who: str) {
+    b.add(id, "page", DB, "collection", "{\"title\":[[\"$name\"]],\"st\":[[\"$state\"]],\"ki\":[[\"$kind\"]],\"da\":[[\"‣\",[[\"d\",{\"type\":\"date\",\"start_date\":\"$day\"}]]]],\"pe\":[[\"‣\",[[\"u\",\"$who\"]]]]}", if icon == "" { "" } else { "\"page_icon\":\"$icon\"" }, [])
+}
+
+priv fn answer() -> str {
+    let k = Book {}
+    k.page(HOME, "Garden studio", "🌿", ["h1", "h2", "h3", "hc", "h9"])
+    k.line("h1", "text", HOME, "[[\"Turning the old shed into a place to work. \"],[\"Open by April.\",[[\"b\"]]]]", "")
+    k.line("h2", "callout", HOME, "[[\"The glazing arrives on the 14th. \"],[\"Someone has to be home before nine.\",[[\"i\"]]]]", "\"page_icon\":\"🪟\",\"block_color\":\"teal_background\"")
+    k.line("h3", "sub_header", HOME, "[[\"This week\"]]", "")
+    k.add("hc", "column_list", HOME, "block", "{}", "", ["ha", "hb"])
+    k.add("ha", "column", "hc", "block", "{}", "\"column_ratio\":0.5", ["a1", "a2", "a3", "a4"])
+    k.add("a1", "to_do", "ha", "block", "{\"title\":[[\"Order the oak boards\"]],\"checked\":[[\"Yes\"]]}", "", [])
+    k.add("a2", "to_do", "ha", "block", "{\"title\":[[\"Paint samples on the north wall\"]],\"checked\":[[\"Yes\"]]}", "", [])
+    k.line("a3", "to_do", "ha", "[[\"Ring the electrician about sockets\"]]", "")
+    k.line("a4", "to_do", "ha", "[[\"Measure for the long desk\"]]", "")
+    k.add("hb", "column", "hc", "block", "{}", "\"column_ratio\":0.5", ["b1", "b2"])
+    k.line("b1", "quote", "hb", "[[\"Leave room for a chair by the window. You will want it more than a second shelf.\"]]", "")
+    k.line("b2", "text", "hb", "[[\"From Bo’s notes\"]]", "\"block_color\":\"gray\"")
+    k.add("h9", "collection_view", HOME, "block", "{}", "", [])
+    k.out = k.out.replace("\"id\":\"h9\",", "\"id\":\"h9\",\"collection_id\":\"$DB\",\"view_ids\":[\"v3\"],")
+    k.page("p3", "Recipes", "🍋", [])
+    k.page("p4", "Reading list", "📚", [])
+    k.page("p5", "Lisbon in April", "🚋", [])
+    k.page("p6", "Letters", "✉️", [])
+    k.page("p7", "Running", "👟", [])
+    k.add(PLAN, "collection_view_page", "s", "space", "{}", "", [])
+    k.out = k.out.replace("\"id\":\"$PLAN\",", "\"id\":\"$PLAN\",\"collection_id\":\"$DB\",\"view_ids\":[\"v1\",\"v2\"],")
+    k.task("t1", "Oak boards", "🪵", "Done", "Materials", "2027-01-08", "u1")
+    k.task("t2", "Clear the shed", "", "Done", "Building", "2027-01-04", "u2")
+    k.task("t3", "Glazing", "🪟", "In progress", "Materials", "2027-01-14", "u1")
+    k.task("t4", "Insulate the roof", "", "In progress", "Building", "2027-01-20", "u2")
+    k.task("t5", "Sockets and lights", "💡", "In progress", "Electrics", "2027-01-22", "u2")
+    k.task("t6", "Long desk", "🪑", "Not started", "Furniture", "2027-02-10", "u1")
+    k.task("t7", "Limewash the walls", "🎨", "Not started", "Building", "2027-02-03", "u1")
+    k.task("t8", "Path from the house", "", "Not started", "Garden", "2027-03-01", "u2")
+    let schema = "{\"title\":{\"name\":\"Task\",\"type\":\"title\"},\"st\":{\"name\":\"Status\",\"type\":\"status\",\"defaultOption\":\"Not started\",\"options\":[{\"id\":\"a\",\"value\":\"Not started\"},{\"id\":\"b\",\"color\":\"blue\",\"value\":\"In progress\"},{\"id\":\"c\",\"color\":\"green\",\"value\":\"Done\"}],\"groups\":[{\"id\":\"g1\",\"name\":\"To-do\",\"color\":\"gray\",\"optionIds\":[\"a\"]},{\"id\":\"g2\",\"name\":\"In progress\",\"color\":\"blue\",\"optionIds\":[\"b\"]},{\"id\":\"g3\",\"name\":\"Complete\",\"color\":\"green\",\"optionIds\":[\"c\"]}]},\"ki\":{\"name\":\"Kind\",\"type\":\"select\",\"options\":[{\"id\":\"k1\",\"color\":\"brown\",\"value\":\"Materials\"},{\"id\":\"k2\",\"color\":\"orange\",\"value\":\"Building\"},{\"id\":\"k3\",\"color\":\"yellow\",\"value\":\"Electrics\"},{\"id\":\"k4\",\"color\":\"purple\",\"value\":\"Furniture\"},{\"id\":\"k5\",\"color\":\"green\",\"value\":\"Garden\"}]},\"da\":{\"name\":\"Due\",\"type\":\"date\",\"date_format\":\"MMM d\"},\"pe\":{\"name\":\"Who\",\"type\":\"person\"}}"
+    let shown = "[{\"property\":\"title\",\"visible\":true,\"width\":240},{\"property\":\"st\",\"visible\":true,\"width\":140},{\"property\":\"ki\",\"visible\":true,\"width\":130},{\"property\":\"da\",\"visible\":true,\"width\":110},{\"property\":\"pe\",\"visible\":true,\"width\":140}]"
+    let cards = "[{\"property\":\"title\",\"visible\":true},{\"property\":\"ki\",\"visible\":true},{\"property\":\"da\",\"visible\":true},{\"property\":\"pe\",\"visible\":true}]"
+    let lanes = "\"board_columns_by\":{\"property\":\"st\",\"type\":\"status\",\"groupBy\":\"option\",\"sort\":{\"type\":\"manual\"}},\"board_columns\":[{\"property\":\"st\",\"value\":{\"type\":\"status\",\"value\":{\"type\":\"option\",\"value\":\"Not started\"}}},{\"property\":\"st\",\"value\":{\"type\":\"status\",\"value\":{\"type\":\"option\",\"value\":\"In progress\"}}},{\"property\":\"st\",\"value\":{\"type\":\"status\",\"value\":{\"type\":\"option\",\"value\":\"Done\"}}}]"
+    let views = "\"v1\":{\"value\":{\"id\":\"v1\",\"version\":1,\"alive\":true,\"space_id\":\"s\",\"type\":\"board\",\"name\":\"Board\",\"parent_id\":\"$PLAN\",\"format\":{\"board_properties\":$cards,$lanes}}},\"v2\":{\"value\":{\"id\":\"v2\",\"version\":1,\"alive\":true,\"space_id\":\"s\",\"type\":\"table\",\"name\":\"All\",\"parent_id\":\"$PLAN\",\"format\":{\"table_properties\":$shown}}},\"v3\":{\"value\":{\"id\":\"v3\",\"version\":1,\"alive\":true,\"space_id\":\"s\",\"type\":\"table\",\"parent_id\":\"h9\",\"format\":{\"table_properties\":$shown}}}"
+    "{\"recordMap\":{\"block\":{${k.out}},\"collection\":{\"$DB\":{\"value\":{\"id\":\"$DB\",\"version\":1,\"alive\":true,\"space_id\":\"s\",\"parent_id\":\"$PLAN\",\"parent_table\":\"block\",\"name\":[[\"Studio plan\"]],\"icon\":\"📐\",\"schema\":$schema}}},\"collection_view\":{$views},\"notion_user\":{\"u1\":{\"value\":{\"id\":\"u1\",\"name\":\"Ann Lee\",\"version\":1}},\"u2\":{\"value\":{\"id\":\"u2\",\"name\":\"Bo Park\",\"version\":1}}}}}"
+}
+
+/// `tour` opens the page and `tour board` the database.
+pub fn stage(mut s: potion.app.State, scene: str) needs { potion.mac.Mac, potion.layout.Metrics, std.sys.Fs } {
+    s.net.local = ""
+    s.net.over = potion.notion.Over { now: s.now }
+    s.net.user = "u1"
+    s.net.spaces = ["s"]
+    s.net.names = ["Juniper"]
+    s.net.icons = ["🌲"]
+    s.net.stars = [HOME, PLAN]
+    s.net.order = [HOME, PLAN, "p3", "p4", "p5", "p6", "p7"]
+    s.signed_in = true
+    let _ = s.net.over.absorb(answer())
+    let _ = potion.sync.fresh_items(mut s)
+    s.list()
+    let to = if scene == "tour board" { "n${DB.replace("-", "")}" } else { potion.sync.page_of(mut s, HOME) }
+    s.show(to)
+    s.arrange()
+}

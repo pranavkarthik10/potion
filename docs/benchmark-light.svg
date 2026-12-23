@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="276" viewBox="0 0 800 276" role="img" font-family="-apple-system,BlinkMacSystemFont,system-ui,&quot;Segoe UI&quot;,sans-serif">
+<title>Potion compared with Notion: launch 0.34 s against 2.5 s; memory 266 MB against 1,445 MB; app size 7 MB against 489 MB</title>
+<text x="0" y="41" font-size="22" font-weight="600" letter-spacing="-.3" fill="#191919">7× faster</text>
+<text x="0" y="63" font-size="13" fill="#666666"><tspan fill="#191919">Launch</tspan>, until the page is filled in</text>
+<text x="298" y="37" font-size="13" text-anchor="end" fill="#191919">Potion</text>
+<path d="M310 26h49.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-49.0z" fill="#257de0"/>
+<text x="372.0" y="37" font-size="13" font-weight="600" fill="#191919">0.34 s</text>
+<text x="298" y="63" font-size="13" text-anchor="end" fill="#666666">Notion</text>
+<path d="M310 52h386.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-386.0z" fill="#c2c2c2"/>
+<text x="709.0" y="63" font-size="13" font-weight="400" fill="#666666">2.5 s</text>
+<rect y="92" width="800" height="1" fill="#e7e7e7"/>
+<text x="0" y="133" font-size="22" font-weight="600" letter-spacing="-.3" fill="#191919">5× less</text>
+<text x="0" y="155" font-size="13" fill="#666666"><tspan fill="#191919">Memory</tspan>, settled, all processes</text>
+<text x="298" y="129" font-size="13" text-anchor="end" fill="#191919">Potion</text>
+<path d="M310 118h67.8a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-67.8z" fill="#257de0"/>
+<text x="390.8" y="129" font-size="13" font-weight="600" fill="#191919">266 MB</text>
+<text x="298" y="155" font-size="13" text-anchor="end" fill="#666666">Notion</text>
+<path d="M310 144h386.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-386.0z" fill="#c2c2c2"/>
+<text x="709.0" y="155" font-size="13" font-weight="400" fill="#666666">1,445 MB</text>
+<rect y="184" width="800" height="1" fill="#e7e7e7"/>
+<text x="0" y="225" font-size="22" font-weight="600" letter-spacing="-.3" fill="#191919">70× smaller</text>
+<text x="0" y="247" font-size="13" fill="#666666"><tspan fill="#191919">App size</tspan>, on disk</text>
+<text x="298" y="221" font-size="13" text-anchor="end" fill="#191919">Potion</text>
+<path d="M310 210h1.6a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-1.6z" fill="#257de0"/>
+<text x="324.6" y="221" font-size="13" font-weight="600" fill="#191919">7 MB</text>
+<text x="298" y="247" font-size="13" text-anchor="end" fill="#666666">Notion</text>
+<path d="M310 236h386.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-386.0z" fill="#c2c2c2"/>
+<text x="709.0" y="247" font-size="13" font-weight="400" fill="#666666">489 MB</text>
+</svg>
