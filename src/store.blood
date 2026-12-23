@@ -381,6 +381,8 @@ pub fn Library.nested(l: Library, i: u64) -> bool {
     let m = l.notes[i]
     if m.parent == "" || m.parent == m.id { return false }
     let .Some(p) = l.index(m.parent) else { return false }
+    // A row of a database in Notion is always in it, also before anything is written on its page.
+    if m.notion && l.notes[p].table && !l.notes[p].trashed { return true }
     !l.notes[p].trashed && l.notes[p].links.contains(m.id)
 }
 

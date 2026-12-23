@@ -387,6 +387,9 @@ priv fn State.settle(mut s: State) {
     s.list()
 }
 
+/// Notices edits at once, for tests.
+pub fn State.settle_now(mut s: State) { s.settle() }
+
 /// Writes the open note if it has changed. On failure it stays unsaved, says so, and is tried again.
 pub fn State.save(mut s: State) -> bool needs { std.sys.Fs } {
     if !s.dirty { return true }
@@ -844,8 +847,7 @@ priv fn State.note_command(mut s: State, id: i32, on: str) needs { potion.layout
     }
 }
 
-pub fn State.undo(mut s: State, back: bool) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
-    if !s.is_table() && potion.base.undo(mut s, back) { s.arrange(); return }
+pub fn State.undo(mut s: State, back: bool) needs { potion.mac.Mac } {
     let did = if s.is_table() { if back { s.desk.undo_once() } else { s.desk.redo_once() } } else { if back { s.ed.undo_once() } else { s.ed.redo_once() } }
     if !did { potion.mac.Mac.beep() }
     potion.grid.keep_inside(mut s)
@@ -909,6 +911,8 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
             }
         }
         _ => {
+            // A property can be put back also while the rest of its page is on its way.
+            if (id == potion.cmd.UNDO || id == potion.cmd.REDO) && !s.is_table() && potion.base.undo(mut s, id == potion.cmd.UNDO) { s.arrange(); return }
             if s.open == "" || (s.frozen() && id != potion.cmd.COPY && id != potion.cmd.ALL) { potion.mac.Mac.beep(); return }
             if s.is_table() { potion.grid.run(mut s, id, mut c) } else { s.run_text(id, mut c) }
         }

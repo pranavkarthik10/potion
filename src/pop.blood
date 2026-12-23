@@ -51,7 +51,7 @@ pub fn Pop.waits(p: Pop) -> bool { p.want is .Pages | .People }
 pub fn Pop.w(p: Pop) -> f32 { match p.want { .Pages => 330.0, .People => 270.0, .Formula => 440.0, .Day => 248.0, .Format | .Relate | .RollOf => 270.0, _ => 250.0 } }
 pub fn Pop.head_h(p: Pop) -> f32 { if p.ask != "" { FIELD } else { EDGE } }
 pub fn Pop.all_h(p: Pop) -> f32 { let h: f32 = 0.0; for l in p.lines { h += l.h() }; h }
-pub fn Pop.list_h(p: Pop) -> f32 { std.num.min(p.all_h(), LIST) }
+pub fn Pop.list_h(p: Pop) -> f32 { std.num.min(p.all_h(), if p.want is .Column { 470.0 } else { LIST }) }
 pub fn Pop.h(p: Pop) -> f32 { if p.want is .Day { p.cal_h() } else { p.head_h() + p.list_h() + EDGE } }
 
 /// Where it goes: under what it hangs from, or above when there is no room.

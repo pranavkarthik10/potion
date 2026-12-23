@@ -1,0 +1,152 @@
+/// Plays clicks and keys from a script on the sample database or on records from a file, the way a
+/// person would make them. The tests use it, and it can print what would be sent to Notion.
+namespace potion.drive
+
+priv fn event(move kind: ui.InputKind, x: f32, y: f32, mods: ui.Mods) -> ui.InputEvent {
+    ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, 832.0, 668.0), mods, time_ns: 0 }
+}
+
+priv fn send(mut s: potion.app.State, move m: potion.app.Msg) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.app.on(mut s, move m, mut c)
+}
+
+priv fn click(mut s: potion.app.State, x: f32, y: f32) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    send(mut s, .Body { ev: event(.Down { button: .Left, clicks: 1 }, x, y, ui.Mods {}) })
+    send(mut s, .Body { ev: event(.Up { button: .Left }, x, y, ui.Mods {}) })
+}
+
+priv fn number(t: str) -> u64 { let n: Option<u64> = try std.text.parse_u64(t); n ?? 0 }
+
+/// The table that is being worked on: the open one, or the one the open page is a row of.
+pub fn table(s: potion.app.State) -> potion.table.Table { potion.base.of(s, if s.is_table() { s.open.clone() } else { s.panel.db.clone() }) ?? potion.table.Table {} }
+
+/// A column by its name.
+pub fn col(s: potion.app.State, name: str) -> u64 { table(s).columns.find_index({ c => c.name == name || c.id == name }) ?? 999 }
+
+/// Does one step. Returns what went wrong, or nothing.
+/// `cell 0 Tags`, `col Tags`, `add`, `sum Cost`, `row 0`, `prop Tags`, `name Tags`, `line Travel`, `more Travel`, `day 14`, `time`, `end`, `clear`, `type words`, `key Enter`, `undo`, `redo`, `back`, `save`
+pub fn step(mut s: potion.app.State, told: str) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let gap = (try told.find(" ")).ok() ?? told.len()
+    let what = told[..gap].clone()
+    let rest: str = if gap < told.len() { told[gap + 1..].clone() } else { "" }
+    match what {
+        "cell" => {
+            let cut = (try rest.find(" ")).ok() ?? rest.len()
+            let k = col(s, rest[std.num.min(cut + 1, rest.len())..].clone())
+            if k == 999 { return "no column in: $told" }
+            s.cell = (number(rest[..cut]), k)
+            s.mark = s.cell
+            send(mut s, .Body { ev: event(.Key { key: .Enter, repeat: false }, 0.0, 0.0, ui.Mods {}) })
+        }
+        "col" => {
+            let k = col(s, rest)
+            if k == 999 { return "no column: $told" }
+            s.cell = (0, k)
+            s.mark = s.cell
+            potion.grid.show_cell(mut s)
+            click(mut s, potion.grid.col_x(s, k) + 12.0, 10.0)
+        }
+        "add" => { s.sx = 1.0e6; s.arrange(); click(mut s, potion.grid.col_x(s, s.desk.t.columns.len()) + 12.0, 10.0) }
+        "sum" => {
+            let k = col(s, rest)
+            if k == 999 { return "no column: $told" }
+            s.cell = (0, k)
+            potion.grid.show_cell(mut s)
+            click(mut s, potion.grid.col_x(s, k) + 12.0, potion.grid.row_y(s, s.desk.t.rows.len() + 1) + 10.0)
+        }
+        "row" => { let c = ui.Cmds.new<potion.app.Msg>(); s.open_row(number(rest), mut c); s.arrange() }
+        "show" => { s.show(rest); s.arrange() }
+        "back" => send(mut s, .Cmd { id: potion.cmd.BACK })
+        "prop" | "name" => {
+            let k = col(s, rest)
+            let .Some(i) = s.panel.props.find_index({ p => p.c == k }) else { return "not on the page: $told" }
+            let (cx, _w) = s.column()
+            s.scroll = 0.0
+            click(mut s, cx + (if what == "prop" { potion.panel.NAME + 40.0 } else { 40.0 }), potion.panel.top(s) + s.panel.props[i].y + 12.0)
+        }
+        "more-props" => { let (cx, _w) = s.column(); let y: f32 = 4.0; for p in s.panel.props { y = p.y + p.h }; click(mut s, cx + 40.0, potion.panel.top(s) + y + 12.0) }
+        "line" | "more" => {
+            let .Some(p) = std.mem.take(mut s.pop) else { return "nothing is open: $told" }
+            let .Some(i) = p.lines.find_index({ l => l.live() && l.name == rest }) else { s.pop = .Some(move p); return "no line: $told" }
+            let y: f32 = 0.0
+            for k in 0..i { y += p.lines[k].h() }
+            p.top = potion.app.clamp(y - 40.0, p.all_h() - p.list_h())
+            let at = p.head_h() + y - p.top + 10.0
+            let x = if what == "more" { p.w() - 20.0 } else { 40.0f32 }
+            s.pop = .Some(move p)
+            send(mut s, .Pop { ev: event(.Down { button: .Left, clicks: 1 }, x, at, ui.Mods {}) })
+        }
+        "day" | "time" | "end" | "clear" | "box" => {
+            let .Some(p) = s.pop else { return "no calendar: $told" }
+            let x: f32 = 40.0
+            let y = p.foot_y() + (if what == "end" { 12.0 } else if what == "time" { 42.0 } else { 72.0f32 })
+            if what == "box" { if p.box_at(number(rest)) is .Some(b) { x = b.x + 20.0; y = b.y + 10.0 } else { return "no box: $told" } }
+            if what == "day" {
+                let found = false
+                for n in 0..42u64 { if p.cal.day(n) == rest { found = true; x = 20.0 + (n % 7).to_f32() * potion.pop.DAY; y = p.grid_y() + (n / 7).to_f32() * potion.pop.ROWS + 10.0; break } }
+                if !found { return "not on show: $told" }
+            }
+            send(mut s, .Pop { ev: event(.Down { button: .Left, clicks: 1 }, x, y, ui.Mods {}) })
+        }
+        "type" => send(mut s, .Body { ev: event(.Text { text: rest.clone() }, 0.0, 0.0, ui.Mods {}) })
+        "key" => {
+            let key: ui.KeyIn = match rest { "Enter" => .Enter, "Tab" => .Tab, "Escape" => .Escape, "Down" => .Down, "Up" => .Up, "Left" => .Left, "Right" => .Right, "Backspace" => .Backspace, _ => return "no key: $told" }
+            send(mut s, .Body { ev: event(.Key { key, repeat: false }, 0.0, 0.0, ui.Mods {}) })
+        }
+        "wipe" => { if s.edit is .Some(e) { s.edit = .Some(potion.app.Edit { at: e.at, f: potion.field.Field.new("") }) }; if std.mem.take(mut s.pop) is .Some(p) { p.f = potion.field.Field.new(""); s.pop = .Some(move p) } }
+        "undo" => send(mut s, .Cmd { id: potion.cmd.UNDO })
+        "redo" => send(mut s, .Cmd { id: potion.cmd.REDO })
+        "save" => { s.settle_now(); let _ = s.save() }
+        _ => return "what is: $told"
+    }
+    ""
+}
+
+/// Plays a script, one step on each line, on the records in a file. Returns each save as one line of JSON, or what went wrong.
+pub fn script(mut s: potion.app.State, answer: str, open: str, steps: str) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    s.now = potion.when.now()
+    s.net.over = potion.notion.Over { now: s.now }
+    s.signed_in = true
+    s.typing = true
+    let _ = s.net.over.absorb(answer)
+    let _ = potion.sync.fresh_items(mut s)
+    s.list()
+    s.show(potion.notion.note_id(open))
+    if s.open == "" { return "could not open $open" }
+    for one in steps.split("\n") {
+        if one.trim() == "" { continue }
+        let bad = step(mut s, one)
+        if bad != "" { return "$bad ${s.notice}" }
+    }
+    s.settle_now()
+    let _ = s.save()
+    s.net.unsent()
+}
+
+/// A Mac that says yes to every question.
+pub layer Agrees: potion.mac.Mac {
+    fn start(_menus: str) -> i32 { -1 }
+    fn next() -> i32 { 0 }
+    fn dark() -> bool { false }
+    fn menu(_spec: str, _x: f32, _y: f32) -> i32 { 0 }
+    fn ask(_title: str, _note: str, _value: str, _ok: str) -> Option<str> { .None }
+    fn confirm(_title: str, _note: str, _ok: str) -> bool { true }
+    fn date(_value: str) -> potion.mac.DatePick { .Keep }
+    fn save_to(_name: str) -> Option<str> { .None }
+    fn open_url(_url: str) -> bool { false }
+    fn reveal(_path: str) {}
+    fn copy(_text: str) {}
+    fn paste() -> Option<str> { .None }
+    fn beep() {}
+    fn trace(_label: str) {}
+    fn title_bar(_clicks: u32) {}
+    fn query(_path: str, _sql: str) -> potion.mac.Rows { .Missing }
+    fn notion_ready() -> bool { false }
+    fn notion_sign_in() {}
+    fn notion_sign_out() {}
+    fn notion_post(_name: str, _body: str, _tag: str) -> bool { false }
+    fn notion_reply() -> Option<str> { .None }
+    fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
+    fn pic_next() -> Option<potion.mac.Pic> { .None }
+}

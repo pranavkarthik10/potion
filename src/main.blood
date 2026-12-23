@@ -26,6 +26,18 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
         s.lib.root = home.clone()
         potion.sync.wake(mut s)
     }
+    // `--snap ops:RECORDS,PAGE,STEPS OUT` plays steps on records from a file and writes what would be sent to Notion.
+    if snap && args[1].starts_with("ops:") {
+        let parts: Vec<str> = []
+        let told: str = args[1][4..].clone()
+        for one in told.split(",") { parts.push(one.clone()) }
+        let answer: Option<str> = try std.sys.Fs.read_text(parts[0])
+        let steps: Option<str> = try std.sys.Fs.read_text(parts[2])
+        s.net.user = std.sys.Env.var_non_empty("POTION_USER") ?? "u1"
+        let said = provide { std.sys.MemFs, potion.drive.Agrees, potion.layout.Metrics.Fixed } { potion.drive.script(mut s, answer ?? "", parts[1], steps ?? "") }
+        let _ = try std.sys.Fs.write_atomic(args[2], said)
+        return 0
+    }
     // `--snap page:!quiet x` only says what saving everything untouched would send, which must be nothing.
     if snap && args[1] == "page:!quiet" {
         s.net.local = own.clone()

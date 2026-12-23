@@ -1,0 +1,132 @@
+/// Editing properties the way a person does, on the sample database: what each cell says after, and what goes to Notion.
+namespace potion.pop_tests
+
+priv fn begin() -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.app.State { now: potion.when.now(), typing: true }
+    potion.sample.begin(mut s)
+    s
+}
+
+/// Plays steps parted by `;`.
+priv fn play(mut s: potion.app.State, steps: str) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    for one in steps.split("; ") { let bad = potion.drive.step(mut s, one); if bad != "" { return bad } }
+    ""
+}
+
+priv fn says(s: potion.app.State, r: u64, name: str) -> str { let k = potion.drive.col(s, name); potion.drive.table(s).rows[r].cells[k].clone() }
+priv fn raw(s: potion.app.State, r: u64, name: str) -> str { let t = potion.drive.table(s); let k = potion.drive.col(s, name); potion.props.value(t.columns[k], t.rows[r], k) }
+
+test "choices: several, new ones, renamed, recoloured and deleted" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        assert play(mut s, "cell 1 Tags; line Travel; type Fam; key Enter; key Escape") == ""
+        assert says(s, 1, "Tags") == "Money, Travel, Family"
+        assert raw(s, 1, "Tags") == "[[\"Money,Travel,Family\"]]"
+        assert play(mut s, "cell 1 Tags; key Backspace; type Home; key Enter; key Escape") == ""
+        assert says(s, 1, "Tags") == "Money, Travel, Home"
+        assert play(mut s, "cell 0 Tags; more Travel; wipe; type Trips; line Red; key Escape") == ""
+        assert says(s, 0, "Tags") == "Trips, Money, Family" && says(s, 1, "Tags") == "Money, Trips, Home"
+        let t = potion.drive.table(s)
+        assert t.columns[potion.drive.col(s, "Tags")].options[0].tint == "red"
+        assert play(mut s, "cell 0 Tags; more Money; line Delete; key Escape") == ""
+        assert says(s, 0, "Tags") == "Trips, Family" && says(s, 1, "Tags") == "Trips, Home"
+        // One pick is one step of Undo.
+        assert play(mut s, "undo") == ""
+        assert says(s, 0, "Tags") == "Trips, Money, Family"
+    }
+}
+
+test "a status by group, one choice, and a tick" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        assert raw(s, 2, "Status") == "[]" || raw(s, 2, "Status") == "null"
+        assert play(mut s, "cell 2 Status; line Done; cell 2 Priority; line High; cell 1 Paid") == ""
+        assert says(s, 2, "Status") == "Done" && says(s, 2, "Priority") == "High" && says(s, 1, "Paid") == "1" && s.pop is .None
+        assert play(mut s, "cell 2 Status; more Done; line In progress; key Escape") == ""
+        let t = potion.drive.table(s)
+        let k = potion.drive.col(s, "Status")
+        assert t.columns[k].face.groups[1].has.contains("c") && !t.columns[k].face.groups[2].has.contains("c")
+        // Picking the same one again takes it away.
+        assert play(mut s, "cell 2 Priority; line High") == ""
+        assert says(s, 2, "Priority") == ""
+    }
+}
+
+test "dates: picked, typed, with a time and an end, and cleared" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        assert play(mut s, "cell 1 When; day 2027-01-14") == ""
+        assert says(s, 1, "When") == "2027-01-14"
+        assert play(mut s, "time; type 9:30 pm; key Enter") == ""
+        assert says(s, 1, "When") == "2027-01-14T21:30"
+        assert play(mut s, "cell 1 When; end; day 2027-01-20") == ""
+        assert says(s, 1, "When") == "2027-01-14T21:30/2027-01-20T22:30"
+        // Before the start, the two change places.
+        assert play(mut s, "box 2; day 2027-01-02; key Escape") == ""
+        assert s.pop is .None && says(s, 1, "When").starts_with("2027-01-02")
+        assert play(mut s, "cell 1 When; clear") == ""
+        assert says(s, 1, "When") == "" && s.pop is .None
+        assert play(mut s, "cell 2 When; type Dec 24, 2026; key Enter") == ""
+        assert says(s, 2, "When") == "2026-12-24"
+    }
+}
+
+test "people and pages, and the other side of a relation" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        assert play(mut s, "cell 2 Who; type bo; key Enter; line Ann Lee; key Escape") == ""
+        assert says(s, 2, "Who") == "Bo Park, Ann Lee"
+        assert raw(s, 2, "Who") == "[[\"‣\",[[\"u\",\"u2\"]]],[\",\"],[\"‣\",[[\"u\",\"u1\"]]]]"
+        assert play(mut s, "cell 2 Project; line Lisbon trip; key Escape; save") == ""
+        assert says(s, 2, "Project") == "Lisbon trip"
+        assert says(s, 2, "Budget") == "1200"
+        assert play(mut s, "cell 2 Project; line Lisbon trip; key Escape; save") == ""
+        assert says(s, 2, "Project") == "" && raw(s, 2, "Project") == "null"
+        // Typing can't make a page or a person out of words.
+        assert play(mut s, "cell 2 Project; type nobody; key Enter; key Escape") == ""
+        assert says(s, 2, "Project") == ""
+    }
+}
+
+test "a row's page shows and changes the same values as the table" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        assert play(mut s, "row 2") == ""
+        assert !s.is_table() && s.panel.is_on() && s.panel.r == 2
+        assert play(mut s, "prop Tags; line Money; key Escape; prop Cost; type 1,200.5; key Enter; prop Paid; prop Email; type a@b.c; key Tab; type 555; key Enter") == ""
+        assert says(s, 2, "Tags") == "Money" && says(s, 2, "Cost") == "1200.5" && says(s, 2, "Paid") == "1" && says(s, 2, "Email") == "a@b.c" && says(s, 2, "Phone") == "555"
+        assert says(s, 2, "Double") == "2401"
+        assert s.net.out.len() == 5
+        // Undo takes back the last of them, and Redo brings it again.
+        assert play(mut s, "undo") == "" && says(s, 2, "Phone") == ""
+        assert play(mut s, "undo") == "" && says(s, 2, "Email") == ""
+        assert play(mut s, "redo") == "" && says(s, 2, "Email") == "a@b.c"
+        assert play(mut s, "back") == ""
+        assert s.is_table() && says(s, 2, "Tags") == "Money" && says(s, 2, "Email") == "a@b.c"
+        // A name changed in the table is the page's name too.
+        assert play(mut s, "cell 2 Task; wipe; type Short; key Enter; save; row 2") == ""
+        assert s.ed.title() == "Short"
+    }
+}
+
+test "columns: made, turned into another type, copied, hidden, moved and deleted" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.drive.Agrees, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        let n = s.desk.t.columns.len()
+        assert play(mut s, "add; line Email; wipe; type Second mail; key Enter") == ""
+        assert s.desk.t.columns.len() == n + 1 && s.desk.t.columns[n].name == "Second mail" && s.desk.t.columns[n].wire == "email"
+        assert play(mut s, "col Notes; line Type; line Select") == ""
+        assert s.desk.t.columns[potion.drive.col(s, "Notes")].wire == "select" && says(s, 2, "Notes") != ""
+        assert play(mut s, "key Escape; col Cost; line Number format; line Euro; line Decimal places; line 0; key Escape") == ""
+        let k = potion.drive.col(s, "Cost")
+        assert potion.props.shown(s.desk.t.columns[k], "480", s.now) == "€480"
+        assert play(mut s, "col Tags; line Duplicate property; col Tags 1; line Delete property; col Files; line Hide in view") == ""
+        assert potion.drive.col(s, "Tags 1") == 999 && s.desk.t.columns[potion.drive.col(s, "Files")].hidden
+        assert play(mut s, "add; line Files; sum Progress; line Average") == ""
+        assert !s.desk.t.columns[potion.drive.col(s, "Files")].hidden && s.sums[potion.drive.col(s, "Progress")] == "42.5%"
+        assert play(mut s, "add; line Formula; type prop(\"Cost\") + 1; key Enter; key Escape; save") == ""
+        assert says(s, 0, "Formula") == "481"
+        assert play(mut s, "add; line Rollup; line Project; line Cost; line Max; key Escape; save") == ""
+        assert says(s, 0, "Rollup") == "8450.5"
+    }
+}

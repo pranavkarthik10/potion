@@ -52,6 +52,17 @@ pub struct Net {
     pub quit_at: i64 = 0
 }
 
+/// Everything still to be sent, each save as a line: its workspace and its operations.
+pub fn Net.unsent(n: Net) -> str {
+    let out: str = ""
+    for t in n.out {
+        let ops: str = ""
+        for o in t.ops { if ops != "" { ops.push(",") }; ops.push(o) }
+        out.push("{\"space\":${q(t.space)},\"ops\":[$ops]}\n")
+    }
+    out
+}
+
 priv const SECOND: i64 = 1_000_000_000
 /// How often the open page is read again, in case the Notion app isn't running to hear of changes.
 priv const LOOK_AGAIN: i64 = 10
