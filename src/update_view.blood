@@ -1,0 +1,41 @@
+/// The card that says there is a newer Potion.
+namespace potion.view
+
+priv fn update_notice(s: potion.app.State, p: Pen, mut v: ui.View<potion.app.Msg>) {
+    let u = s.around.update
+    if !u.shown { return }
+    let .Some(rel) = u.found else { return }
+    let w: f32 = 330.0
+    v.col("update", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 20.0, bottom: 20.0 } }) { mut v =>
+        let st = v.style(ui.Style { overlay: true, bg: .Some(p.ink.card), radius: 11.0, border_w: 1.0, border: .Some(p.ink.rule), shadow_blur: 28.0, shadow_dy: 8.0, shadow_alpha: if p.dark { 0.35 } else { 0.18 } })
+        v.col("card", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, style: st, pad: ui.Insets { left: 16.0, top: 13.0, right: 14.0, bottom: 14.0 } }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, h: .Fixed(24.0), align: .Center }) { mut v =>
+                label(mut v, "t", "Potion ${rel.version} is available", .Fill, p.ink.text, 14.0, ui.FACE_SEMIBOLD)
+                let xst = v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.ink.hover), pressed_bg: .Some(p.ink.well) })
+                v.row("x", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: xst }) { mut v =>
+                    v.on_click(.Cmd { id: potion.cmd.UPDATE_LATER })
+                    v.describe(0, "Not Now")
+                    v.system_symbol("i", "xmark", 14.0, 10.5, 2, ui.IconTint.Color { color: p.ink.soft })
+                }
+                hint(mut v, "Not Now", 0)
+            }
+            label(mut v, "have", "You have ${potion.update.version(s)}.", .Fill, p.ink.soft, 12.5, ui.FACE_REGULAR)
+            if rel.notes != "" {
+                let nst = v.style(ui.Style { bg: .Some(p.ink.well), radius: 7.0 })
+                v.col("notes", ui.Box { w: .Fill, h: .Hug, style: nst, pad: ui.Insets { left: 10.0, top: 8.0, right: 10.0, bottom: 8.0 } }) { mut v =>
+                    label(mut v, "n", rel.notes, .Fill, p.ink.text, 12.5, ui.FACE_REGULAR)
+                }
+            }
+            v.row("foot", ui.Box { w: .Fill, h: .Fixed(30.0), align: .Center, gap: 8.0 }) { mut v =>
+                let on = v.style(ui.Style { radius: 7.0, bg: .Some(p.ink.accent), hover_bg: .Some(p.ink.accent.with_alpha(0.88)) })
+                v.row("go", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, style: on, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.on_click(.Cmd { id: potion.cmd.UPDATE_GET })
+                    v.describe(0, "Download…")
+                    label(mut v, "t", "Download…", .Hug, p.ink.on_accent, 13.0, ui.FACE_MEDIUM)
+                }
+                hand(mut v)
+                word_button(mut v, p, "later", "Skip This Version", potion.cmd.UPDATE_DISMISS)
+            }
+        }
+    }
+}

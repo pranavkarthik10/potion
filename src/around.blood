@@ -35,6 +35,7 @@ pub struct Around {
     pub prefs: Option<potion.settings.Panel> = .None
     pub kept: potion.settings.Kept = potion.settings.Kept {}
     pub grab: potion.capture.Capture = potion.capture.Capture {}
+    pub update: potion.update.Updates = potion.update.Updates {}
     pub folk: potion.people.Folk = potion.people.Folk {}
     pub lately: potion.bin.Lately = potion.bin.Lately {}
     pub page: potion.page.Pages = potion.page.Pages {}
@@ -403,6 +404,7 @@ pub fn stage(mut s: potion.app.State, told: str, mut c: ui.Cmds<potion.app.Msg>)
         s.arrange()
     }
     if what == "prefs" { potion.settings.stage(mut s, more, mut c) }
+    if what == "update" { potion.update.stage(mut s) }
     if what == "bin" {
         // Any pages do for a picture of the Trash.
         potion.bin.open(mut s, mut c)

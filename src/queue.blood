@@ -110,7 +110,7 @@ pub fn part(mut s: potion.app.State) -> bool needs { potion.layout.Metrics, poti
     let n = Net { maker: s.net.maker.clone(), local: s.net.local.clone(), sealed: s.net.sealed, mute: s.net.mute, stale: true, doubt: true, sent: s.net.sent }
     s.net = move n
     let off = s.around.live.off
-    let next = potion.around.Around { kept: s.around.kept.clone(), grab: potion.capture.Capture { had: s.around.grab.had.clone(), taken: s.around.grab.taken, open: s.around.grab.open }, tabs_due: true }
+    let next = potion.around.Around { kept: s.around.kept.clone(), grab: potion.capture.Capture { had: s.around.grab.had.clone(), taken: s.around.grab.taken, open: s.around.grab.open }, update: std.mem.take(mut s.around.update), tabs_due: true }
     next.live.off = off
     s.around = move next
     s.tabs = potion.strip.Tabs {}

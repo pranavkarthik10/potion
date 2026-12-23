@@ -1092,6 +1092,10 @@ pub fn State.run(mut s: State, id: i32, mut c: ui.Cmds<Msg>)
         }
         potion.cmd.SPACES => s.pick_space(mut c)
         potion.cmd.SETTINGS => if s.around.prefs is .Some(_) { potion.around.shut(mut s, mut c) } else { potion.settings.open(mut s, .Look, mut c) }
+        potion.cmd.CHECK_UPDATES => potion.update.check(mut s, true)
+        potion.cmd.UPDATE_GET => potion.update.get(mut s)
+        potion.cmd.UPDATE_LATER => { s.around.update.shown = false }
+        potion.cmd.UPDATE_DISMISS => potion.update.dismiss(mut s)
         potion.cmd.SIDEBAR => { s.side = !s.side }
         potion.cmd.FIND => { s.side = true; s.typing = false; c.focus(ui.key("root").child("side").child("lane").child("well").child("find")) }
         potion.cmd.SHOW_TRASH if potion.sync.on(s) => if s.around.bin is .Some(_) { potion.around.shut(mut s, mut c) } else { potion.bin.open(mut s, mut c) }
@@ -1764,6 +1768,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
     if s.pop is .Some(_) && m is .Cmd { .. } | .Open { .. } { potion.pop.close(mut s) }
     match move m {
         .Started => {
+            potion.update.wake(mut s)
             s.hear_notion()
             s.follow_notion()
             s.catch_up()
@@ -1819,6 +1824,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             potion.copy.pump(mut s)
             potion.spotlight.pump(mut s)
             potion.spotlight.open_pending(mut s, mut c)
+            potion.update.tick(mut s)
             potion.sync.keep_again(mut s)
             if s.copy.free > potion.copy.KEEP_FREE && !s.net.unkept { potion.sync.take_room(s.lib.root) }
             if s.net.quit_at != 0 && s.now.ns > s.net.quit_at {
@@ -1830,6 +1836,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             s.hear_notion()
             potion.spotlight.hear(mut s)
             let _ = potion.spotlight.poll_opens(mut s, mut c)
+            potion.update.hear(mut s)
             // A file that arrived changes its block.
             if s.ed.edits != was { s.arrange() }
             s.dark = potion.mac.Mac.dark()

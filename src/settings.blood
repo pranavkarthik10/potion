@@ -5,7 +5,7 @@ namespace potion.settings
 /// What was chosen. `look` is "light", "dark" or nothing for the Mac's own. `start` is "top" for the
 /// first page of the sidebar, "page" for the one in `page`, or nothing for where one left off.
 @derive(std.Json)
-pub struct Kept { pub look: str = "", pub start: str = "", pub page: potion.strip.Spot = potion.strip.Spot {}, pub keys: Vec<potion.keys.Key> = [], pub pressed: Vec<str> = [], pub spotlight: bool = true, pub capture: potion.capture.Choice = potion.capture.Choice {} }
+pub struct Kept { pub look: str = "", pub start: str = "", pub page: potion.strip.Spot = potion.strip.Spot {}, pub keys: Vec<potion.keys.Key> = [], pub pressed: Vec<str> = [], pub spotlight: bool = true, pub capture: potion.capture.Choice = potion.capture.Choice {}, pub auto_update: bool = true, pub update_checked: i64 = 0, pub update_skip: str = "" }
 
 @derive(Copy, Eq)
 pub enum Tab { Account, Look, Keys, People }
@@ -28,6 +28,9 @@ pub enum Act {
     Never
     Where
     Again
+    AutoUpdate
+    CheckUpdate
+    GetUpdate
     Capture
     CaptureTo
 }
@@ -79,7 +82,7 @@ pub fn wake(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
 
 priv fn look_number(look: str) -> i32 { if look == "light" { 1 } else if look == "dark" { 2 } else { 0 } }
 
-priv fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
+pub fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
     if s.lib.root == "" { return }
     if (try std.sys.Fs.write_atomic(file(s), std.json.encode(s.around.kept))) is .Err(e) { s.notice = "Couldn’t save your settings: ${e.kind}." }
 }
@@ -270,6 +273,12 @@ priv fn look(s: potion.app.State, p: Panel, mut g: Page) {
     g.pick("Goes to", "The end of a page, or a new row in a database. You can change it each time.", potion.capture.to_name(s), .CaptureTo)
     g.head("Spotlight")
     g.toggle("Index pages in Spotlight", "Page text is kept in this Mac’s Spotlight index. Turning this off clears it.", k.spotlight, .Spotlight)
+    g.head("Updates")
+    g.toggle("Check for updates", "Asks GitHub once a day which version is newest. Nothing about you or your pages is sent.", k.auto_update, .AutoUpdate)
+    let newer = !(s.around.update.found is .None)
+    let b = g.button(132.0, if newer { .GetUpdate } else { .CheckUpdate })
+    b.y = 11.0
+    g.add(Bit { kind: .Words, h: 56.0, text: "Potion ${potion.update.version(s)}", note: s.around.update.status.clone(), value: if s.around.update.checking { "Checking…" } else if newer { "Download…" } else { "Check now" }, hots: [move b] })
     if s.net.spaces.is_empty() { return }
     g.head("Workspaces in the sidebar")
     let on = potion.sync.shown(s)
@@ -488,6 +497,9 @@ pub fn press(mut s: potion.app.State, a: Act, ev: ui.InputEvent, mut c: ui.Cmds<
                 else if i == 0 { set_capture(mut s, potion.strip.Spot {}) }
             }
         }
+        .AutoUpdate => { s.around.kept.auto_update = !s.around.kept.auto_update; keep(mut s) }
+        .CheckUpdate => potion.update.check(mut s, true)
+        .GetUpdate => potion.update.get(mut s)
     }
 }
 
@@ -521,6 +533,7 @@ pub fn heard(mut s: potion.app.State, key: str) needs { potion.mac.Mac, std.sys.
 /// Sets up a picture of a page of the settings, with made-up people.
 pub fn stage(mut s: potion.app.State, what: str, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     s.signed_in = true
+    if s.around.update.version == "" { s.around.update.version = "0.1.0" }
     if s.net.user == "" { s.net.user = "me" }
     if s.net.spaces.is_empty() { s.net.spaces = ["s1", "s2"]; s.net.names = ["Home", "Studio"]; s.net.icons = ["", "🎨"]; s.net.space = "s1" }
     let me = s.net.user.clone()

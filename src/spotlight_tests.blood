@@ -43,6 +43,7 @@ pub layer SpotMac: potion.mac.Mac needs { potion.mac.Sys, std.sys.Fs } {
     }
     fn sum(_tex: str, _display: bool) -> str { "" }
     fn capture(_what: str, _text: str) -> i32 { 0 }
+    fn update(_what: str) -> Option<str> { .None }
     fn store(what: str, sql: str, a: str, b: str, c: str) -> Option<str> {
         if potion.mac.Sys.store(what, sql, a, b, c) != 1 { return .None }
         let got = potion.mac.taken()

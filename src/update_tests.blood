@@ -1,0 +1,166 @@
+/// Versions, what GitHub may answer, and when it is asked.
+namespace potion.update_tests
+
+priv fn send(mut s: potion.app.State, move m: potion.app.Msg) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.app.on(mut s, move m, mut c)
+}
+
+/// Fake Mac that records update calls and URLs opened, without ever touching the network.
+priv layer FakeMac: potion.mac.Mac needs { std.sys.Fs } {
+    fn start(_menus: str) -> i32 { -1 }
+    fn next() -> i32 { 0 }
+    fn dark() -> bool { false }
+    fn menu(_spec: str, _x: f32, _y: f32) -> i32 { 0 }
+    fn ask(_title: str, _note: str, _value: str, _ok: str) -> Option<str> { .None }
+    fn confirm(_title: str, _note: str, _ok: str) -> bool { false }
+    fn date(_value: str) -> potion.mac.DatePick { .Keep }
+    fn save_to(_name: str) -> Option<str> { .None }
+    fn open_url(url: str) -> bool {
+        let prev: Option<str> = try std.sys.Fs.read_text("/opened")
+        let _ = try std.sys.Fs.write_atomic("/opened", "${prev ?? ""}$url\n")
+        true
+    }
+    fn reveal(_path: str) {}
+    fn copy(_text: str) {}
+    fn paste() -> Option<str> { .None }
+    fn beep() {}
+    fn trace(_label: str) {}
+    fn title_bar(_clicks: u32) {}
+    fn query(_path: str, _sql: str) -> potion.mac.Rows { .Missing }
+    fn notion_ready() -> bool { false }
+    fn notion_sign_in() {}
+    fn notion_sign_out() {}
+    fn notion_post(_name: str, _body: str, _tag: str) -> bool { false }
+    fn notion_reply() -> Option<str> { .None }
+    fn pic(_url: str, _key: str, _max: f32, _crop: f32, _at: f32) {}
+    fn pdf(_html: str, _path: str) -> bool { false }
+    fn live(_keys: str) {}
+    fn pic_next() -> Option<potion.mac.Pic> { .None }
+    fn pick(_pictures: bool, _many: bool) -> str { "" }
+    fn paste_files() -> str { "" }
+    fn dropped() -> Option<str> { .None }
+    fn put(_file: str, _url: str, _heads: str, _tag: str) -> bool { false }
+    fn pic_file(_file: str, _key: str, _max: f32, _crop: f32) {}
+    fn look(_how: i32) {}
+    fn keys(_menus: str) {}
+    fn listen(_on: bool) {}
+    fn zone() -> str { "UTC" }
+    fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
+    fn capture(_what: str, _text: str) -> i32 { 0 }
+    fn spotlight(_what: str, _data: str) -> Option<str> { .None }
+    fn sum(_tex: str, _display: bool) -> str { "" }
+    fn update(what: str) -> Option<str> {
+        let had: Option<str> = try std.sys.Fs.read_text("/$what")
+        if what == "check" { let _ = try std.sys.Fs.write_atomic("/check", "${had ?? ""}x"); return .Some("") }
+        if what == "reply" { let _ = try std.sys.Fs.write_atomic("/reply", ""); return if (had ?? "") == "" { .None } else { had } }
+        .Some("0.1.0")
+    }
+}
+
+test "version parsing and comparison follow SemVer 2.0.0 and reject invalid inputs" {
+    assert potion.update.is_newer("0.1.0", "0.2.0")
+    assert potion.update.is_newer("0.2.0", "0.10.0")
+    assert potion.update.is_newer("0.9.9", "1.0.0")
+    assert potion.update.is_newer("v0.1.0", "v0.1.1")
+    assert potion.update.is_newer("1.0.0-alpha", "1.0.0-alpha.1")
+    assert potion.update.is_newer("1.0.0-alpha.1", "1.0.0-alpha.beta")
+    assert potion.update.is_newer("1.0.0-alpha.beta", "1.0.0-beta")
+    assert potion.update.is_newer("1.0.0-beta.2", "1.0.0-beta.11")
+    assert potion.update.is_newer("1.0.0-1", "1.0.0-alpha")
+    assert potion.update.is_newer("1.0.0-rc.1", "1.0.0")
+    // Equal versions and downgrades are never newer.
+    assert !potion.update.is_newer("0.2.0", "0.2.0")
+    assert !potion.update.is_newer("0.2.0", "v0.2.0")
+    assert !potion.update.is_newer("1.2.0", "1.2")
+    assert !potion.update.is_newer("1.0.0+abc", "1.0.0+xyz")
+    assert !potion.update.is_newer("0.2.0", "0.1.9")
+    assert !potion.update.is_newer("1.0.0", "1.0.0-rc.1")
+    // Broken or hostile version strings are refused.
+    for bad in ["", "dev", "1", "1.2.3.4", "v", "0.1.-1", "0.1.0-", "0.1.0-..", "0.1.0-a/b", "9999999999999.0.0", "0.2.0;rm"] {
+        assert potion.update.parse_version(bad) is .None
+        assert !potion.update.is_newer("0.1.0", bad)
+        assert !potion.update.is_newer(bad, "0.2.0")
+    }
+}
+
+priv fn answer(ver: str, page: str) -> str { "{\"tag_name\":\"v$ver\",\"html_url\":\"$page\",\"body\":\"## New\\r\\n- Faster\\u0007 start\",\"assets\":[]}" }
+
+test "an answer is only read when it is a release, and leads nowhere else" {
+    let there = "${potion.update.PAGE}tag/v0.2.0"
+    let .Some(r) = potion.update.parse_release(answer("0.2.0", there)) else { assert false; return }
+    assert r.version == "0.2.0" && r.page == there
+    assert r.notes == "New\n- Faster start"
+    for bad in ["", "{", "[]", "null", "42", "{}", "{\"tag_name\":123}", "{\"tag_name\":\"soon\"}", "{\"tag_name\":\"v0.2.0\",\"draft\":true}", "{\"tag_name\":\"v0.2.0\",\"prerelease\":true}", "{\"tag_name\":\"v0.2.0\",\"draft\":\"yes\"}"] {
+        assert potion.update.parse_release(bad) is .None
+    }
+    for bad in ["", "javascript:alert(1)", "https://evil.example/x", "http://github.com/pranavkarthik10/potion/releases/tag/v1", "https://github.com/other/potion/releases/tag/v1", "https://github.com/pranavkarthik10/potion/releases/../../x/y", "https://github.com/pranavkarthik10/potion/releases/tag/v1?x=1"] {
+        assert potion.update.page_of(bad) == "${potion.update.PAGE}latest"
+    }
+    let long = potion.update.clean_notes("Something that goes on and on. ".repeat(400))
+    assert long.len() > 0 && long.len() < 600
+}
+
+priv fn reply(mut s: potion.app.State, text: str) needs { potion.mac.Mac, std.sys.Fs } {
+    let _ = try std.sys.Fs.write_atomic("/reply", text.clone())
+    potion.update.hear(mut s)
+}
+priv fn asks() -> u64 needs { std.sys.Fs } { let t: Option<str> = try std.sys.Fs.read_text("/check"); (t ?? "").len() }
+
+test "GitHub is asked once a day, says so only when asked to, and a version can be skipped" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, FakeMac, potion.layout.Metrics.Fixed } {
+        let _ = try std.sys.Fs.create_dir("/n")
+        let s = potion.app.State {}
+        if (try potion.store.Library.open("/n")) is .Ok(l) { s.lib = l.clone() }
+        let day = potion.update.DAY
+        s.now.ns = 100 * day
+        potion.update.wake(mut s)
+        potion.update.tick(mut s)
+        // Not while the app is still opening.
+        assert asks() == 0
+        s.now.ns += 6_000_000_000
+        potion.update.tick(mut s)
+        potion.update.tick(mut s)
+        assert asks() == 1
+        // Nothing came: it is quiet about it, and waits before it tries again.
+        reply(mut s, "0\n")
+        assert s.notice == "" && !s.around.update.checking
+        s.now.ns = 100 * day + 60_000_000_000
+        potion.update.tick(mut s)
+        assert asks() == 1
+        s.now.ns += day / 20
+        potion.update.tick(mut s)
+        assert asks() == 2
+        reply(mut s, "200\n${answer("0.2.0", "${potion.update.PAGE}tag/v0.2.0")}")
+        assert s.around.update.shown && s.notice == ""
+        // An app that stays open asks again the next day, and not before.
+        let then = s.around.kept.update_checked
+        s.now.ns = then + day - 1
+        potion.update.tick(mut s)
+        assert asks() == 2
+        potion.update.dismiss(mut s)
+        s.now.ns = then + day
+        potion.update.tick(mut s)
+        assert asks() == 3
+        reply(mut s, "200\n${answer("0.2.0", "${potion.update.PAGE}tag/v0.2.0")}")
+        assert !s.around.update.shown
+        // Someone who asks sees it all the same.
+        send(mut s, .Cmd { id: potion.cmd.CHECK_UPDATES })
+        reply(mut s, "200\n${answer("0.2.0", "${potion.update.PAGE}tag/v0.2.0")}")
+        assert s.around.update.shown
+        send(mut s, .Cmd { id: potion.cmd.UPDATE_GET })
+        let opened: Option<str> = try std.sys.Fs.read_text("/opened")
+        assert (opened ?? "") == "${potion.update.PAGE}tag/v0.2.0\n"
+        send(mut s, .Cmd { id: potion.cmd.CHECK_UPDATES })
+        reply(mut s, "404\n{}")
+        assert s.notice == "No version has been released yet." && s.around.update.found is .None
+        // Turned off, only asking does it.
+        s.now.ns = 300 * day
+        let n = asks()
+        s.around.kept.auto_update = false
+        s.now.ns += 5 * day
+        potion.update.tick(mut s)
+        assert asks() == n
+        assert !potion.update.is_due(true, 0, 0) && potion.update.is_due(true, 9 * day, 5 * day)
+    }
+}

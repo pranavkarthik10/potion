@@ -42,6 +42,7 @@ pub extern service Sys {
     fn capture(what: [u8], text: [u8]) -> i32 = "rn_capture"
     fn store(what: [u8], sql: [u8], a: [u8], b: [u8], c: [u8]) -> i32 = "rn_store"
     fn spotlight(what: [u8], data: [u8]) -> i32 = "rn_spotlight"
+    fn update(what: [u8]) -> i32 = "rn_update"
 }
 
 /// The rows of a query, one a line.
@@ -109,6 +110,8 @@ pub service Mac {
     fn store(what: str, sql: str, a: str, b: str, c: str) -> Option<str>
     /// Reaches macOS Spotlight, as `mac/spotlight.m` describes. Only `spotlight.blood` calls it.
     fn spotlight(what: str, data: str) -> Option<str>
+    /// The version, and what GitHub says of newer ones, as `mac/update.m` describes. Only `update.blood` calls it.
+    fn update(what: str) -> Option<str>
 }
 
 /// What the last call left.
@@ -174,6 +177,7 @@ pub layer Mac.Live: Mac needs { Sys } {
     fn listen(on: bool) { Sys.listen(if on { 1 } else { 0 }) }
     fn store(what: str, sql: str, a: str, b: str, c: str) -> Option<str> { if Sys.store(what, sql, a, b, c) == 1 { .Some(result()) } else { .None } }
     fn spotlight(what: str, data: str) -> Option<str> { if Sys.spotlight(what, data) == 1 { .Some(result()) } else { .None } }
+    fn update(what: str) -> Option<str> { if Sys.update(what) == 1 { .Some(result()) } else { .None } }
     fn pic(url: str, key: str, max: f32, crop: f32, at: f32) { Sys.pic(url, key, max, crop, at) }
     fn pdf(html: str, path: str) -> bool { Sys.pdf(html, path) == 1 }
     fn sum(tex: str, display: bool) -> str { if Sys.math_svg(tex, if display { 1 } else { 0 }) == 1 { result() } else { "" } }
@@ -230,4 +234,5 @@ pub layer Mac.Absent: Mac {
     fn zone() -> str { "UTC" }
     fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
     fn spotlight(_what: str, _data: str) -> Option<str> { .None }
+    fn update(_what: str) -> Option<str> { .None }
 }

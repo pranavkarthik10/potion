@@ -99,8 +99,12 @@ pub const CAPTURE: i32 = 380
 pub const COMMENT: i32 = 370
 pub const COMMENTS: i32 = 371
 
-// 430 to 469: settings, templates and buttons.
+// 430 to 469: settings, updates, templates and buttons.
 pub const SETTINGS: i32 = 430
+pub const CHECK_UPDATES: i32 = 431
+pub const UPDATE_GET: i32 = 432
+pub const UPDATE_DISMISS: i32 = 433
+pub const UPDATE_LATER: i32 = 434
 
 /// The kind of block a command makes, if it makes one.
 pub fn kind_of(c: i32) -> Option<potion.doc.Kind> {
@@ -164,6 +168,7 @@ pub fn line(mut out: str, id: i32, flags: str, key: str, title: str, symbol: str
 /// The menu bar.
 pub fn bar() -> str {
     let m: str = ">Potion\n"
+    line(mut m, CHECK_UPDATES, "", "", "Check for Updates…", "")
     line(mut m, SETTINGS, "", "c:,", "Settings…", "")
     m.push("<\n>File\n")
     line(mut m, NEW, "", "c:n", "New Page", "")

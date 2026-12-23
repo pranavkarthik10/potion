@@ -1,0 +1,262 @@
+/// Whether there is a newer Potion. GitHub is asked once a day, and the newer one is fetched in the browser.
+namespace potion.update
+
+pub const PAGE: str = "https://github.com/pranavkarthik10/potion/releases/"
+/// The least time between checks nobody asked for, after one that worked and after one that didn't.
+pub const DAY: i64 = 86_400_000_000_000
+priv const HOUR: i64 = 3_600_000_000_000
+/// Opening the app comes first.
+priv const SETTLE: i64 = 5_000_000_000
+
+@derive(Eq)
+pub struct Version { pub major: u64 = 0, pub minor: u64 = 0, pub patch: u64 = 0, pub pre: Vec<str> = [] }
+
+pub struct Release { pub version: str = "", pub notes: str = "", pub page: str = "" }
+
+@derive(std.Default)
+pub struct Updates {
+    pub version: str = ""
+    pub checking: bool = false
+    /// Someone asked, so they hear how it went.
+    pub asked: bool = false
+    pub found: Option<Release> = .None
+    /// The card about it shows.
+    pub shown: bool = false
+    /// How the last check went, in words.
+    pub status: str = ""
+    /// Not before this.
+    pub next: i64 = 0
+}
+
+// ---- version parsing and comparison (SemVer 2.0.0)
+
+priv fn parse_digits(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 12 { return .None }
+    let v: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        v = v * 10 + (b - '0').to_u64()
+    }
+    .Some(v)
+}
+
+priv fn valid_ident(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Parses a version string such as "0.2.0", "v1.2.3-beta.1", or "1.0+build".
+pub fn parse_version(raw: str) -> Option<Version> {
+    let s = raw.trim()
+    if s.starts_with("v") || s.starts_with("V") { s = s[1..].clone() }
+    if (try s.find("+")).ok() is .Some(p) { s = s[..p].clone() }
+    if s.is_empty() { return .None }
+    let core = s.clone()
+    let pre_raw: str = ""
+    let has_pre = false
+    if (try s.find("-")).ok() is .Some(d) {
+        core = s[..d].clone()
+        pre_raw = s[d + 1..].clone()
+        if pre_raw.is_empty() { return .None }
+        has_pre = true
+    }
+    let parts: Vec<str> = []
+    for p in core.split(".") { parts.push(p.clone()) }
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    let .Some(major) = parse_digits(parts[0]) else { return .None }
+    let .Some(minor) = parse_digits(parts[1]) else { return .None }
+    let patch: u64 = if parts.len() == 3 {
+        let .Some(p) = parse_digits(parts[2]) else { return .None }
+        p
+    } else { 0 }
+    let pre: Vec<str> = []
+    if has_pre {
+        for id in pre_raw.split(".") {
+            if !valid_ident(id) { return .None }
+            pre.push(id.clone())
+        }
+    }
+    .Some(Version { major, minor, patch, pre: move pre })
+}
+
+/// Returns -1 if a < b, 0 if a == b, 1 if a > b.
+pub fn compare_parsed(a: Version, b: Version) -> i32 {
+    if a.major != b.major { return if a.major > b.major { 1 } else { -1 } }
+    if a.minor != b.minor { return if a.minor > b.minor { 1 } else { -1 } }
+    if a.patch != b.patch { return if a.patch > b.patch { 1 } else { -1 } }
+    let ap = !a.pre.is_empty()
+    let bp = !b.pre.is_empty()
+    if !ap && !bp { return 0 }
+    if !ap && bp { return 1 }
+    if ap && !bp { return -1 }
+    let n = std.num.min(a.pre.len(), b.pre.len())
+    for i in 0..n {
+        let x = a.pre[i]
+        let y = b.pre[i]
+        let xn = parse_digits(x)
+        let yn = parse_digits(y)
+        if xn is .Some(xv) && yn is .Some(yv) {
+            if xv != yv { return if xv > yv { 1 } else { -1 } }
+        } else if !(xn is .None) && yn is .None {
+            return -1
+        } else if xn is .None && !(yn is .None) {
+            return 1
+        } else {
+            let c = std.text.cmp(x, y)
+            if c is .Less { return -1 }
+            if c is .Greater { return 1 }
+        }
+    }
+    if a.pre.len() != b.pre.len() { return if a.pre.len() > b.pre.len() { 1 } else { -1 } }
+    0
+}
+
+/// Compares two version strings, returning .None if either is invalid.
+pub fn compare_version(a: str, b: str) -> Option<i32> {
+    let .Some(va) = parse_version(a) else { return .None }
+    let .Some(vb) = parse_version(b) else { return .None }
+    .Some(compare_parsed(va, vb))
+}
+
+/// True only when both versions are valid and `candidate` is strictly newer than `have`.
+pub fn is_newer(have: str, candidate: str) -> bool {
+    if compare_version(candidate, have) is .Some(c) { c > 0 } else { false }
+}
+
+// ---- what GitHub says
+
+/// The page of a release, or of all of them when it is anywhere else than here.
+pub fn page_of(url: str) -> str {
+    let u = url.trim()
+    if !u.starts_with(PAGE) || u.len() > 300 || u.contains("..") { return "${PAGE}latest" }
+    for i in 0..u.len() { let b = u.byte(i); if b <= 0x20 || b >= 0x7f || b == '?' || b == '#' || b == '@' || b == '\\' { return "${PAGE}latest" } }
+    u
+}
+
+/// Sanitizes release notes into calm, bounded plain lines.
+pub fn clean_notes(raw: str) -> str {
+    let out: Vec<str> = []
+    let chars: u64 = 0
+    for line in raw.replace("\r\n", "\n").replace("\r", "\n").split("\n") {
+        let clean: Vec<u8> = []
+        for i in 0..line.len() {
+            let b = line.byte(i)
+            if b == '\t' { clean.push(' ') }
+            else if b >= 0x20 && b != 0x7f { clean.push(b) }
+        }
+        let t = std.text.from_utf8_lossy(clean).trim()
+        // Strip leading markdown heading markers calmly.
+        while t.starts_with("#") { t = t[1..].trim() }
+        if t.is_empty() { continue }
+        if t.len() > 140 {
+            let cut: u64 = 136
+            while cut > 0 && !t.is_char_boundary(cut) { cut -= 1 }
+            t = "${t[..cut].trim()}…"
+        }
+        out.push(t.clone())
+        chars += t.len()
+        if out.len() >= 6 || chars >= 420 { break }
+    }
+    let joined: str = ""
+    for i in 0..out.len() {
+        if i > 0 { joined.push("\n") }
+        joined.push(out[i])
+    }
+    joined
+}
+
+/// The release in GitHub's answer. Drafts, trials and anything unreadable are none.
+pub fn parse_release(body: str) -> Option<Release> {
+    let got: Option<Option<Release>> = try parse_in(body)
+    got ?? .None
+}
+
+priv fn parse_in(body: str) -> Option<Release> fails { std.json.Bad } {
+    let c = std.json.Cursor.new(body)
+    if !(c.kind()? is .Object) || c.bool_or("draft", false)? || c.bool_or("prerelease", false)? { return .None }
+    let tag = c.str_or("tag_name", "")?.trim()
+    if parse_version(tag) is .None { return .None }
+    .Some(Release { version: if tag.starts_with("v") || tag.starts_with("V") { tag[1..].clone() } else { tag.clone() }, notes: clean_notes(c.str_or("body", "")?), page: page_of(c.str_or("html_url", "")?) })
+}
+
+// ---- checking
+
+pub fn version(s: potion.app.State) -> str { if s.around.update.version != "" { s.around.update.version.clone() } else { "dev" } }
+
+pub fn wake(mut s: potion.app.State) needs { potion.mac.Mac } {
+    s.around.update.version = (potion.mac.Mac.update("version") ?? "").trim()
+    s.around.update.next = s.now.ns + SETTLE
+}
+
+/// Whether a check nobody asked for is due. `last` is when one last worked.
+pub fn is_due(on: bool, last: i64, now: i64) -> bool {
+    // A clock that was wrong once doesn't stop it for good.
+    on && now > 0 && (now - last >= DAY || last > now + DAY)
+}
+
+pub fn tick(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.net.mute || s.around.update.version == "" || s.around.update.checking || s.now.ns < s.around.update.next { return }
+    if is_due(s.around.kept.auto_update, s.around.kept.update_checked, s.now.ns) { check(mut s, false) }
+}
+
+pub fn check(mut s: potion.app.State, asked: bool) needs { potion.mac.Mac } {
+    if asked { s.around.update.asked = true }
+    if s.around.update.checking { return }
+    s.around.update.next = s.now.ns + HOUR
+    s.around.update.checking = !(potion.mac.Mac.update("check") is .None)
+}
+
+/// Reads GitHub's answer, if it has come.
+pub fn hear(mut s: potion.app.State) needs { potion.mac.Mac, std.sys.Fs } {
+    let .Some(said) = potion.mac.Mac.update("reply") else { return }
+    let cut = (try said.find("\n")).ok() ?? said.len()
+    let code = said[..cut].clone()
+    let asked = s.around.update.asked
+    s.around.update.asked = false
+    s.around.update.checking = false
+    let rel: Option<Release> = if code == "200" { parse_release(said[std.num.min(cut + 1, said.len())..].clone()) } else { .None }
+    // 404 is a project without releases.
+    if rel is .None && code != "404" {
+        s.around.update.status = "Couldn’t check for updates."
+        if asked { s.notice = "Couldn’t check for updates right now." }
+        return
+    }
+    s.around.kept.update_checked = s.now.ns
+    let have = version(s)
+    if rel is .Some(r) && is_newer(have, r.version) {
+        s.around.update.status = "Version ${r.version} is available."
+        s.around.update.shown = asked || s.around.kept.update_skip != r.version
+        s.around.update.found = .Some(r.clone())
+    } else {
+        s.around.update.status = if code == "404" { "No version has been released yet." } else { "This is the newest version." }
+        s.around.update.found = .None
+        s.around.update.shown = false
+        if asked { s.notice = s.around.update.status.clone() }
+    }
+    potion.settings.keep(mut s)
+}
+
+/// Opens the page the newer version is on.
+pub fn get(mut s: potion.app.State) needs { potion.mac.Mac } {
+    if s.around.update.found.clone() is .Some(r) { s.around.update.shown = false; let _ = potion.mac.Mac.open_url(r.page) }
+}
+
+/// Puts the card away, for good as far as this version goes.
+pub fn dismiss(mut s: potion.app.State) needs { std.sys.Fs } {
+    s.around.update.shown = false
+    if s.around.update.found is .Some(r) { s.around.kept.update_skip = r.version.clone(); potion.settings.keep(mut s) }
+}
+
+/// A made-up newer version, to look at.
+pub fn stage(mut s: potion.app.State) {
+    s.around.update.version = "0.1.0"
+    s.around.update.found = .Some(Release { version: "0.2.0", notes: "Large workspaces open faster.\nShortcuts can be changed in Settings.\nWide tables no longer jump sideways.", page: "${PAGE}tag/v0.2.0" })
+    s.around.update.shown = true
+    s.around.update.status = "Version 0.2.0 is available."
+}

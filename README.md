@@ -59,6 +59,9 @@ You need macOS 14 or later, the Xcode command line tools and [Blood](https://blo
 
 Open `build/Potion.app`, then choose **File > Sign In to Notion…**.
 
+`sh scripts/release.sh` makes a zip to publish. Potion asks GitHub once a day whether a newer version has been
+released, and shows where to download it. **Settings > Preferences** turns that off.
+
 ## Your account and your data
 
 - **Signing in** happens on Notion's own page, in a window of Potion's. The session stays in this app's web

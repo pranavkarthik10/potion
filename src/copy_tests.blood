@@ -18,6 +18,7 @@ pub layer Kept: potion.mac.Mac needs { potion.mac.Sys, std.sys.Fs } {
         if what.starts_with("put") || what.starts_with("ask") { let _ = potion.mac.Sys.store("wait", "", "", "", ""); return .Some("") }
         .Some(move got)
     }
+    fn update(_what: str) -> Option<str> { .None }
     fn notion_ready() -> bool { true }
     fn put(_file: str, _url: str, _heads: str, tag: str) -> bool { let _: Option<()> = try leave("put", "", tag); true }
     fn notion_post(name: str, body: str, tag: str) -> bool { let _: Option<()> = try leave(name, body, tag); true }

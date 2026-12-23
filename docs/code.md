@@ -113,6 +113,8 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/tips.blood` | Hover labels, and the card that shows a page before it is opened. |
 | `src/tour.blood` | A small made-up workspace that looks lived in, for the pictures in the README. |
 | `src/tree.blood` | A piece of JSON held whole, so a view's settings can be changed without losing the ones this app doesn't know. |
+| `src/update.blood` | Update checks against GitHub Releases, version comparison, and safe installation guards. |
+| `src/update_view.blood` | The small notice shown when a newer version is available. |
 | `src/uploads.blood` | Sends pictures and files to Notion. |
 | `src/values.blood` | Draws one value of a database the way Notion does, for tables, cards and the top of a row's page. |
 | `src/view.blood` | Draws the window from the state. |
@@ -126,6 +128,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `mac/copy.m` | The offline copy's SQLite file and pictures. |
 | `mac/pdf.m` | Printing a page to PDF. |
 | `mac/spotlight.m` | Core Spotlight indexing and AppKit hooks for Spotlight results and `potion://` links. |
+| `mac/update.m` | Asks GitHub which version is newest. |
 
 Tests are in the `src/*_tests.blood` files. They use made-up pages and never reach the network.
 

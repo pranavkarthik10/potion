@@ -66,7 +66,14 @@ static NSWindow *front(void) {
 - (void)about:(id)sender {
     @autoreleasepool {
         (void)sender;
-        [NSApp orderFrontStandardAboutPanel:nil];
+        NSString *ver = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"];
+        if (!ver.length) ver = @"dev";
+        NSString *build = NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
+        NSString *shownBuild = (build.length && ![build isEqualToString:ver]) ? build : @"";
+        [NSApp orderFrontStandardAboutPanelWithOptions:@{
+            NSAboutPanelOptionApplicationVersion: ver,
+            NSAboutPanelOptionVersion: shownBuild,
+        }];
     }
 }
 - (void)observeValueForKeyPath:(NSString *)k ofObject:(id)o change:(NSDictionary *)c context:(void *)x {
