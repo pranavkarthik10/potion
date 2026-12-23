@@ -261,6 +261,15 @@ priv fn pick(mut s: potion.app.State, id: str) needs { potion.mac.Mac, std.sys.F
 /// What is typed as the app quits.
 pub fn last_words(mut s: potion.app.State) needs { potion.mac.Mac } { if !s.net.mute { let _ = potion.mac.Mac.capture("flush", "") } }
 
+/// A view that keeps an order of its own shows rows it doesn't name below all it does. This one goes first.
+priv fn on_top(s: potion.app.State, x: potion.strip.Spot, made: (Vec<str>, str)) -> Vec<str> {
+    let ops = made.0.clone()
+    if s.lib.live.get_view(x.id) is .Some(it) { if it.table is .Some(t) {
+        for v in t.views { if !v.order.is_empty() && v.id != "" { ops.push(potion.push.first_in(v.id, x.space, made.1)) } }
+    } }
+    ops
+}
+
 /// Queues what was typed for the place it goes to, on disk before anything else. Returns why it can't be, or nothing.
 pub fn send(mut s: potion.app.State, text: str) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let x = to(s)
@@ -273,7 +282,7 @@ pub fn send(mut s: potion.app.State, text: str) -> str needs { potion.layout.Met
     let now = s.now.ns / 1_000_000
     let user = s.net.user.clone()
     let raw = potion.notion.uuid_of(x.id)
-    let ops = if x.table { potion.push.add_row(mut s.net.maker, raw, x.space, p.blocks, p.links, user, now).0 }
+    let ops = if x.table { on_top(s, x, potion.push.add_row(mut s.net.maker, raw, x.space, p.blocks, p.links, user, now)) }
         else { potion.push.add_to(mut s.net.maker, raw, x.space, p.blocks, p.links, user, now) }
     potion.sync.send_note(mut s, x.space, move ops, [x.block.clone()], text)
     // A page here is drawn again with it, also while edits to it wait.

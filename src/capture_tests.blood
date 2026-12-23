@@ -157,6 +157,28 @@ test "a database gets a new row, named by the first line, with the rest on its p
     }
 }
 
+test "a captured row goes on top of a view that has an order of its own" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = world()
+        let s = potion.offline_tests.boot("/nt", records(), BASE)
+        potion.copy_tests.talk(mut s, mut w, 6)
+        go_to(mut s, "tas", BASE)
+        says(mut s, "send", "No order yet")
+        assert !s.net.out[0].ops.any({ o => o.contains("page_sort") })
+        potion.copy_tests.talk(mut s, mut w, 30)
+        let .Some(x) = s.lib.live.lookup(note(BASE)) else { assert false; return }
+        let .Some(t) = x.table.clone() else { assert false; return }
+        t.views[0].order = [t.rows[0].id.clone()]
+        x.table = .Some(move t)
+        s.lib.put_live(move x)
+        says(mut s, "send", "First of all")
+        assert s.net.out[0].ops.any({ o => o.contains(LOOK) && o.contains("page_sort") && o.contains("listBefore") && !o.contains("before\":") })
+        potion.copy_tests.talk(mut s, mut w, 30)
+        assert w.refused.is_empty() && s.net.out.is_empty()
+    }
+}
+
 test "what Notion refuses becomes a note here, and leaves the page's own edits alone" {
     provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
         std.sys.Clock.Test.set_step(std.time.millis(400))

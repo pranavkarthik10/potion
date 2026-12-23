@@ -626,6 +626,9 @@ pub fn lay_table(mut mk: Maker, blank: potion.notion.Item, t: potion.table.Table
 
 // ---- views
 
+/// Puts a row before all others in a view.
+pub fn first_in(view: str, space: str, row: str) -> str { see(view, space, "[\"page_sort\"]", "listBefore", "{\"id\":${q(row)}}") }
+
 priv fn see(id: str, space: str, path: str, command: str, args: str) -> str { op("collection_view", id, space, path, command, args) }
 
 /// The settings of a view that differ, one at a time, so that others changed elsewhere are kept.
