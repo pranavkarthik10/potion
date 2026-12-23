@@ -47,6 +47,8 @@ pub fn State.pick_tab(mut s: State, home: str, view: str) needs { std.sys.Fs } {
     if s.lib.root == "" { return }
     let k = Tabs {}
     for h in s.hub.tab.keys() { k.at.push(h.clone()); k.view.push(s.hub.tab.lookup(h) ?? "") }
+    // Another window can have picked some of its own.
+    for p in s.away { for h in p.hub.tab.keys() { if !k.at.contains(h) { k.at.push(h.clone()); k.view.push(p.hub.tab.lookup(h) ?? "") } } }
     let _ = try std.sys.Fs.write_atomic(tabs_file(s), std.json.encode(k))
 }
 

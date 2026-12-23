@@ -1,0 +1,509 @@
+/// Two windows on one app: the same page in both, one queue, and what comes back after a restart.
+namespace potion.panes_tests
+
+priv fn send(mut s: potion.app.State, win: u64, move m: potion.app.Msg) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let c = ui.Cmds.new<potion.app.Msg>()
+    potion.app.hand(mut s, win, move m, mut c)
+}
+priv fn event(move kind: ui.InputKind) -> ui.InputEvent { ui.InputEvent { kind: move kind, x: 300.0, y: 200.0, rect: ui.Rect.new(0.0, 0.0, 832.0, 600.0), mods: ui.Mods {}, time_ns: 0 } }
+priv fn text(mut s: potion.app.State, win: u64, t: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { send(mut s, win, .Body { ev: event(.Text { text: t.clone() }) }) }
+priv fn cmd(mut s: potion.app.State, win: u64, id: i32) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { send(mut s, win, .Cmd { id }) }
+
+/// Clicks into a window without moving anything: the caret goes to a line, after `o` bytes of it.
+priv fn at(mut s: potion.app.State, win: u64, src: str, o: u64) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    s.bring(win)
+    let b = s.ed.blocks.find_index({ x => x.src == src }) ?? 0
+    s.ed.go(potion.doc.Pos { b, o }, false)
+}
+/// What a window draws, once it has caught up as it does before drawing.
+priv fn seen(mut s: potion.app.State, win: u64) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let was = s.win
+    let _ = s.flip(win)
+    s.keep_up()
+    let out = potion.offline_tests.shown(s)
+    assert s.is_table() || s.lay.tops.len() == s.ed.blocks.len()
+    let _ = s.flip(was)
+    s.keep_rows()
+    out
+}
+priv fn ops(s: potion.app.State) -> u64 { let n: u64 = 0; for t in s.net.out { n += t.ops.len() }; n }
+priv fn talk(mut s: potion.app.State, mut w: potion.notion.World, most: u64) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..most {
+        for (name, tag, body) in potion.copy_tests.posts() { let (code, said) = w.answer(name, body); potion.sync.heard(mut s, "$tag $code\n$said") }
+        let win = s.win
+        send(mut s, win, .Wake)
+        send(mut s, win, .Tick)
+    }
+}
+
+/// The plan, open in windows 1 and 2, with 2 the one worked in.
+priv fn twice(root: str) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let s = potion.offline_tests.boot(root, potion.offline_tests.four(), potion.offline_tests.PLAN)
+    cmd(mut s, 1, potion.cmd.WINDOW_NEW)
+    s.bring(2)
+    s
+}
+
+const START: str = "Plan|alpha beta gamma delta|one two three four|red green blue|over|under"
+
+test "what is typed in one window is in the other at once, with its caret and place kept" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let s = twice("/a")
+        assert s.windows() == [1, 2] && s.win == 2 && seen(mut s, 1) == START && seen(mut s, 2) == START
+        at(mut s, 1, potion.offline_tests.line_id(0), 16)
+        at(mut s, 2, potion.offline_tests.line_id(0), 5)
+        text(mut s, 2, "bet")
+        // Nothing was saved, and it shows.
+        assert s.dirty && seen(mut s, 1).contains("|alphabet beta gamma delta|")
+        // The caret is before the same letter as it was.
+        let _ = s.flip(1)
+        assert s.ed.sel.caret == potion.doc.Pos { b: 1, o: 19 } && !s.dirty
+        let _ = s.flip(2)
+        assert s.ed.sel.caret == potion.doc.Pos { b: 1, o: 8 } && s.dirty
+        // A line more above doesn't move what the other one looks at.
+        at(mut s, 1, potion.offline_tests.line_id(2), 3)
+        s.h = 120.0
+        s.arrange()
+        s.scroll = s.doc_top() + s.lay.tops[3] + 4.0
+        at(mut s, 2, potion.offline_tests.line_id(0), 0)
+        text(mut s, 2, "New")
+        s.ed.newline()
+        s.settle_now()
+        send(mut s, 2, .Dismiss)
+        let now = seen(mut s, 1)
+        assert now.starts_with("Plan|New|alphabet beta")
+        let _ = s.flip(1)
+        assert s.ed.sel.caret == potion.doc.Pos { b: 4, o: 3 } && s.scroll == s.doc_top() + s.lay.tops[4] + 4.0
+    }
+}
+
+test "windows taking turns on one page send each edit once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let w = potion.notion.World {}
+        w.start(potion.offline_tests.four())
+        let s = twice("/b")
+        let words = ["a", "b", "c", "d", "e", "f"]
+        for k in 0..words.len() {
+            let word = words[k]
+            let win: u64 = 1 + k % 2
+            let id = potion.offline_tests.line_id(k % 3)
+            at(mut s, win, id, 0)
+            text(mut s, win, word)
+        }
+        // Only the window worked in ever holds something unsaved.
+        assert s.dirty && s.away.all({ p => !p.dirty })
+        let had = seen(mut s, 1)
+        assert had == "Plan|daalpha beta gamma delta|ebone two three four|fcred green blue|over|under" && seen(mut s, 2) == had
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        talk(mut s, mut w, 12)
+        assert "${w.refused} ${s.net.out.len()} ${s.net.clash.len()}" == "[] 0 0"
+        assert w.lines(potion.offline_tests.PLAN) == "daalpha beta gamma delta|ebone two three four|fcred green blue|over(under)"
+        // Going back and forth, and drawing, makes nothing more to send.
+        let done = w.done.len()
+        for win in [1u64, 2, 1, 2] { s.bring(win); send(mut s, win, .Dismiss); let _ = seen(mut s, 3 - win); let _ = s.save() }
+        assert ops(s) == 0
+        talk(mut s, mut w, 4)
+        assert w.done.len() == done && seen(mut s, 1) == had && seen(mut s, 2) == had
+    }
+}
+
+test "undo goes on in the window that is worked in" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let s = twice("/u")
+        at(mut s, 1, potion.offline_tests.line_id(0), 0)
+        text(mut s, 1, "One ")
+        at(mut s, 2, potion.offline_tests.line_id(1), 0)
+        text(mut s, 2, "Two ")
+        // The last edit goes first, whichever window it was made in.
+        cmd(mut s, 1, potion.cmd.UNDO)
+        assert seen(mut s, 1).contains("|One alpha") && !seen(mut s, 2).contains("Two")
+        cmd(mut s, 2, potion.cmd.UNDO)
+        assert seen(mut s, 1) == START && seen(mut s, 2) == START
+        cmd(mut s, 1, potion.cmd.REDO)
+        cmd(mut s, 1, potion.cmd.REDO)
+        assert seen(mut s, 2).contains("|One alpha beta gamma delta|Two one")
+        // It also goes on when the window it was made in shows something else, or is closed.
+        at(mut s, 1, potion.offline_tests.line_id(2), 0)
+        text(mut s, 1, "Three ")
+        cmd(mut s, 1, potion.cmd.NEW)
+        assert s.win == 1 && s.open != potion.offline_tests.PLAN && s.away[0].open == potion.notion.note_id(potion.offline_tests.PLAN)
+        cmd(mut s, 2, potion.cmd.UNDO)
+        assert s.win == 2 && !seen(mut s, 2).contains("Three") && seen(mut s, 2).contains("Two")
+        cmd(mut s, 2, potion.cmd.WINDOW_NEW)
+        let next = s.windows()[2]
+        text(mut s, 2, "x")
+        s.panes.shut.push(2)
+        assert !s.close_asked() && s.windows() == [1, next]
+        let had = seen(mut s, next)
+        cmd(mut s, next, potion.cmd.UNDO)
+        assert s.win == next && had.contains("x") && seen(mut s, next) != had
+    }
+}
+
+test "a change that arrives reaches both windows, also under one that is behind" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = potion.notion.World {}
+        w.start(potion.offline_tests.four())
+        let s = twice("/r")
+        at(mut s, 1, potion.offline_tests.line_id(1), 7)
+        s.bring(2)
+        w.edit(potion.offline_tests.told(potion.offline_tests.line_id(1), "so one two three four"))
+        let (_c, now) = w.answer("loadPageChunk", "{\"pageId\":\"${potion.offline_tests.PLAN}\",\"cursor\":{}}")
+        potion.sync.heard(mut s, "find 200\n$now")
+        send(mut s, 2, .Tick)
+        assert seen(mut s, 1).contains("|so one two three four|") && seen(mut s, 2).contains("|so one two three four|")
+        let _ = s.flip(1)
+        assert s.ed.sel.caret == potion.doc.Pos { b: 2, o: 10 }
+        let _ = s.flip(2)
+        // One window reads something else while the other's page changes.
+        cmd(mut s, 2, potion.cmd.NEW)
+        w.edit(potion.offline_tests.told(potion.offline_tests.line_id(2), "red green navy"))
+        let (_d, then) = w.answer("loadPageChunk", "{\"pageId\":\"${potion.offline_tests.PLAN}\",\"cursor\":{}}")
+        potion.sync.heard(mut s, "find 200\n$then")
+        send(mut s, 2, .Tick)
+        assert s.win == 2 && seen(mut s, 1).contains("|red green navy|")
+        // Typing there builds on what arrived.
+        at(mut s, 1, potion.offline_tests.line_id(2), 0)
+        text(mut s, 1, "infra")
+        talk(mut s, mut w, 12)
+        assert w.text(potion.offline_tests.line_id(2)) == "infrared green navy" && s.net.clash.is_empty()
+    }
+}
+
+test "passing over a window or turning its wheel leaves the other one alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let s = twice("/v")
+        at(mut s, 2, potion.offline_tests.line_id(0), 0)
+        text(mut s, 2, "/")
+        let slash = s.slash is .Some(_)
+        for k in [ui.InputKind.Move, .Leave, .Wheel { dx: 0.0, dy: 40.0, precise: true }, .Blur, .Focus] {
+            send(mut s, 1, .Body { ev: event(k.clone()) })
+            send(mut s, 1, .Side { ev: event(k.clone()) })
+        }
+        assert s.win == 2 && s.dirty && slash && s.slash is .Some(_) && s.net.out.is_empty()
+        assert !s.panes.visit
+        // A click takes over, which saves the page and closes what was open.
+        send(mut s, 1, .Body { ev: event(.Down { button: .Left, clicks: 1 }) })
+        assert s.win == 1 && !s.away[0].dirty && s.away[0].slash is .None && ops(s) > 0
+    }
+}
+
+test "notes in the folder stay the same in both, and an empty one isn't dropped under a window" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let s = potion.around_tests.begin("/n")
+        let trip = potion.around_tests.note(mut s, "Trip", "Pack")
+        cmd(mut s, 1, potion.cmd.WINDOW_OPEN)
+        assert s.windows() == [1, 2] && s.open_in(2) == trip
+        s.bring(2)
+        s.ed.go(potion.doc.Pos { b: 1, o: 4 }, false)
+        text(mut s, 2, " socks")
+        assert seen(mut s, 1) == "Trip|Pack socks"
+        s.bring(1)
+        s.ed.go(potion.doc.Pos { b: 1, o: 0 }, false)
+        text(mut s, 1, "Do ")
+        assert seen(mut s, 2) == "Trip|Do Pack socks"
+        s.bring(2)
+        let i = s.lib.index(trip) ?? 9
+        assert s.lib.read_note(i) is .Some(p) && p.blocks[1].text == "Do Pack socks"
+        // An empty note on show in both is forgotten when the last of them leaves it.
+        cmd(mut s, 2, potion.cmd.NEW)
+        let blank = s.open.clone()
+        cmd(mut s, 2, potion.cmd.WINDOW_OPEN)
+        s.show(trip)
+        send(mut s, 2, .Dismiss)
+        assert s.lib.index(blank) is .Some(_) && s.open_in(3) == blank
+        // The folder is read again when the app comes to the front.
+        send(mut s, 2, .Size { info: ui.WindowInfo { w: 832.0, h: 600.0, focused: true } })
+        s.bring(3)
+        s.show(trip)
+        assert s.lib.index(blank) is .None
+        // One deleted for good under a window gives way to another page.
+        let gone = potion.around_tests.note(mut s, "Gone", "")
+        s.bring(1)
+        s.show(gone)
+        s.bring(2)
+        assert (try s.lib.erase(s.lib.index(gone) ?? 9)) is .Ok(_)
+        assert !seen(mut s, 1).contains("Gone") && s.open_in(1) != gone
+    }
+}
+
+test "closing one keeps the others, and closing them all is quitting" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let s = twice("/c")
+        at(mut s, 1, potion.offline_tests.line_id(0), 0)
+        text(mut s, 1, "Kept ")
+        // The red button of the window worked in, with something unsaved.
+        send(mut s, 1, .Shut { win: 1 })
+        assert s.panes.shut == [1] && !s.close_asked()
+        assert s.windows() == [2] && s.win == 2 && s.panes.shut.is_empty() && seen(mut s, 2).contains("Kept alpha") && ops(s) > 0
+        // Its tabs can be opened again.
+        assert s.tabs.shut.len() == 1
+        assert s.goodbye() is .Quit
+        cmd(mut s, 2, potion.cmd.WINDOW_NEW)
+        assert s.goodbye() is .Shut { win } && win == 2
+        // Quitting asks them all, and none is closed.
+        for win in s.windows() { send(mut s, win, .Shut { win }) }
+        assert s.close_asked() && s.windows().len() == 2
+    }
+}
+
+test "windows, their pages, tabs and places come back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.seconds(1))
+        let s = potion.around_tests.begin("/k")
+        let a = potion.around_tests.note(mut s, "Ann", "")
+        let b = potion.around_tests.note(mut s, "Bob", "")
+        let _ = s.new_window(potion.strip.spot(s, a))
+        s.bring(2)
+        potion.strip.open(mut s, potion.strip.spot(s, b), false)
+        s.frame = "120 640"
+        s.side = false
+        s.w = 900.0
+        s.bring(1)
+        let win = s.win
+        send(mut s, win, .Tick)
+        let two = potion.app.State {}
+        if (try potion.store.Library.open("/k")) is .Ok(l) { two.lib = l.clone() }
+        potion.strip.wake(mut two)
+        two.wake_windows()
+        assert two.windows() == [1, 2] && two.win == 2
+        let front = two.win
+        send(mut two, front, .Started)
+        assert two.open == b && two.open_in(1) == a && two.tabs_in(1).all.len() == 2 && two.tabs.all.len() == s.tabs.all.len()
+        let _ = two.flip(1)
+        assert two.frame == "120 640" && !two.side && two.w == 900.0 && potion.offline_tests.shown(two).starts_with("Ann")
+        let _ = two.flip(2)
+        // Closed ones don't.
+        two.panes.shut.push(1)
+        let _ = two.close_asked()
+        send(mut two, 2, .Tick)
+        let three = potion.app.State {}
+        three.lib = two.lib.clone()
+        three.wake_windows()
+        assert three.windows() == [1]
+    }
+}
+
+test "answers go to the window that asked, also when both did" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let s = twice("/q")
+        for win in [1u64, 2] {
+            cmd(mut s, win, potion.cmd.QUICK)
+            if s.around.quick.clone() is .Some(p) { p.waiting = true; s.around.quick = .Some(move p) }
+        }
+        potion.around.heard(mut s, "quick", "0", "")
+        assert s.win == 2 && s.around.quick is .Some(p) && p.waiting && s.away[0].around.quick is .Some(q) && !q.waiting
+        potion.around.heard(mut s, "quick", "0", "")
+        assert s.win == 2 && s.around.quick is .Some(r) && !r.waiting
+    }
+}
+
+test "pictures go to the windows that show them, and files to the one they are held over" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let s = twice("/p")
+        s.put_pic("one", ui.ImageId { raw: 1u32 }, 4.0, 4.0, 64)
+        assert s.wanting("one") == [2] && s.wanting("none") == [1, 2]
+        s.bring(1)
+        s.put_pic("one", ui.ImageId { raw: 1u32 }, 4.0, 4.0, 64)
+        assert s.wanting("one").len() == 2 && s.pics_size == 64
+        s.host = 11
+        for p in mut s.away { p.host = 22 }
+        // Over the one behind, nothing is taken from the one worked in.
+        at(mut s, 1, potion.offline_tests.line_id(0), 0)
+        text(mut s, 1, "x")
+        s.drop_for("over 300 200 22\n/tmp/a.png")
+        assert s.win == 1 && s.dirty && s.drop is .None && s.away[0].drop is .Some(_)
+        s.drop_for("away 0 0 22\n")
+        assert s.away[0].drop is .None
+        s.drop_for("over 300 200 11\n/tmp/a.png")
+        assert s.drop is .Some(_) && s.away[0].drop is .None
+    }
+}
+
+test "both windows' tabs are kept up to date, and signing out leaves one window" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let s = twice("/s")
+        cmd(mut s, 2, potion.cmd.NEW)
+        let two = potion.live.wanted(s)
+        s.bring(1)
+        assert potion.live.wanted(s) == two
+        text(mut s, 1, "x")
+        cmd(mut s, 1, potion.cmd.SIGN_OUT)
+        assert s.windows().len() == 1
+    }
+}
+
+test "an import, a capture and a newer version belong to every window" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        let s = twice("/shared")
+        s.around.bring.job = .Some(potion.bring.Job { parts: 7 })
+        s.around.grab.open = true
+        s.around.update.shown = true
+        let _ = s.flip(1)
+        assert s.around.bring.job is .Some(j) && j.parts == 7
+        assert s.around.grab.open && s.around.update.shown
+    }
+}
+
+test "a tab becomes a window, and one window works as before" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let s = potion.around_tests.begin("/t")
+        let a = potion.around_tests.note(mut s, "Ann", "")
+        assert s.windows() == [1] && s.panes.shut.is_empty() && s.goodbye() is .Quit
+        // ⌘-click opens a tab behind, with ⇧ a window.
+        s.aside(a, false)
+        assert s.tabs.all.len() == 2 && s.windows() == [1]
+        s.aside(a, true)
+        assert s.tabs.all.len() == 2 && s.windows() == [1, 2] && s.win == 1 && s.open_in(2) == a
+        assert s.tabs_in(2).all.len() == 1
+    }
+}
+
+/// Writes in a cell of the database on show, as a paste does.
+priv fn write(mut s: potion.app.State, win: u64, at: (u64, u64), what: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    s.bring(win)
+    s.cell = at
+    s.mark = at
+    potion.grid.paste(mut s, what)
+    send(mut s, win, .Dismiss)
+}
+/// What a window has in a cell, once it has caught up.
+priv fn cell(mut s: potion.app.State, win: u64, row: u64, col: u64) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let was = s.win
+    let _ = s.flip(win)
+    s.keep_up()
+    let out = s.desk.t.rows[row].cells[col].clone()
+    let _ = s.flip(was)
+    out
+}
+
+test "a database in two windows takes turns, each with its own view" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let s = potion.desk_tests.begin(9)
+        s.show("ncc")
+        send(mut s, 1, .Dismiss)
+        cmd(mut s, 1, potion.cmd.WINDOW_NEW)
+        s.bring(2)
+        let nu = s.desk.t.columns.find_index({ c => c.id == "nu" }) ?? 0
+        let (a, b) = (cell(mut s, 1, 0, nu), cell(mut s, 2, 0, nu))
+        assert a == b && a != ""
+        write(mut s, 2, (0, 0), "Sweep")
+        assert cell(mut s, 1, 2, 0) == "Sweep" || cell(mut s, 1, 0, 0) == "Sweep"
+        let one = potion.desk_tests.sent(s).len()
+        write(mut s, 1, (1, 0), "Mop")
+        let ops = potion.desk_tests.sent(s)
+        // One edit each, and neither sends the other's again.
+        assert ops.len() == one + 1 && ops.filter({ o => o.contains("Sweep") }).len() == one && ops.filter({ o => o.contains("Mop") }).len() == 1
+        assert potion.desk_tests.names(s).starts_with("Sweep,Mop,")
+        let _ = seen(mut s, 2)
+        // Undo in the other window takes back the last edit, and only that.
+        cmd(mut s, 2, potion.cmd.UNDO)
+        send(mut s, 2, .Dismiss)
+        let _ = seen(mut s, 1)
+        let _ = s.flip(1)
+        assert potion.desk_tests.names(s).starts_with("Sweep,1,")
+        let _ = s.flip(2)
+        s.bring(1)
+        s.bring(2)
+        let _ = s.save()
+        assert s.away.all({ p => !p.dirty }) && !s.dirty
+    }
+}
+
+test "a database in a page and on its own agree" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(20))
+        let s = potion.desk_tests.begin(9)
+        s.show("ncc")
+        send(mut s, 1, .Dismiss)
+        let _ = s.new_window(potion.strip.spot(s, potion.notion.note_id("pp")))
+        s.bring(2)
+        assert s.enter(s.ed.blocks.find_index({ b => b.src == "db" }) ?? 0)
+        write(mut s, 2, (0, 0), "Sweep")
+        let n = potion.desk_tests.sent(s).len()
+        s.bring(1)
+        assert potion.desk_tests.names(s).starts_with("Sweep,") && potion.desk_tests.sent(s).len() == n
+        write(mut s, 1, (0, 0), "Mop")
+        s.bring(2)
+        assert s.desk.t.rows.any({ r => r.cells[0] == "Mop" }) && !s.desk.t.rows.any({ r => r.cells[0] == "Sweep" })
+        // A row's own page has its new name too.
+        let row = s.desk.t.rows[s.desk.t.rows.find_index({ r => r.cells[0] == "Mop" }) ?? 0].page.clone()
+        if row != "" { s.show(row); assert s.ed.title() == "Mop" }
+        assert potion.desk_tests.sent(s).filter({ o => o.contains("Sweep") }).len() == n
+    }
+}
+
+struct Dice { seed: u64, n: u64 = 0 }
+priv fn Dice.pick(mut d: Dice, of: u64) -> u64 { d.n += 1; std.hash.xxh64("${d.seed} ${d.n}", 5) % of }
+
+/// Without the empty lines, which Notion's stand-in doesn't always write.
+priv fn full(lines: str) -> str { let out: str = ""; for x in lines.split("|") { if x != "" { out.push("|$x") } }; out }
+
+/// Things done by chance in three windows on one page, which has to be the same in all of them, on this
+/// Mac and in Notion. Returns what went wrong, or nothing.
+priv fn history(seed: u64, most: u64) -> str needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock, std.sys.Clock.TestControl } {
+    let d = Dice { seed }
+    let w = potion.notion.World {}
+    w.start(potion.offline_tests.four())
+    let s = twice("/h$seed")
+    cmd(mut s, 2, potion.cmd.WINDOW_NEW)
+    let log: str = ""
+    for n in 0..40u64 {
+        let all = s.windows()
+        let win = all[std.num.min(d.pick(3), std.num.min(most, all.len()) - 1)]
+        let what = d.pick(11)
+        log.push("\n$n: $what in $win")
+        s.bring(win)
+        s.focused = true
+        if s.why_frozen() != "" || s.ed.blocks.len() < 2 { talk(mut s, mut w, 2); continue }
+        match what {
+            0 | 1 | 2 | 3 => {
+                let b = 1 + d.pick(s.ed.blocks.len() - 1)
+                s.ed.go(potion.doc.Pos { b, o: if d.pick(2) == 0 { 0u64 } else { s.ed.blocks[b].text.len() } }, false)
+                text(mut s, win, " w$n")
+            }
+            4 => { let b = 1 + d.pick(s.ed.blocks.len() - 1); s.ed.go(potion.doc.Pos { b, o: s.ed.blocks[b].text.len() }, false); send(mut s, win, .Body { ev: event(.Key { key: .Enter, repeat: false }) }); text(mut s, win, "n$n") }
+            5 => { cmd(mut s, win, potion.cmd.UNDO) }
+            6 => { cmd(mut s, win, potion.cmd.REDO) }
+            7 => { let id = potion.offline_tests.line_id(d.pick(3)); if w.has(id) && ops(s) == 0 && !s.dirty { w.edit(potion.offline_tests.told(id, "${w.text(id)} t$n")) } }
+            8 => { talk(mut s, mut w, 3) }
+            9 => if most > 1 && s.windows().len() > 2 { s.panes.shut.push(win); if s.close_asked() { return "seed $seed quit" } }
+            _ => if most > 1 && s.windows().len() < 3 { cmd(mut s, win, potion.cmd.WINDOW_NEW) }
+        }
+        let had = potion.offline_tests.shown(s)
+        for other in s.windows() { let it = seen(mut s, other); if it != had { return "seed $seed, window $other after $log\n$it\n$had" } }
+        if s.away.any({ p => p.dirty }) { return "seed $seed: unsaved behind after $log" }
+    }
+    let _ = s.save()
+    talk(mut s, mut w, 30)
+    // What others wrote since is looked for after a while.
+    std.sys.Clock.Test.set_step(std.time.seconds(20))
+    talk(mut s, mut w, 12)
+    std.sys.Clock.Test.set_step(std.time.millis(150))
+    let had = full(potion.offline_tests.shown(s))
+    let there = full("Plan|${w.lines(potion.offline_tests.PLAN).replace("(", "|").replace(")", "")}")
+    if !s.net.out.is_empty() || !w.refused.is_empty() { return "seed $seed: ${s.net.out.len()} left, refused ${w.refused}$log" }
+    if s.net.clash.is_empty() && had != there { return "seed $seed$log\n$had\n$there" }
+    ""
+}
+
+test "whatever is done in three windows, they and Notion agree" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.offline_tests.Wire, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(150))
+        let bad: str = ""
+        for seed in 1..61u64 { let a = history(seed, 3); let b = history(seed, 1); if a != "" || b != "" { bad.push("$seed:${a == ""}/${b == ""} ") } }
+        assert bad == ""
+    }
+}

@@ -24,7 +24,7 @@ priv fn sample(n: u64) -> str {
     l
 }
 
-priv fn begin(n: u64) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+pub fn begin(n: u64) -> potion.app.State needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
     let s = potion.app.State {}
     if (try potion.store.Library.open("/n")) is .Ok(l) { s.lib = l.clone() }
     send(mut s, .Started)
@@ -49,17 +49,17 @@ priv fn click(mut s: potion.app.State, x: f32, y: f32) needs { potion.layout.Met
     send(mut s, .Body { ev: event(.Down { button: .Left, clicks: 1 }, x, y) })
     send(mut s, .Body { ev: event(.Up { button: .Left }, x, y) })
 }
-priv fn tab(mut s: potion.app.State, id: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { potion.tabs.act(mut s, .Pick(id.clone()), 0.0, 0.0); rest(mut s) }
+pub fn tab(mut s: potion.app.State, id: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } { potion.tabs.act(mut s, .Pick(id.clone()), 0.0, 0.0); rest(mut s) }
 
 /// The names on show, in order.
-priv fn names(s: potion.app.State) -> str {
+pub fn names(s: potion.app.State) -> str {
     let out: str = ""
     for i in 0..potion.grid.shown_rows(s) { if potion.grid.row_of(s, i) is .Some(r) { if i > 0 { out.push(",") }; out.push(s.desk.t.rows[r].cells[0].replace("Chore ", "")) } }
     out
 }
 priv fn column(t: potion.table.Table, id: str) -> u64 { t.columns.find_index({ c => c.id == id }) ?? 99 }
 /// Every operation waiting for Notion.
-priv fn sent(s: potion.app.State) -> Vec<str> { let out: Vec<str> = []; for t in s.net.out { for o in t.ops { out.push(o.clone()) } }; out }
+pub fn sent(s: potion.app.State) -> Vec<str> { let out: Vec<str> = []; for t in s.net.out { for o in t.ops { out.push(o.clone()) } }; out }
 priv fn about(ops: [str], word: str) -> u64 { let n: u64 = 0; for o in ops { if o.contains(word) { n += 1 } }; n }
 
 test "tabs are in order, switch, and are remembered" {
@@ -284,6 +284,8 @@ priv layer Names: potion.mac.Mac {
     fn listen(_on: bool) {}
     fn capture(_what: str, _text: str) -> i32 { 0 }
     fn zone() -> str { "UTC" }
+    fn window(_host: u64) -> str { "" }
+    fn window_empty(_host: u64) {}
     fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
     fn spotlight(_what: str, _data: str) -> Option<str> { .None }
     fn update(_what: str) -> Option<str> { .None }

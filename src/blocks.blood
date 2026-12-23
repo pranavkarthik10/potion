@@ -976,7 +976,7 @@ pub fn State.known(mut s: State, url: str) { let _ = s.asked.put(url.clone(), tr
 
 /// Files being dragged over the window, or let go on it.
 pub fn State.hear_drops(mut s: State) needs { potion.mac.Mac, std.sys.Fs, potion.layout.Metrics } {
-    while potion.mac.Mac.dropped() is .Some(told) { s.hear_drop(told) }
+    while potion.mac.Mac.dropped() is .Some(told) { s.drop_for(told) }
 }
 
 pub fn State.hear_drop(mut s: State, told: str) needs { potion.mac.Mac, std.sys.Fs, potion.layout.Metrics } {

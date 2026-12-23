@@ -99,7 +99,13 @@ pub fn visit(mut s: potion.app.State, x: potion.strip.Spot, tab: bool, front: bo
 
 /// Shows the page the front tab was left at.
 pub fn begin(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
-    if s.open != "" || potion.settings.begin(mut s) || s.tabs.on >= s.tabs.all.len() { return }
+    if s.open != "" || potion.settings.begin(mut s) { return }
+    resume(mut s)
+}
+
+/// The same without what the settings say.
+pub fn resume(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if s.tabs.on >= s.tabs.all.len() { return }
     let x = s.tabs.all[s.tabs.on].at.clone()
     if x.id == "" { return }
     // A page that can't be fetched, such as a note deleted from the folder, is no place to start.
@@ -199,12 +205,33 @@ priv fn strip(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.
         .Down { button, clicks } => { potion.tips.hush(mut s); match potion.strip.at(s, ev.x) {
             .None => if button is .Left { potion.mac.Mac.title_bar(clicks) }
             .Some((i, x)) => {
+                if button is .Right { tab_menu(mut s, i, ev.x, mut c); return }
                 if x || !(button is .Left) { let _ = potion.strip.close(mut s, i); return }
                 potion.strip.pick(mut s, i)
                 s.around.held = .Some((i, ev.x))
                 s.focus_body(mut c)
             }
         } }
+        _ => {}
+    }
+}
+
+/// What a right click on a tab offers.
+priv fn tab_menu(mut s: potion.app.State, i: u64, x: f32, mut c: ui.Cmds<potion.app.Msg>) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let at = s.tabs.all[i].at.clone()
+    let got = potion.mac.Mac.menu(potion.cmd.tab_menu(at.id != "", s.tabs.all.len() > 1), s.side_w() + x, potion.strip.HIGH - 8.0)
+    match got {
+        potion.cmd.WINDOW_OPEN => { let _ = s.new_window(at) }
+        potion.cmd.TAB_OUT => {
+            // The page goes with all the places the tab has been to.
+            if !s.save() { return }
+            potion.strip.leaving(mut s)
+            let t = s.tabs.all[i].clone()
+            let id = s.new_window(t.at)
+            if potion.strip.close(mut s, i) { let _ = s.tabs.shut.try_pop() }
+            if s.away.find_index({ p => p.id == id }) is .Some(k) { s.away[k].tabs.all = [move t] }
+        }
+        potion.cmd.TAB_CLOSE => if !potion.strip.close(mut s, i) { c.send(s.goodbye()) }
         _ => {}
     }
 }
@@ -279,7 +306,11 @@ pub fn run(mut s: potion.app.State, id: i32, mut c: ui.Cmds<potion.app.Msg>) nee
             potion.strip.open(mut s, potion.strip.Spot {}, true)
             if s.open == "" { open_quick(mut s, .Open, mut c) }
         }
-        potion.cmd.TAB_CLOSE => { let on = s.tabs.on; if !potion.strip.close(mut s, on) { c.send(.Quit) } else { s.focus_body(mut c) } }
+        potion.cmd.TAB_CLOSE => { let on = s.tabs.on; if !potion.strip.close(mut s, on) { c.send(s.goodbye()) } else { s.focus_body(mut c) } }
+        potion.cmd.WINDOW_NEW => { let on = s.open.clone(); let x = potion.strip.spot(s, on); let _ = s.new_window(x) }
+        potion.cmd.WINDOW_OPEN => { let on = s.open.clone(); if on == "" { potion.mac.Mac.beep() } else { s.aside(on, true) } }
+        potion.cmd.WINDOW_LINK => { let url = s.ed.link_at(s.ed.sel.caret); if url.starts_with(potion.md.PAGE_LINK) { s.aside(url[potion.md.PAGE_LINK.len()..].clone(), true) } else { potion.mac.Mac.beep() } }
+        potion.cmd.WINDOW_CLOSE => c.send(s.goodbye())
         potion.cmd.TAB_REOPEN => { potion.strip.reopen(mut s); s.focus_body(mut c) }
         potion.cmd.TAB_NEXT | potion.cmd.TAB_PREV => { potion.strip.step(mut s, id == potion.cmd.TAB_NEXT); s.focus_body(mut c) }
         potion.cmd.COMMENT => potion.talk.begin(mut s, mut c)
@@ -311,6 +342,13 @@ pub fn after(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { po
 
 /// Answers to what was asked here. `tag` is what follows "around ".
 pub fn heard(mut s: potion.app.State, tag: str, code: str, body: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let was = s.win
+    if s.asked_by(tag) is .Some(w) { let _ = s.flip(w) }
+    heard_here(mut s, tag, code, body)
+    let _ = s.flip(was)
+}
+
+priv fn heard_here(mut s: potion.app.State, tag: str, code: str, body: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let good = code == "200"
     if tag == "quick" { potion.quick.heard(mut s, good, body) }
     else if tag.starts_with("copy ") || tag.starts_with("copycheck ") || tag == "printed" || tag.starts_with("links ") || tag.starts_with("past ") || tag.starts_with("then ") { potion.page.heard(mut s, tag, good, body) }

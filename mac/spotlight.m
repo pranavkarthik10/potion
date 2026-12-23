@@ -54,8 +54,8 @@ static void enqueue_open(NSString *raw) {
 static void bring_front(NSApplication *app) {
     [app activateIgnoringOtherApps:YES];
     NSWindow *w = app.keyWindow && !rn_capture_is(app.keyWindow) ? app.keyWindow : app.mainWindow;
-    // While the window is minimized nothing is key or main. Helper windows that never show are passed over.
-    for (NSWindow *one in app.windows) {
+    // While the window is minimized nothing is key or main. The one furthest in front comes first. Helper windows that never show are passed over.
+    for (NSWindow *one in [app.orderedWindows arrayByAddingObjectsFromArray:app.windows]) {
         if (w) break;
         if (one.isMiniaturized || (one.isVisible && one.canBecomeMainWindow)) w = one;
     }

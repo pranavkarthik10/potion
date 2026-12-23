@@ -237,6 +237,7 @@ pub fn pump(mut s: potion.app.State) needs { potion.mac.Mac } {
     }
     let last = s.net.loaded.lookup(s.open) ?? 0
     if s.net.want == "" && s.focused && s.is_notion() && now - last > (if s.around.live.open && !s.is_table() { 60 } else { LOOK_AGAIN }) * SECOND { s.net.want = s.open.clone() }
+    if s.net.want == "" && s.focused { s.look_behind((if s.around.live.open { 60 } else { LOOK_AGAIN }) * SECOND) }
     if s.net.want == "" { if s.net.line.try_pop() is .Some(id) { s.net.want = id } }
     if s.net.want != "" && !s.net.loading && now >= s.net.load_at { load(mut s) }
 }
@@ -582,7 +583,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
         let _ = s.net.loaded.put(id.clone(), s.now.ns)
         if x.table is .None && (more ?? "") == "" { potion.copy.whole(mut s, id) }
         s.net.stale = true
-        if id == s.open { for d in s.framed_notes() { if !s.net.line.contains(d) && s.now.ns - (s.net.loaded.lookup(d) ?? 0) > 2 * LOOK_AGAIN * SECOND { s.net.line.push(d.clone()) } } }
+        for d in s.framed_in(id) { if !s.net.line.contains(d) && s.now.ns - (s.net.loaded.lookup(d) ?? 0) > 2 * LOOK_AGAIN * SECOND { s.net.line.push(d.clone()) } }
         // Now that its view is known, a database can be asked for its rows.
         if !(x.table is .None) && !x.simple && x.view_id == "" { s.net.want = move id; s.net.load_at = s.now.ns + SECOND / 5 }
     }
@@ -598,7 +599,7 @@ priv fn settled(s: potion.app.State) -> bool {
 
 /// Whether the notes can be brought up to date without getting in the way of an edit.
 pub fn calm(s: potion.app.State) -> bool {
-    s.net.stale && !potion.page.in_past(s) && !s.net.busy && ((s.net.out.is_empty() && s.net.touched.is_empty()) || held(s)) && !s.dirty && !s.hub.dirty && s.edit is .None && s.slash is .None && s.picker is .None && (if s.pop is .Some(p) { p.waits() } else { true }) && s.composing == 0 && s.drag == potion.app.Drag.None
+    s.net.stale && !s.away.any({ p => p.dirty }) && !potion.page.in_past(s) && !s.net.busy && ((s.net.out.is_empty() && s.net.touched.is_empty()) || held(s)) && !s.dirty && !s.hub.dirty && s.edit is .None && s.slash is .None && s.picker is .None && (if s.pop is .Some(p) { p.waits() } else { true }) && s.composing == 0 && s.drag == potion.app.Drag.None
 }
 
 pub fn fresh_items(mut s: potion.app.State) -> Vec<str> {
@@ -735,4 +736,4 @@ pub fn star(mut s: potion.app.State, i: u64) -> bool needs { std.sys.Fs } {
 }
 
 /// Whether everything typed is in Notion, and everything in Notion is shown.
-pub fn idle(s: potion.app.State) -> bool { !s.dirty && !s.hub.dirty && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.net.stale }
+pub fn idle(s: potion.app.State) -> bool { !s.dirty && !s.hub.dirty && !s.away.any({ p => p.dirty }) && s.net.out.is_empty() && !s.net.busy && s.net.touched.is_empty() && !s.net.stale }

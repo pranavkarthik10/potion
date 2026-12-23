@@ -1,0 +1,720 @@
+/// Several windows on one library, one queue and one connection. `State` holds the window being handled,
+/// as if it were the only one. What belongs to the others waits in `State.away`, and the two change
+/// places around each message and each drawing.
+///
+/// Only one window at a time may hold changes that aren't saved: the last one that was worked in. It
+/// saves before another takes over. A page on show in two windows is taken over whole, with what Undo
+/// knows of it, so there is never an older copy to type in.
+namespace potion.app
+
+/// What each window has of its own. A field added to `State` belongs to all of them unless it is here too.
+pub struct Pane {
+    pub id: u64 = 0
+    pub host: u64 = 0
+    pub w: f32 = 1080.0
+    pub h: f32 = 720.0
+    pub focused: bool = false
+    pub frame: str = ""
+    seen: Seen = Seen {}
+
+    pub side: bool = true
+    pub trash: bool = false
+    pub find: ui.TextField = ui.TextField {}
+    pub finding: bool = false
+    pub rows: Vec<Row> = []
+    pub rows_h: f32 = 0.0
+    pub side_scroll: f32 = 0.0
+    pub side_hover: Option<u64> = .None
+    pub side_x: f32 = 0.0
+    pub side_at: u64 = 0
+    pub rail: potion.side.Rail = potion.side.Rail {}
+    pub tips: potion.tips.Tips = potion.tips.Tips {}
+    pub pics: Map<str, Pic> = Map.new()
+    pub pics_size: u64 = 0
+    pics_tick: u64 = 0
+    pub pics_drop: Vec<ui.ImageId> = []
+    asked: Map<str, bool> = Map.new()
+    pics_due: bool = true
+
+    pub open: str = ""
+    pub dirty: bool = false
+    pub changed_at: i64 = 0
+    pub seen_edits: u64 = 0
+    pub ed: potion.doc.Editor = potion.doc.Editor {}
+    pub lay: potion.layout.Layout = potion.layout.Layout {}
+    pub scroll: f32 = 0.0
+    goal: Option<f32> = .None
+    pub drag: Drag = .None
+    pub composing: u64 = 0
+    pub slash: Option<Slash> = .None
+    pub typing: bool = false
+    pub blink: bool = true
+    pub x: f32 = -1000.0
+    pub y: f32 = -1000.0
+    pub cursor: ui.PointerCursor = .Default
+
+    pub desk: potion.table.Desk = potion.table.Desk {}
+    pub edit: Option<Edit> = .None
+    pub cell: (u64, u64) = first()
+    pub mark: (u64, u64) = first()
+    pub sx: f32 = 0.0
+    pub over_lane: Option<u64> = .None
+    pub hub: Hub = Hub {}
+    pub pop: Option<potion.pop.Pop> = .None
+    pub panel: potion.panel.Panel = potion.panel.Panel {}
+    pub past: Vec<potion.base.Past> = []
+    pub ahead: Vec<potion.base.Past> = []
+
+    pub tabs: potion.strip.Tabs = potion.strip.Tabs {}
+    pub around: potion.around.Around = potion.around.Around {}
+    pub grip: Option<u64> = .None
+    pub drop: Option<Drop> = .None
+    pub picker: Option<Picker> = .None
+    pub outlined: bool = false
+    moving: (u64, u64) = first()
+    pub hues: Map<u64, Vec<potion.code.Run>> = Map.new()
+}
+
+/// How far a window has kept up with the others.
+pub struct Seen {
+    /// The list, the pages and their number when it was last looked at.
+    lists: u64 = 0
+    puts: u64 = 0
+    notes: u64 = 0
+    /// The versions of the page and databases it shows, by note.
+    prints: Map<str, u64> = Map.new()
+    /// When its document last changed, as `Panes.clock` counts, and what it was like then.
+    at: u64 = 0
+    like: Like = Like {}
+    /// Which reading of the page this is. Versions of blocks only mean something within one.
+    born: u64 = 0
+    /// It shows another window's typing that isn't saved yet.
+    lent: bool = false
+}
+
+@derive(Copy, Eq)
+struct Like { ed: u64 = 0, desk: u64 = 0, print: u64 = 0, born: u64 = 0, dirty: bool = false }
+
+/// What all windows share about each other.
+pub struct Panes {
+    clock: u64 = 0
+    births: u64 = 0
+    lists: u64 = 0
+    /// A message for a window that isn't being worked in, which leaves everything else alone.
+    pub visit: bool = false
+    /// Windows asked to close, all at once when the app is asked to quit.
+    pub shut: Vec<u64> = []
+}
+
+// ---- changing places
+
+/// Puts window `id` in `State` and what was there aside. False when there is no such window.
+pub fn State.flip(mut s: State, id: u64) -> bool {
+    if id == s.win { return true }
+    let .Some(k) = s.away.find_index({ p => p.id == id }) else { return false }
+    let .Some(p) = s.away.try_remove(k) else { return false }
+    std.mem.swap(mut s.host, mut p.host)
+    std.mem.swap(mut s.w, mut p.w)
+    std.mem.swap(mut s.h, mut p.h)
+    std.mem.swap(mut s.focused, mut p.focused)
+    std.mem.swap(mut s.frame, mut p.frame)
+    std.mem.swap(mut s.seen, mut p.seen)
+    std.mem.swap(mut s.side, mut p.side)
+    std.mem.swap(mut s.trash, mut p.trash)
+    std.mem.swap(mut s.find, mut p.find)
+    std.mem.swap(mut s.finding, mut p.finding)
+    std.mem.swap(mut s.rows, mut p.rows)
+    std.mem.swap(mut s.rows_h, mut p.rows_h)
+    std.mem.swap(mut s.side_scroll, mut p.side_scroll)
+    std.mem.swap(mut s.side_hover, mut p.side_hover)
+    std.mem.swap(mut s.side_x, mut p.side_x)
+    std.mem.swap(mut s.side_at, mut p.side_at)
+    std.mem.swap(mut s.rail, mut p.rail)
+    std.mem.swap(mut s.tips, mut p.tips)
+    std.mem.swap(mut s.pics, mut p.pics)
+    std.mem.swap(mut s.pics_size, mut p.pics_size)
+    std.mem.swap(mut s.pics_tick, mut p.pics_tick)
+    std.mem.swap(mut s.pics_drop, mut p.pics_drop)
+    std.mem.swap(mut s.asked, mut p.asked)
+    std.mem.swap(mut s.pics_due, mut p.pics_due)
+    std.mem.swap(mut s.open, mut p.open)
+    std.mem.swap(mut s.dirty, mut p.dirty)
+    std.mem.swap(mut s.changed_at, mut p.changed_at)
+    std.mem.swap(mut s.seen_edits, mut p.seen_edits)
+    std.mem.swap(mut s.ed, mut p.ed)
+    std.mem.swap(mut s.lay, mut p.lay)
+    std.mem.swap(mut s.scroll, mut p.scroll)
+    std.mem.swap(mut s.goal, mut p.goal)
+    std.mem.swap(mut s.drag, mut p.drag)
+    std.mem.swap(mut s.composing, mut p.composing)
+    std.mem.swap(mut s.slash, mut p.slash)
+    std.mem.swap(mut s.typing, mut p.typing)
+    std.mem.swap(mut s.blink, mut p.blink)
+    std.mem.swap(mut s.x, mut p.x)
+    std.mem.swap(mut s.y, mut p.y)
+    std.mem.swap(mut s.cursor, mut p.cursor)
+    std.mem.swap(mut s.desk, mut p.desk)
+    std.mem.swap(mut s.edit, mut p.edit)
+    std.mem.swap(mut s.cell, mut p.cell)
+    std.mem.swap(mut s.mark, mut p.mark)
+    std.mem.swap(mut s.sx, mut p.sx)
+    std.mem.swap(mut s.over_lane, mut p.over_lane)
+    std.mem.swap(mut s.hub, mut p.hub)
+    std.mem.swap(mut s.pop, mut p.pop)
+    std.mem.swap(mut s.panel, mut p.panel)
+    std.mem.swap(mut s.past, mut p.past)
+    std.mem.swap(mut s.ahead, mut p.ahead)
+    std.mem.swap(mut s.tabs, mut p.tabs)
+    std.mem.swap(mut s.around, mut p.around)
+    std.mem.swap(mut s.grip, mut p.grip)
+    std.mem.swap(mut s.drop, mut p.drop)
+    std.mem.swap(mut s.picker, mut p.picker)
+    std.mem.swap(mut s.outlined, mut p.outlined)
+    std.mem.swap(mut s.moving, mut p.moving)
+    std.mem.swap(mut s.hues, mut p.hues)
+    s.stay(mut p)
+    std.mem.swap(mut s.win, mut p.id)
+    s.away.push(move p)
+    true
+}
+
+/// Parts of `rail`, `tabs` and `around` that all windows share come back after the swap.
+priv fn State.stay(mut s: State, mut p: Pane) {
+    std.mem.swap(mut s.rail.width, mut p.rail.width)
+    std.mem.swap(mut s.rail.hand, mut p.rail.hand)
+    std.mem.swap(mut s.rail.due, mut p.rail.due)
+    std.mem.swap(mut s.rail.done, mut p.rail.done)
+    std.mem.swap(mut s.rail.undone, mut p.rail.undone)
+    std.mem.swap(mut s.tabs.seen, mut p.tabs.seen)
+    std.mem.swap(mut s.around.kept, mut p.around.kept)
+    std.mem.swap(mut s.around.folk, mut p.around.folk)
+    std.mem.swap(mut s.around.lately, mut p.around.lately)
+    std.mem.swap(mut s.around.shelf, mut p.around.shelf)
+    std.mem.swap(mut s.around.rack, mut p.around.rack)
+    std.mem.swap(mut s.around.live, mut p.around.live)
+    std.mem.swap(mut s.around.bring, mut p.around.bring)
+    std.mem.swap(mut s.around.grab, mut p.around.grab)
+    std.mem.swap(mut s.around.update, mut p.around.update)
+    std.mem.swap(mut s.around.tabs_due, mut p.around.tabs_due)
+    std.mem.swap(mut s.around.visits, mut p.around.visits)
+    std.mem.swap(mut s.around.visits_at, mut p.around.visits_at)
+    std.mem.swap(mut s.around.page.copying, mut p.around.page.copying)
+    std.mem.swap(mut s.around.page.asked, mut p.around.page.asked)
+    std.mem.swap(mut s.around.page.kept, mut p.around.page.kept)
+}
+
+/// Every window, in the order they were made.
+pub fn State.windows(s: State) -> Vec<u64> {
+    let out: Vec<u64> = [s.win]
+    for p in s.away { out.push(p.id) }
+    out.sort_by({ a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } })
+    out
+}
+pub fn State.has(s: State, id: u64) -> bool { id == s.win || s.away.any({ p => p.id == id }) }
+
+/// The page a window shows, and its tabs.
+pub fn State.open_in(s: State, id: u64) -> str {
+    if id == s.win { return s.open.clone() }
+    if s.away.find_index({ p => p.id == id }) is .Some(k) { s.away[k].open.clone() } else { "" }
+}
+pub fn State.tabs_in(s: State, id: u64) -> view potion.strip.Tabs {
+    if s.away.find_index({ p => p.id == id }) is .Some(k) { s.away[k].tabs } else { s.tabs }
+}
+
+/// Whether a page is on show in another window.
+pub fn State.shown_too(s: State, id: str) -> bool { id != "" && s.away.any({ p => p.open == id }) }
+
+// ---- messages
+
+/// Handles a message for a window. Whatever could change something makes it the one being worked in.
+pub fn hand(mut s: State, win: u64, move m: Msg, mut c: ui.Cmds<Msg>)
+    needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    if win != s.win && s.has(win) {
+        if still(m) {
+            let was = s.win
+            let _ = s.flip(win)
+            s.keep_up()
+            s.panes.visit = true
+            on(mut s, move m, mut c)
+            s.panes.visit = false
+            let _ = s.flip(was)
+            s.keep_rows()
+            return
+        }
+        s.bring(win)
+    }
+    on(mut s, move m, mut c)
+    if s.away.is_empty() { return }
+    // A database can be on show elsewhere in many ways, all of which read what is saved.
+    if s.hub.dirty || (s.dirty && s.is_table()) { let _ = s.save() }
+    s.note_change()
+}
+
+/// Whether a message leaves pages alone, so that a window behind can have it: the pointer passing over, or its size.
+priv fn still(m: Msg) -> bool {
+    match m {
+        .Size { info } => !info.focused
+        .Side { ev } | .Body { ev } | .Bar { ev } | .Head { ev } | .Menu { ev } | .Pop { ev } | .Pick { ev } => quiet(ev)
+        .Around { m } => match m {
+            .Strip { ev } | .QuickList { ev } => quiet(ev)
+            .Bin { m } => m is .List { ev } && quiet(ev)
+            .Prefs { m } => m is .Sheet { ev } && quiet(ev)
+            _ => false
+        }
+        .Rail { m } => match m {
+            .Edge { ev } => quiet(ev)
+            .Over { ev, .. } => quiet(ev)
+            .Near { ev, .. } => quiet(ev)
+            .Nudge { .. } | .Due { .. } => true
+            .Hidden { .. } => false
+        }
+        .Settled | .Shut { .. } => true
+        _ => false
+    }
+}
+priv fn quiet(ev: ui.InputEvent) -> bool { ev.kind is .Move | .Leave | .Wheel { .. } | .Mods | .KeyUp { .. } | .Focus | .Blur | .Cancel }
+
+/// Makes a window the one being worked in. The one before saves first, and hands over a page they share.
+pub fn State.bring(mut s: State, id: u64) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if id == s.win || !s.has(id) { return }
+    s.rest()
+    let _ = s.flip(id)
+    s.keep_up()
+    s.join()
+    s.arrange()
+    s.around.tabs_due = true
+}
+
+/// Leaves a window as it can be while another is worked in: nothing half typed, nothing unsaved.
+priv fn State.rest(mut s: State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    potion.pop.close(mut s)
+    if s.around.prefs.clone() is .Some(p) { if p.record != 0 { potion.mac.Mac.listen(false); p.record = 0; s.around.prefs = .Some(move p) } }
+    potion.side.let_go(mut s)
+    potion.tips.away(mut s)
+    s.around.held = .None
+    s.finish_edit_quietly()
+    s.edit = .None
+    s.slash = .None
+    s.picker = .None
+    s.drag = .None
+    s.drop = .None
+    s.over_lane = .None
+    s.grip = .None
+    s.settle()
+    let _ = s.save()
+    s.note_change()
+    s.note_prints()
+}
+
+/// Counts a change to the document being worked in, so that the others know theirs is older.
+priv fn State.note_change(mut s: State) {
+    let now = Like { ed: s.ed.edits, desk: s.desk.edits, print: s.print_of(s.open), born: s.seen.born, dirty: s.dirty }
+    if now == s.seen.like { return }
+    s.seen.like = now
+    s.panes.clock += 1
+    s.seen.at = s.panes.clock
+}
+
+/// The version of a page as it is kept, or 0 when it isn't there.
+priv fn State.print_of(s: State, id: str) -> u64 {
+    if s.lib.live.get_view(id) is .Some(x) { return x.print }
+    if s.lib.index(id) is .Some(i) { s.lib.notes[i].seen_at.to_u64() } else { 0 }
+}
+
+/// Notes the versions of all that this window shows or could undo.
+priv fn State.note_prints(mut s: State) {
+    let now = Map.new<str, u64>()
+    if s.open != "" { let _ = now.put(s.open.clone(), s.print_of(s.open)) }
+    if s.hub.note != "" { let _ = now.put(s.hub.note.clone(), s.print_of(s.hub.note)) }
+    for p in s.past { let _ = now.put(p.db.clone(), s.print_of(p.db)) }
+    for p in s.ahead { let _ = now.put(p.db.clone(), s.print_of(p.db)) }
+    s.seen.prints = move now
+    s.seen.lists = s.panes.lists
+    s.seen.puts = s.lib.puts
+    s.seen.notes = s.lib.notes.len()
+}
+priv fn State.moved_on(s: State, seen: Seen, id: str) -> bool { seen.prints.lookup(id) != .Some(s.print_of(id)) }
+
+// ---- keeping up with the others
+
+/// Brings a window that was away up to now: its list, its page and its databases. Cheap when nothing changed.
+pub fn State.keep_up(mut s: State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let newer = s.newer()
+    if newer is .None && !s.stale_rows() && s.seen.puts == s.lib.puts && !s.pics_due { return }
+    let top = s.top_block()
+    s.keep_rows()
+    if s.open != "" && s.index() is .None {
+        // It was deleted for good, or never became a page.
+        s.open = ""
+        s.dirty = false
+        s.ed = potion.doc.Editor {}
+        s.hub.inner = ""
+        s.hub.note = ""
+        s.show_first()
+    } else if s.open != "" && !potion.page.in_past(s) {
+        if newer is .Some(k) { s.take(k, false) }
+        else if !s.dirty && !(s.seen.lent && s.away.any({ p => p.open == s.open && p.dirty })) && s.moved_on(s.seen, s.open) {
+            if !s.only_arts() { s.read_again() }
+            s.seen.at = s.panes.clock
+            s.seen.lent = false
+        }
+    }
+    if s.hub.inner != "" {
+        if !s.is_table() && !s.ed.blocks.any({ b => b.src == s.hub.inner }) { s.hub.inner = ""; s.hub.note = "" }
+        else if s.moved_on(s.seen, s.hub.note) { s.renew_inner() }
+    }
+    // An older version of a table that has changed since would undo what was done elsewhere too.
+    let prints = std.mem.take(mut s.seen.prints)
+    let same = Map.new<str, bool>()
+    for id in prints.keys() { if prints.lookup(id) == .Some(s.print_of(id)) { let _ = same.put(id.clone(), true) } }
+    s.past.retain({ p => same.contains(p.db) })
+    s.ahead.retain({ p => same.contains(p.db) })
+    if s.around.page.of == s.open { s.around.page.links = s.around.page.kept.lookup(s.open) ?? [] }
+    s.note_prints()
+    s.arrange()
+    s.hold(top)
+    potion.seek.follow(mut s)
+    potion.review.follow(mut s)
+    if s.pics_due { s.want_pics() }
+}
+
+priv fn State.stale_rows(s: State) -> bool { s.seen.lists != s.panes.lists || s.seen.notes != s.lib.notes.len() }
+
+/// Lists the pages again when another window changed them. Lines of the list are places in it.
+pub fn State.keep_rows(mut s: State) {
+    if !s.stale_rows() { return }
+    let was = s.panes.lists
+    s.list()
+    s.panes.lists = was
+    s.seen.lists = was
+}
+
+/// The other window whose copy of the open page is newer than this one's.
+priv fn State.newer(s: State) -> Option<u64> {
+    if s.open == "" { return .None }
+    let best: Option<u64> = .None
+    let at = s.seen.at
+    for k in 0..s.away.len() {
+        let p = s.away[k]
+        if p.open == s.open && p.seen.at > at && !past_in(p) { best = .Some(k); at = p.seen.at }
+    }
+    best
+}
+priv fn past_in(p: Pane) -> bool { if p.around.page.past is .Some(x) { x.shown != "" } else { false } }
+
+/// Takes over the page just opened, with what can be undone, from a window that has it as it is now.
+pub fn State.join(mut s: State) {
+    if s.open == "" || potion.page.in_past(s) { return }
+    let best: Option<u64> = .None
+    let at = s.seen.at
+    for k in 0..s.away.len() {
+        let p = s.away[k]
+        if p.open != s.open || past_in(p) || p.seen.lent || p.seen.at < at || (!p.dirty && s.moved_on(p.seen, p.open)) { continue }
+        // Two copies that are the same differ in what can be undone, which only one of them has.
+        let twin = if best is .Some(b) { p.seen.at == s.away[b].seen.at } else { p.seen.at == s.seen.at && s.can_undo() }
+        if twin && !p.dirty && !p.can_undo() { continue }
+        best = .Some(k)
+        at = p.seen.at
+    }
+    if best is .Some(k) { s.take(k, true) }
+}
+priv fn Pane.can_undo(p: Pane) -> bool { p.ed.depth() > 0 || !p.ed.redo.is_empty() || !p.desk.undo.is_empty() || !p.desk.redo.is_empty() || !p.past.is_empty() || !p.ahead.is_empty() }
+
+priv fn State.can_undo(s: State) -> bool { s.ed.depth() > 0 || !s.ed.redo.is_empty() || !s.desk.undo.is_empty() || !s.desk.redo.is_empty() || !s.past.is_empty() || !s.ahead.is_empty() }
+
+/// Gives a page that is being left to another window that shows it, so that Undo goes on there.
+pub fn State.pass(mut s: State) {
+    if s.panes.visit || s.dirty || !s.shown_too(s.open) || !s.can_undo() || potion.page.in_past(s) { return }
+    s.note_change()
+    s.note_prints()
+    let .Some(k) = s.away.find_index({ p => p.open == s.open && !past_in(p) && p.seen.at <= s.seen.at }) else { return }
+    let was = s.win
+    let to = s.away[k].id
+    let _ = s.flip(to)
+    s.join()
+    // It still has to be laid out.
+    s.seen.puts = 0
+    let _ = s.flip(was)
+}
+
+/// Copies the document of the window at `k`, keeping this one's caret and place. `whole` also moves what
+/// Undo knows, and the duty to save.
+priv fn State.take(mut s: State, k: u64, whole: bool) {
+    let .Some(p) = s.away.try_remove(k) else { return }
+    let table = s.is_table()
+    let other = s.seen.born != p.seen.born
+    if table {
+        s.desk.t = p.desk.t.clone()
+        s.desk.edits = p.desk.edits
+        if whole { s.desk.undo = std.mem.take(mut p.desk.undo); s.desk.redo = std.mem.take(mut p.desk.redo) } else { s.desk.undo = []; s.desk.redo = [] }
+        if other { s.hub.faces = Map.new() }
+    } else {
+        let was = potion.doc.Editor {}
+        std.mem.swap(mut was, mut s.ed)
+        let open = was.opened()
+        let e = potion.doc.Editor { blocks: p.ed.blocks.clone(), links: p.ed.links.clone(), look: p.ed.look.clone(), grids: p.ed.grids.clone(), flat: p.ed.flat, edits: p.ed.edits, revs: p.ed.revs, odd: p.ed.odd.clone() }
+        e.reopen(open)
+        if whole { e.undo = std.mem.take(mut p.ed.undo); e.redo = std.mem.take(mut p.ed.redo) }
+        if !was.blocks.is_empty() { e.select(potion.doc.Sel { anchor: moved(was, e, was.sel.anchor), caret: moved(was, e, was.sel.caret) }) }
+        s.ed = move e
+        if other { s.lay = potion.layout.Layout {}; s.hues = Map.new() }
+    }
+    if whole {
+        s.past = std.mem.take(mut p.past)
+        s.ahead = std.mem.take(mut p.ahead)
+        for id in p.seen.prints.keys() { let _ = s.seen.prints.put(id.clone(), p.seen.prints.lookup(id) ?? 0) }
+        s.dirty = p.dirty
+        s.changed_at = p.changed_at
+        p.dirty = false
+    }
+    s.composing = 0
+    s.seen_edits = p.seen_edits
+    s.seen.at = p.seen.at
+    s.seen.like = p.seen.like
+    s.seen.born = p.seen.born
+    s.seen.lent = !whole && p.dirty
+    s.away.push(move p)
+    s.pics_due = true
+}
+
+/// The block at the top of the window with how far it is scrolled past, so that it stays there.
+priv fn State.top_block(s: State) -> (str, f32) {
+    let y = s.scroll - s.doc_top()
+    if s.is_table() || y <= 0.0 || s.lay.tops.is_empty() || s.lay.tops.len() != s.ed.blocks.len() { return ("", 0.0) }
+    let b = potion.layout.block_at(s.lay, s.ed, 0.0, y)
+    (s.ed.blocks[b].src.clone(), y - s.lay.tops[b])
+}
+priv fn State.hold(mut s: State, top: (str, f32)) {
+    if top.0 == "" || s.is_table() { return }
+    if s.ed.blocks.find_index({ b => b.src == top.0 }) is .Some(b) { s.scroll = clamp(s.doc_top() + s.lay.tops[b] + top.1, s.content_h() - s.body_h()) }
+}
+
+/// Where a place in a page is after it was changed elsewhere: in the same block, before or after what was typed.
+pub fn moved(was: potion.doc.Editor, now: potion.doc.Editor, p: potion.doc.Pos) -> potion.doc.Pos {
+    if p.b >= was.blocks.len() { return now.clamp(p) }
+    let src = was.blocks[p.b].src.clone()
+    let b = p.b
+    if src != "" { if now.blocks.find_index({ x => x.src == src }) is .Some(i) { b = i } }
+    if b >= now.blocks.len() { return now.clamp(p) }
+    let a: view str = was.blocks[p.b].text
+    let z: view str = now.blocks[b].text
+    let most = std.num.min(a.len(), z.len())
+    let head: u64 = 0
+    while head < most && a.byte(head) == z.byte(head) { head += 1 }
+    if p.o <= head { return now.clamp(potion.doc.Pos { b, o: p.o }) }
+    let tail: u64 = 0
+    while tail < most - head && a.byte(a.len() - 1 - tail) == z.byte(z.len() - 1 - tail) { tail += 1 }
+    let o = if p.o >= a.len() - tail { z.len() - (a.len() - p.o) } else { std.num.min(p.o, z.len() - tail) }
+    now.clamp(potion.doc.Pos { b, o })
+}
+
+// ---- opening and closing windows
+
+/// Opens a page in a window of its own, or a new empty one.
+pub fn State.new_window(mut s: State, x: potion.strip.Spot) -> u64 needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let id: u64 = 1
+    for w in s.windows() { id = std.num.max(id, w + 1) }
+    // Measuring needs a window that is there, until this one is.
+    let p = Pane { id, host: s.host, w: s.w, h: s.h, side: s.side, frame: beside(s.frame) }
+    p.hub.tab = s.hub.tab.clone()
+    p.tabs.all = [potion.strip.Tab { at: x.clone() }]
+    s.away.push(move p)
+    // The page can show what was typed in it just now.
+    let _ = s.save()
+    s.note_change()
+    s.note_prints()
+    s.wake_window(id)
+    s.around.tabs_due = true
+    id
+}
+
+/// Shows what a window that isn't worked in was left at.
+priv fn State.wake_window(mut s: State, id: u64) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let was = s.win
+    if !s.flip(id) { return }
+    let want = s.net.want.clone()
+    s.list()
+    potion.around.resume(mut s)
+    if want != "" && s.net.want != want && !s.net.line.contains(want) { s.net.line.push(move want) }
+    s.typing = true
+    s.note_prints()
+    let _ = s.flip(was)
+    s.keep_rows()
+}
+
+/// A place for a new window, down and to the right of the one it came from.
+priv fn beside(frame: str) -> str { if at_of(frame) is .Some((x, y)) { "${x + 28.0} ${y - 28.0}" } else { "" } }
+/// The corner a window was at, as `Mac.window` says it.
+pub fn at_of(frame: str) -> Option<(f64, f64)> {
+    let gap = (try frame.find(" ")).ok() ?? return .None
+    let x: Option<f64> = try std.num.parse_f64(frame[..gap])
+    let y: Option<f64> = try std.num.parse_f64(frame[gap + 1..])
+    if x is .Some(a) && y is .Some(b) { .Some((a, b)) } else { .None }
+}
+
+/// Opens a page behind the one being read, as ⌘-click does, or in a new window with ⇧ too.
+pub fn State.aside(mut s: State, id: str, window: bool) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if window { let x = potion.strip.spot(s, id); let _ = s.new_window(x) } else { potion.strip.aside(mut s, id) }
+}
+
+/// What closing this window comes to: with no other window left, that is quitting.
+pub fn State.goodbye(s: State) -> Msg { if s.away.is_empty() { .Quit } else { .Shut { win: s.win } } }
+
+/// Closes the windows that were asked to. True when that is all of them, which quits instead.
+pub fn State.close_asked(mut s: State) -> bool needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let all = std.mem.take(mut s.panes.shut)
+    if s.windows().all({ w => all.contains(w) }) { return true }
+    for id in all { s.close_window(id) }
+    false
+}
+
+priv fn State.close_window(mut s: State, id: u64) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    if !s.has(id) || s.away.is_empty() { return }
+    if id == s.win { let next = s.away[s.away.len() - 1].id; s.bring(next) }
+    let was = s.win
+    let _ = s.flip(id)
+    s.leave()
+    potion.strip.leaving(mut s)
+    let tabs = s.tabs.all.clone()
+    let held = s.dirty
+    let _ = s.flip(was)
+    s.keep_rows()
+    // A page that would not save keeps its window, so its text is not lost.
+    if held { potion.mac.Mac.beep(); return }
+    if s.host_of(id) is .Some(host) { if host != s.host { potion.mac.Mac.window_empty(host) } }
+    s.away.retain({ p => p.id != id })
+    for t in tabs { if t.at.id != "" { s.tabs.shut.push(t.clone()) } }
+    while s.tabs.shut.len() > 20 { let _ = s.tabs.shut.try_remove(0) }
+    s.around.tabs_due = true
+}
+
+// ---- between runs
+
+/// A window as it is remembered. The one worked in last has its tabs in a file of their own, as before.
+@derive(std.Json)
+struct Left { tabs: potion.strip.Tabs = potion.strip.Tabs {}, side: bool = true, frame: str = "", w: f64 = 1080.0, h: f64 = 720.0 }
+@derive(std.Json)
+struct Kept { front: Left = Left {}, more: Vec<Left> = [] }
+
+priv fn windows_file(s: State) -> str { "${s.lib.root}/.windows.json" }
+
+/// Reads which windows there were, before any is opened. Their pages come once the notes are there.
+pub fn State.wake_windows(mut s: State) needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(windows_file(s))
+    let .Some(t) = text else { return }
+    let .Ok(k) = (try std.json.decode<Kept>(t)) else { return }
+    s.side = k.front.side
+    s.frame = k.front.frame.clone()
+    s.w = k.front.w.to_f32()
+    s.h = k.front.h.to_f32()
+    // The front one is opened last, so that it ends up in front.
+    s.win = k.more.len() + 1
+    for i in 0..k.more.len() {
+        let l = k.more[i].clone()
+        let p = Pane { id: i + 1, w: l.w.to_f32(), h: l.h.to_f32(), side: l.side, frame: l.frame.clone(), tabs: l.tabs.clone() }
+        p.hub.tab = s.hub.tab.clone()
+        if p.tabs.on >= p.tabs.all.len() { p.tabs.on = 0 }
+        s.away.push(move p)
+    }
+}
+
+/// Opens the pages of the other windows that there were.
+pub fn State.begin_windows(mut s: State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    for id in s.windows() { if id != s.win { s.wake_window(id) } }
+}
+
+/// Runs on every tick: remembers the windows when they changed, and tries again to save a page that is behind.
+pub fn State.keep_windows(mut s: State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
+    let was = s.win
+    for id in s.windows() {
+        let .Some(host) = s.host_of(id) else { continue }
+        // One that isn't open yet still has the handle of the window it came from.
+        if id != was && host == s.host { continue }
+        let at = potion.mac.Mac.window(host)
+        if at == "" || !s.flip(id) { continue }
+        if at != s.frame { s.frame = at; s.around.tabs_due = true }
+        if id != was && s.dirty { let _ = s.save() }
+        let _ = s.flip(was)
+    }
+    if !s.around.tabs_due || s.lib.root == "" || s.net.mute { return }
+    let k = Kept { front: Left { side: s.side, frame: s.frame.clone(), w: s.w.to_f64(), h: s.h.to_f64() } }
+    for id in s.windows() {
+        if id == was || !s.flip(id) { continue }
+        potion.strip.leaving(mut s)
+        let tabs = potion.strip.Tabs { all: s.tabs.all.clone(), on: s.tabs.on, shut: s.tabs.shut.clone() }
+        k.more.push(Left { tabs: move tabs, side: s.side, frame: s.frame.clone(), w: s.w.to_f64(), h: s.h.to_f64() })
+        let _ = s.flip(was)
+    }
+    let _ = try std.sys.Fs.write_durable(windows_file(s), std.json.encode(k), .Ordered)
+}
+pub fn State.host_of(s: State, id: u64) -> Option<u64> {
+    if id == s.win { return .Some(s.host) }
+    if s.away.find_index({ p => p.id == id }) is .Some(k) { .Some(s.away[k].host) } else { .None }
+}
+
+/// Notes that never reached the disk in the other windows, which reading the folder again would lose.
+pub fn State.unwritten(s: State) -> Vec<potion.store.Meta> {
+    let out: Vec<potion.store.Meta> = []
+    for p in s.away { if s.lib.index(p.open) is .Some(i) { if s.lib.notes[i].seen_at == 0 { out.push(s.lib.notes[i].clone()) } } }
+    out
+}
+
+// ---- answers, files and pictures for a window that isn't worked in
+
+/// The window whose panel waits for an answer, when that is another one. The older question is answered first.
+pub fn State.asked_by(s: State, tag: str) -> Option<u64> {
+    for p in s.away {
+        let a = p.around
+        let its = if tag == "quick" { a.quick is .Some(q) && q.waiting }
+            else if tag == "bin" { a.bin is .Some(b) && b.waiting }
+            else if tag.starts_with("past ") { a.page.past is .Some(x) && x.loading && x.page == tag[5..] }
+            else if tag.starts_with("then ") { a.page.past is .Some(x) && x.pick == tag[5..] && x.shown != x.pick }
+            else { false }
+        if its { return .Some(p.id) }
+    }
+    .None
+}
+
+/// Files dragged over a window belong to it, also when another is worked in.
+pub fn State.drop_for(mut s: State, told: str) needs { potion.mac.Mac, std.sys.Fs, potion.layout.Metrics } {
+    let line = (try told.find("\n")).ok() ?? told.len()
+    let gap = (try std.text.rfind(told[..line], " ")).ok() ?? 0
+    let host = told[std.num.min(gap + 1, line)..line].clone()
+    let was = s.win
+    let to = was
+    for p in s.away { if host == "${p.host}" { to = p.id } }
+    if to == was { s.hear_drop(told); return }
+    if told.starts_with("drop") { s.bring(to); s.hear_drop(told); s.arrange(); s.bring(was); return }
+    let _ = s.flip(to)
+    s.keep_up()
+    s.hear_drop(told)
+    let _ = s.flip(was)
+}
+
+/// The windows that a picture is for: those that asked for it or show it, or all when nobody did.
+pub fn State.wanting(s: State, key: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if s.asked.contains(key) || s.pics.contains(key) { out.push(s.win) }
+    for p in s.away { if p.asked.contains(key) || p.pics.contains(key) { out.push(p.id) } }
+    if out.is_empty() { s.windows() } else { out }
+}
+
+/// The databases drawn in a page, for every window that shows it.
+pub fn State.framed_in(mut s: State, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let was = s.win
+    for w in s.windows() {
+        if s.open_in(w) != id || !s.flip(w) { continue }
+        for d in s.framed_notes() { if !out.contains(d) { out.push(d.clone()) } }
+        let _ = s.flip(was)
+    }
+    out
+}
+
+/// Looks at the pages behind when Notion's news doesn't come by itself.
+pub fn State.look_behind(mut s: State, every: i64) {
+    for p in s.away {
+        if s.net.want != "" { return }
+        if s.lib.live.get_view(p.open) is .Some(x) && !x.fresh && s.now.ns - (s.net.loaded.lookup(p.open) ?? 0) > every { s.net.want = p.open.clone() }
+    }
+}

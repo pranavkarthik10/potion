@@ -13,6 +13,8 @@ pub layer Wire: potion.mac.Mac needs { std.sys.Fs } {
         if what == "keys" && text != "" && (try std.sys.Fs.exists("/taken")) is .Ok(true) { 1 } else { 0 }
     }
     fn zone() -> str { "UTC" }
+    fn window(_host: u64) -> str { "" }
+    fn window_empty(_host: u64) {}
     fn store(_what: str, _sql: str, _a: str, _b: str, _c: str) -> Option<str> { .None }
     fn spotlight(_what: str, _data: str) -> Option<str> { .None }
     fn update(_what: str) -> Option<str> { .None }
@@ -53,10 +55,10 @@ pub layer Wire: potion.mac.Mac needs { std.sys.Fs } {
 
 pub const PLAN: str = "11111111-1111-4111-8111-1111111111a1"
 pub const DB: str = "11111111-1111-4111-8111-1111111111d1"
-priv fn line_id(n: u64) -> str { "22222222-2222-4222-8222-22222222220$n" }
+pub fn line_id(n: u64) -> str { "22222222-2222-4222-8222-22222222220$n" }
 
 /// A page with four lines, the last with another one in it.
-priv fn four() -> str {
+pub fn four() -> str {
     let a = ["alpha beta gamma delta", "one two three four", "red green blue", "over"]
     let under = [line_id(4)]
     let all = "${potion.notion.a_page(PLAN, "Plan", "sp", [line_id(0), line_id(1), line_id(2), line_id(3)], 100)}"
@@ -110,7 +112,7 @@ priv fn swap(mut s: potion.app.State, id: str, from: str, to: str) needs { potio
 priv fn off(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } { potion.sync.heard(mut s, "net 200\noff") }
 priv fn on(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } { potion.sync.heard(mut s, "net 200\non") }
 pub fn told(id: str, words: str) -> str { "{\"pointer\":{\"table\":\"block\",\"id\":\"$id\"},\"path\":[],\"command\":\"replaceTextInBlock\",\"args\":{\"textValue\":[[\"$words\"]]}}" }
-priv fn shown(s: potion.app.State) -> str { let out: str = ""; for b in s.ed.blocks { if out != "" { out.push("|") }; out.push(b.text) }; out }
+pub fn shown(s: potion.app.State) -> str { let out: str = ""; for b in s.ed.blocks { if out != "" { out.push("|") }; out.push(b.text) }; out }
 
 test "edits made offline survive a restart, show, stay small, and go in order" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Wire, potion.layout.Metrics.Fixed } {

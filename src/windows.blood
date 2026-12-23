@@ -1,0 +1,156 @@
+/// The windows on the screen: one turn of the toolkit's loop, with `panes.blood` putting the right window in
+/// place first, and the pictures each of them holds.
+namespace potion.windows
+
+/// The same steps as the toolkit's own `Runner.next`, which can't change anything before it draws.
+/// A timer or a menu command goes to the window worked in, whichever one the toolkit gave it to: those are
+/// left in `owed`, to be sent once the turn is over.
+pub fn turn(mut r: ui.app.Runner<u64, potion.app.Msg>, mut s: potion.app.State, pipe: i32, timed: bool, mut owed: Vec<potion.app.Msg>) -> bool
+    needs { ui.WindowHost, potion.sums.Setter, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    if r.should_exit() { return false }
+    let clean = false
+    defer { if !clean { r.abort_turn() } }
+    let tries: u8 = 0
+    // Whether to ask which windows there are first, and whether that is about one that changed.
+    let ask = true
+    let change: Option<(u64, ui.WindowInfo)> = .None
+    let pump = ui.app.TurnPump<potion.app.Msg>.Done
+    loop {
+        if change is .Some((slot, info)) {
+            change = .None
+            r.sh.begin_change_probe(r.slot_id(slot), info)
+            shell(s, pipe, timed, mut r.sh)
+            pump = r.finish_shell_change(slot, info)
+        } else if ask {
+            ask = false
+            r.sh.clear()
+            shell(s, pipe, timed, mut r.sh)
+            r.reconcile_windows()
+            pump = r.begin_pre_shell()
+        }
+        match move pump {
+            .Done => {
+                if r.is_post_route() { break }
+                if r.should_exit() { clean = true; return false }
+                if r.take_shell_dirty() {
+                    if tries < 4 { tries += 1; ask = true; pump = .Done; continue }
+                    r.wake_now()
+                }
+                if r.take_shell_then_step() {
+                    let step = r.begin_step()
+                    if !(step is .Done) { pump = move step; continue }
+                }
+                if r.check_quit_after_step() { clean = true; return false }
+                if r.open_count() == 0 { r.sample_clock() }
+                let quit = r.maybe_queue_quit()
+                if !(quit is .Done) { pump = move quit; continue }
+                r.reconcile_wakes()
+                r.begin_post_route()
+                pump = r.poll_and_begin_route()
+            }
+            .Draw { slot } => {
+                let win = r.slot_id(slot)
+                let leased = r.take_slot(slot)
+                if move leased is .Some(lw) {
+                    defer r.restore_slot(slot, move lw)
+                    draw(mut s, win, mut lw.session.scene.draft)
+                }
+                pump = r.after_draw()
+            }
+            .On { slot, msg } => {
+                let win = if slot is .Some(k) { r.slot_id(k) } else { s.win }
+                let sink = r.begin_on_any(slot)
+                if win != s.win && msg is .Tick | .Wake | .Around { m: .Bring } { owed.push(move msg) } else { potion.act(mut s, win, move msg, mut sink) }
+                pump = r.end_on_any(slot, move sink)
+            }
+            .ShellChange { slot, info } => { change = .Some((slot, info)); pump = .Done }
+        }
+    }
+    clean = true
+    !r.should_exit()
+}
+
+/// Draws a window. One that isn't worked in catches up first, and goes back after.
+priv fn draw(mut s: potion.app.State, win: u64, mut v: ui.View<potion.app.Msg>) needs { ui.WindowHost, potion.sums.Setter, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let was = s.win
+    potion.mac.Mac.trace("draw")
+    if win == was { potion.view.draw(s, mut v) } else if s.flip(win) {
+        potion.caught_up(mut s)
+        potion.view.draw(s, mut v)
+        let _ = s.flip(was)
+        s.keep_rows()
+    }
+    potion.mac.Mac.trace("drawn")
+}
+
+/// Which windows there are now.
+priv fn shell(s: potion.app.State, pipe: i32, timed: bool, mut sh: ui.app.Shell<u64, potion.app.Msg>) {
+    let all = s.windows()
+    for win in all {
+        let (side, frame, w, h) = if s.away.find_index({ p => p.id == win }) is .Some(k) { let p = s.away[k]; (if p.side { potion.side.wide_in(s.rail.width, p.w) } else { 0.0 }, p.frame.clone(), p.w, p.h) } else { (s.side_w(), s.frame.clone(), s.w, s.h) }
+        let origin: Option<ui.app.Point> = if potion.app.at_of(frame) is .Some((x, y)) { .Some(ui.app.Point { x: x.to_f32(), y: y.to_f32() }) } else { .None }
+        sh.window_with(win, title(s, win), ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.app.Size { w, h }
+                initial_origin: origin
+                min: .Some(ui.app.Size { w: 840.0, h: 480.0 })
+                toolbar: .Unified { sidebar_w: side }
+            }
+            theme: if s.dark { .Dark } else { .Light }
+        })
+        sh.on_change { info => .Size { info } }
+        // Closing the only one quits, as the toolkit does by itself.
+        if all.len() > 1 { sh.on_close(.Shut { win }) }
+    }
+    sh.on_quit(.Quit)
+    if pipe >= 0 { sh.fd(pipe, .Wake) }
+    if s.focused || s.dirty || s.notion_db != "" || !potion.sync.idle(s) || !potion.spotlight.idle(s) { sh.every("tick", std.time.millis(if timed { 8 } else { 530 }), .Tick) }
+    if potion.bring.busy(s) { sh.every("import", std.time.millis(40), .Around { m: .Bring }) }
+}
+
+/// What the Window menu calls a window: the page it shows.
+pub fn title(s: potion.app.State, win: u64) -> str {
+    if s.lib.index(s.open_in(win)) is .Some(i) { s.title_of(i) } else { "Potion" }
+}
+
+// ---- pictures
+
+/// Lets go of the pictures each window no longer shows. Every window holds its own copies.
+pub fn release(mut r: ui.app.Runner<u64, potion.app.Msg>, mut s: potion.app.State) needs { ui.WindowHost } {
+    if !s.pics_drop.is_empty() {
+        let old = std.mem.take(mut s.pics_drop)
+        r.with_window(s.win) { mut w => for id in old { w.release_image(id) } }
+    }
+    for p in mut s.away {
+        if p.pics_drop.is_empty() { continue }
+        let old = std.mem.take(mut p.pics_drop)
+        r.with_window(p.id) { mut w => for id in old { w.release_image(id) } }
+    }
+}
+
+/// Gives a picture that arrived to every window that wants it.
+pub fn show(mut r: ui.app.Runner<u64, potion.app.Msg>, mut s: potion.app.State, p: potion.mac.Pic) needs { ui.WindowHost } {
+    let was = s.win
+    for win in s.wanting(p.key) {
+        if !r.is_open(win) || !s.flip(win) { continue }
+        let _ = put_up(mut s, mut r, p)
+        let _ = s.flip(was)
+    }
+    r.invalidate_all()
+}
+
+/// Gives a picture to the window in place, which hands back what to draw it by. All windows together may hold
+/// what one could.
+pub fn put_up(mut s: potion.app.State, mut r: ui.app.Runner<u64, potion.app.Msg>, p: potion.mac.Pic) -> bool needs { ui.WindowHost } {
+    if p.w == 0 || p.px.len() != p.w * p.h * 4 { return false }
+    s.make_pic_room(p.key, p.px.len(), potion.app.MAX_PICS, potion.app.MAX_PIC_BYTES / (s.away.len() + 1))
+    let old = std.mem.take(mut s.pics_drop)
+    let id = ui.ImageId.none()
+    r.with_window(s.win) { mut w =>
+        for x in old { w.release_image(x) }
+        id = w.upload_image(p.px, p.w, p.h)
+    }
+    if id.is_none() { return false }
+    s.put_pic(p.key, id, p.w.to_f32(), p.h.to_f32(), p.px.len())
+    true
+}

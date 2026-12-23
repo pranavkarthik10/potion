@@ -6,10 +6,15 @@ priv layer potion.layout.Metrics.Live(host: u64): potion.layout.Metrics needs { 
     fn sum(tex: [u8], pt: f32, display: bool) -> potion.layout.Sum { potion.sums.measure(tex, pt, display) }
 }
 
-/// Handles one message, measuring text for the window it is in.
-pub fn act(mut s: potion.app.State, move m: potion.app.Msg, mut c: ui.Cmds<potion.app.Msg>)
+/// Handles one message for a window, measuring text for the one worked in.
+pub fn act(mut s: potion.app.State, win: u64, move m: potion.app.Msg, mut c: ui.Cmds<potion.app.Msg>)
     needs { ui.WindowHost, potion.sums.Setter, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
-    provide { potion.layout.Metrics.Live(s.host) } { potion.app.on(mut s, move m, mut c) }
+    provide { potion.layout.Metrics.Live(s.host) } { potion.app.hand(mut s, win, move m, mut c) }
+}
+
+/// Brings the window in place up to now with what others did.
+pub fn caught_up(mut s: potion.app.State) needs { ui.WindowHost, potion.sums.Setter, potion.mac.Mac, std.sys.Fs } {
+    provide { potion.layout.Metrics.Live(s.host) } { s.keep_up() }
 }
 
 pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
@@ -68,6 +73,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
         potion.side.wake(mut s)
         potion.settings.wake(mut s)
         if !s.net.mute { potion.spotlight.hook() }
+        s.wake_windows()
         s.dark = potion.mac.Mac.dark()
         potion.mac.Mac.trace("notes folder open")
         run(mut s, std.sys.Env.var_non_empty("POTION_BENCH") is .Some(_))
@@ -76,30 +82,43 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
 }
 
 priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.mac.Sys, potion.sums.Setter, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
-    let r = ui.app.Runner.open<ui.app.Main, potion.app.Msg>()
+    let r = ui.app.Runner.open<u64, potion.app.Msg>()
     defer r.close()
     fonts(mut r)
     let pipe: i32 = -1
     let started = false
     let turns: u64 = 0
     let bench = potion.bench.Runs {}
+    let owed: Vec<potion.app.Msg> = []
+    // Windows that have been open, and whether some were asked to close a turn ago.
+    let met: Vec<u64> = []
+    let closing = false
     potion.mac.Mac.trace("toolkit up")
-    while r.next(mut s,
-            { s, mut sh => shell(s, pipe, timed, mut sh) },
-            { _id, s, mut v => potion.mac.Mac.trace("draw"); potion.view.draw(s, mut v); potion.mac.Mac.trace("drawn") },
-            { mut s, move m, mut c => act(mut s, move m, mut c) })
-    {
-        if !started && r.is_open(ui.app.MAIN) {
+    while potion.windows.turn(mut r, mut s, pipe, timed, mut owed) {
+        if !started && r.is_open(s.win) {
             started = true
             potion.mac.Mac.trace("window open")
             pipe = potion.mac.Mac.start(potion.keys.bar(s.around.kept.keys))
             potion.mac.Mac.trace("menus up")
-            s.host = r.window_handle(ui.app.MAIN)
-            let _ = r.send(mut s, ui.app.MAIN, .Started, { mut s, move m, mut c => act(mut s, move m, mut c) })
+            let _ = meet(r, mut s, mut met)
+            tell(mut r, mut s, .Started)
+            r.invalidate_all()
+        }
+        for win in meet(r, mut s, mut met) {
+            let _ = r.send(mut s, win, .Settled, { mut s, move m, mut c => act(mut s, win, move m, mut c) })
             r.invalidate_all()
         }
         turns += 1
         if turns < 30 { potion.mac.Mac.trace("turn $turns") }
+        for m in std.mem.take(mut owed) { tell(mut r, mut s, m.clone()) }
+        // Quitting asks every window to close. They all have by the next turn, or it is about some of them.
+        if closing {
+            closing = false
+            let all = provide { potion.layout.Metrics.Live(s.host) } { s.close_asked() }
+            if all { tell(mut r, mut s, .Quit) }
+            r.invalidate_all()
+            r.wake_now()
+        } else if !s.panes.shut.is_empty() { closing = true; r.wake_now() }
         if timed && turns > 3 {
             let now = potion.when.now().ns
             if turns == 4 {
@@ -110,67 +129,63 @@ priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.
             bench.began = potion.when.now().ns
             let id = bench.ids[bench.at].clone()
             bench.at += 1
-            let _ = r.send(mut s, ui.app.MAIN, .Open { id }, { mut s, move m, mut c => act(mut s, move m, mut c) })
+            tell(mut r, mut s, .Open { id })
             bench.think.push(potion.when.now().ns - bench.began)
             r.invalidate_all()
         }
         // Release renderer image slots queued by sign-out or eviction.
-        if !s.pics_drop.is_empty() {
-            let drop = std.mem.take(mut s.pics_drop)
-            r.with_window(ui.app.MAIN) { mut w => for old in drop { w.release_image(old) } }
-        }
-        // Pictures that have arrived.
-        loop {
-            let .Some(p) = potion.mac.Mac.pic_next() else { break }
-            put_up(mut s, mut r, p)
-        }
-        sums(mut s, mut r)
+        potion.windows.release(mut r, mut s)
+        // Pictures that have arrived go to the windows, which hand back what to draw them by.
+        while potion.mac.Mac.pic_next() is .Some(p) { potion.windows.show(mut r, mut s, p) }
+        sums_everywhere(mut s, mut r)
         let at = provide { potion.layout.Metrics.Live(s.host) } { caret_rect(s) }
         let cursor = s.cursor
         let theirs = s.finding || !(s.around.field is .None)
-        r.with_window(ui.app.MAIN) { mut w =>
+        r.with_window(s.win) { mut w =>
             let _ = w.set_cursor(cursor)
             // The search field looks after its own input method.
             if at is .Some(rect) { let _ = w.set_ime_cursor(ui.ImeCursor.at(rect, 0, 0)) } else if !theirs { let _ = w.set_ime_cursor(ui.ImeCursor.inactive()) }
         }
+        for p in s.away { let c = p.cursor; r.with_window(p.id) { mut w => let _ = w.set_cursor(c) } }
     }
     s.leave()
 }
 
-/// Draws the equations that have come on screen.
-pub fn sums(mut s: potion.app.State, mut r: ui.app.Runner<ui.app.Main, potion.app.Msg>) needs { ui.WindowHost, potion.mac.Sys, potion.sums.Setter } {
-    for p in potion.sums.drawn(mut s) { put_up(mut s, mut r, p) }
+/// Draws the equations that have come on screen in the window in place.
+pub fn sums(mut s: potion.app.State, mut r: ui.app.Runner<u64, potion.app.Msg>) needs { ui.WindowHost, potion.mac.Sys, potion.sums.Setter } {
+    for p in potion.sums.drawn(mut s) { if potion.windows.put_up(mut s, mut r, p) { r.invalidate_all() } }
 }
 
-/// Gives a picture to the window, which hands back what to draw it by.
-priv fn put_up(mut s: potion.app.State, mut r: ui.app.Runner<ui.app.Main, potion.app.Msg>, p: potion.mac.Pic) needs { ui.WindowHost } {
-    if p.w == 0 || p.px.len() != p.w * p.h * 4 { return }
-    s.make_pic_room(p.key, p.px.len(), potion.app.MAX_PICS, potion.app.MAX_PIC_BYTES)
-    let drop = std.mem.take(mut s.pics_drop)
-    let id = ui.ImageId.none()
-    r.with_window(ui.app.MAIN) { mut w =>
-        for old in drop { w.release_image(old) }
-        id = w.upload_image(p.px, p.w, p.h)
+/// The same for every window.
+pub fn sums_everywhere(mut s: potion.app.State, mut r: ui.app.Runner<u64, potion.app.Msg>) needs { ui.WindowHost, potion.mac.Sys, potion.sums.Setter } {
+    let front = s.win
+    for win in s.windows() {
+        if !r.is_open(win) || !s.flip(win) { continue }
+        sums(mut s, mut r)
+        let _ = s.flip(front)
     }
-    if id.is_none() { return }
-    s.put_pic(p.key, id, p.w.to_f32(), p.h.to_f32(), p.px.len())
-    r.invalidate_all()
 }
 
-priv fn shell(s: potion.app.State, pipe: i32, timed: bool, mut sh: ui.app.Shell<ui.app.Main, potion.app.Msg>) {
-    sh.window_with(ui.app.MAIN, "Potion", ui.app.WindowSpec {
-        kind: .Standard {
-            initial_size: ui.app.Size { w: 1080.0, h: 720.0 }
-            min: .Some(ui.app.Size { w: 840.0, h: 480.0 })
-            toolbar: .Unified { sidebar_w: s.side_w() }
-        }
-        theme: if s.dark { .Dark } else { .Light }
-    })
-    sh.on_change { info => .Size { info } }
-    sh.on_quit(.Quit)
-    if pipe >= 0 { sh.fd(pipe, .Wake) }
-    if s.focused || s.dirty || s.notion_db != "" || !potion.sync.idle(s) || !potion.spotlight.idle(s) { sh.every("tick", std.time.millis(if timed { 8 } else { 530 }), .Tick) }
-    if potion.bring.busy(s) { sh.every("import", std.time.millis(40), .Around { m: .Bring }) }
+/// Sends a message to the window worked in.
+pub fn tell(mut r: ui.app.Runner<u64, potion.app.Msg>, mut s: potion.app.State, move m: potion.app.Msg) needs { ui.WindowHost, potion.sums.Setter, potion.mac.Mac, std.sys.Fs, std.sys.Clock } {
+    let win = s.win
+    let _ = r.send(mut s, win, move m, { mut s, move m, mut c => act(mut s, win, move m, mut c) })
+}
+
+/// The windows that have just opened, once what measures and draws in each is known.
+pub fn meet(r: ui.app.Runner<u64, potion.app.Msg>, mut s: potion.app.State, mut met: Vec<u64>) -> Vec<u64> needs { potion.mac.Mac } {
+    let new: Vec<u64> = []
+    met.retain({ w => s.has(w) })
+    for win in s.windows() {
+        if met.contains(win) || !r.is_open(win) { continue }
+        let host = r.window_handle(win)
+        if win == s.win { s.host = host }
+        for p in mut s.away { if p.id == win { p.host = host } }
+        let _ = potion.mac.Mac.window(host)
+        met.push(win)
+        new.push(win)
+    }
+    new
 }
 
 /// Where the input method should show its candidates.
@@ -187,7 +202,7 @@ priv fn caret_rect(s: potion.app.State) -> Option<ui.Rect> needs { potion.layout
     .Some(at.offset(x + cx, y + s.doc_top() - s.scroll))
 }
 
-pub fn fonts(mut r: ui.app.Runner<ui.app.Main, potion.app.Msg>) needs { ui.WindowHost } {
+pub fn fonts<W>(mut r: ui.app.Runner<W, potion.app.Msg>) needs { ui.WindowHost } {
     r.font(potion.layout.FACE_ITALIC, ".AppleSystemUIFontItalic", 0)
     r.font(potion.layout.FACE_BOLD_ITALIC, ".AppleSystemUIFontItalic", 0)
     // In the order `potion.layout` counts them.

@@ -3,6 +3,7 @@
 //
 // Menu choices are queued and a byte is written to a pipe, which wakes the app's event loop.
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
 #include <fcntl.h>
@@ -84,7 +85,6 @@ static NSWindow *front(void) {
 }
 @end
 static RNTarget *g_target;
-void rn_take_drops(void);
 int32_t rn_notion_ready(void);
 void rn_notion_tell(NSString *text);
 static void put_look(void);
@@ -151,6 +151,31 @@ static void fill(NSMenu *root, NSArray<NSString *> *lines, SEL action) {
     }
 }
 
+// Gives every view that is drawn by the graphics card a new layer of the same kind, with nothing in it. The old
+// ones are put in `kept`.
+static void drop_surfaces(NSView *v, NSMutableArray *kept) {
+    if ([v.layer isKindOfClass:CAMetalLayer.class]) {
+        CAMetalLayer *old = (CAMetalLayer *)v.layer, *m = [CAMetalLayer layer];
+        m.device = old.device;
+        m.pixelFormat = old.pixelFormat;
+        [kept addObject:old];
+        v.layer = m;
+    }
+    for (NSView *x in v.subviews.copy) drop_surfaces(x, kept);
+}
+
+// A window that closes leaves the keyboard to nobody, so the one furthest in front of those left takes it.
+static void hand_over_keys(void) {
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        (void)n;
+        dispatch_async(dispatch_get_main_queue(), ^{ @autoreleasepool {
+            if (!NSApp.active || NSApp.keyWindow || NSApp.modalWindow) return;
+            for (NSWindow *w in NSApp.orderedWindows)
+                if (w.visible && w.canBecomeMainWindow && !rn_capture_is(w)) { [w makeKeyAndOrderFront:nil]; return; }
+        } });
+    }];
+}
+
 // Adds the app's menus beside the toolkit's, and makes the Edit menu work with the mouse. The
 // toolkit already sends Edit shortcuts to the focused view, so these only queue a command.
 // Returns the pipe to watch, or -1.
@@ -205,8 +230,10 @@ int32_t rn_start(const uint8_t *spec, uint64_t len) {
                 [bar insertItem:top atIndex:file ? 1 : view];
             }
         }
+        // The File menu has both ways to close, so the toolkit's own is one too many.
+        for (NSMenuItem *it in NSApp.windowsMenu.itemArray.copy) if (it.action == @selector(performClose:)) [it.menu removeItem:it];
+        hand_over_keys();
         [NSApp activateIgnoringOtherApps:YES];
-        rn_take_drops();
         return g_pipe[0];
     }
 }
@@ -1062,6 +1089,7 @@ int32_t rn_paste_files(void) {
 
 // Lies over the window and only takes drops: the mouse goes through it.
 @interface RNDrop : NSView
+@property uint64_t host;
 @end
 static NSMutableArray<NSString *> *g_drops;
 @implementation RNDrop
@@ -1072,7 +1100,7 @@ static NSMutableArray<NSString *> *g_drops;
         NSPoint p = [self convertPoint:d.draggingLocation fromView:nil];
         // Only the last place it hovered matters.
         if ([g_drops.lastObject hasPrefix:@"over"]) [g_drops removeLastObject];
-        [g_drops addObject:[NSString stringWithFormat:@"%@ %.1f %.1f\n%@", what, p.x, p.y, files]];
+        [g_drops addObject:[NSString stringWithFormat:@"%@ %.1f %.1f %llu\n%@", what, p.x, p.y, self.host, files]];
         wake();
     }
 }
@@ -1089,20 +1117,43 @@ static NSMutableArray<NSString *> *g_drops;
 }
 @end
 
-// Starts taking files dropped on the window.
-void rn_take_drops(void) {
+// The toolkit's window behind a handle, which is of no use once it closes.
+void *blood_mac_nswindow(uint64_t host);
+
+// Gives the bottom left corner of a window as `x y`. The first time it is asked about, the window
+// starts taking dropped files.
+int32_t rn_window(uint64_t host) {
     @autoreleasepool {
-        NSView *root = front().contentView;
-        if (!root || g_drops) return;
-        g_drops = [NSMutableArray array];
+        NSWindow *w = (__bridge NSWindow *)blood_mac_nswindow(host);
+        NSView *root = w.contentView;
+        if (!root) return 0;
+        set_result([NSString stringWithFormat:@"%.0f %.0f", w.frame.origin.x, w.frame.origin.y]);
+        for (NSView *sub in root.subviews) if ([sub isKindOfClass:RNDrop.class]) return 1;
+        if (!g_drops) g_drops = [NSMutableArray array];
         RNDrop *v = [[RNDrop alloc] initWithFrame:root.bounds];
         v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         [v registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF]];
+        v.host = host;
         [root addSubview:v];
+        return 1;
     }
 }
 
-// The next thing that happened to a drag: `over`, `away` or `drop`, with where, then the files.
+// Lets go of what is drawn in a window that is about to close. The window itself outlives that, and would keep tens
+// of megabytes. It has to be done while the window is on the screen, or what puts it there keeps them.
+void rn_window_empty(uint64_t host) {
+    @autoreleasepool {
+        NSWindow *w = (__bridge NSWindow *)blood_mac_nswindow(host);
+        if (!w) return;
+        NSMutableArray *kept = [NSMutableArray array];
+        drop_surfaces(w.contentView, kept);
+        [CATransaction flush];
+        // The toolkit can still be using them in the turn that closes the window.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ @autoreleasepool { [kept removeAllObjects]; } });
+    }
+}
+
+// The next thing that happened to a drag: `over`, `away` or `drop`, with where and the window, then the files.
 int32_t rn_dropped(void) {
     @autoreleasepool {
         if (!g_drops.count) return 0;

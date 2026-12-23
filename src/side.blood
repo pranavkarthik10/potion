@@ -88,7 +88,8 @@ pub fn keep(mut s: potion.app.State) needs { std.sys.Fs } {
 }
 
 /// The width that is drawn: as it was set, or less in a small window.
-pub fn wide(s: potion.app.State) -> f32 { std.num.max(std.num.min(s.rail.width, s.w - PAGE), LEAST) }
+pub fn wide(s: potion.app.State) -> f32 { wide_in(s.rail.width, s.w) }
+pub fn wide_in(set: f32, w: f32) -> f32 { std.num.max(std.num.min(set, w - PAGE), LEAST) }
 
 priv fn edge(mut s: potion.app.State, ev: ui.InputEvent) needs { std.sys.Fs } {
     // Told from the left of the window, as the edge itself moves.
@@ -674,7 +675,7 @@ pub fn input(mut s: potion.app.State, ev: ui.InputEvent, mut c: ui.Cmds<potion.a
             if to is .Some(a) { drop(mut s, h.id, a) }
             if h.moved { hover(mut s, ev.x, ev.y, mut c); return }
             s.side_at = h.row
-            if ev.mods.cmd { potion.strip.aside(mut s, h.id) } else { s.show(h.id) }
+            if ev.mods.cmd { s.aside(h.id, ev.mods.shift) } else { s.show(h.id) }
         }
         .Key { key, .. } => match key {
             .Escape if dragging(s) => let_go(mut s)

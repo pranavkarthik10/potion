@@ -32,8 +32,8 @@ Shorter is better. Measured on one Mac, an M5 Pro, on December 23, 2026, against
 - **Databases:** table, board, gallery, list, calendar and timeline, with filters, sorting, groups,
   calculations, templates, rollups and formulas. Charts made in Notion are drawn too, but are made and set up
   there.
-- **Around them:** tabs, quick find (⌘K) that looks inside pages, macOS Spotlight indexing (with a switch in
-  Settings) and `potion://page/<id>` links, find in page, comments, page history, backlinks, the Trash, and
+- **Around them:** tabs and windows, quick find (⌘K) that looks inside pages, macOS Spotlight indexing (with a
+  switch in Settings) and `potion://page/<id>` links, find in page, comments, page history, backlinks, the Trash, and
   export to HTML, Markdown and PDF.
 - **Quick capture:** ⌃⌥⌘N opens a small panel over any app while Potion runs. What you write goes to the end of
   a page, or into a database as a new row. **Settings > Preferences** changes the keys and where it goes.

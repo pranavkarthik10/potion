@@ -4,6 +4,7 @@ namespace potion.snap
 /// A scene can end in clicks and drags to make first: `table@120,205` or `board@400,130>700,130`.
 /// `table@~120,205` only moves the pointer there, and a `!` at the end keeps hold of what is dragged.
 pub fn take(told: str, out: str, dark: bool, own: str, net: potion.sync.Net) -> u8 needs { ui.WindowHost, potion.mac.Sys, potion.sums.Setter, potion.mac.Mac, std.sys.Stdio, std.sys.Clock } {
+    if told.starts_with("windows ") { return pair(told[8..].clone(), out, dark) }
     let hold = told.ends_with("!")
     if hold { return run(told[..told.len() - 1], out, dark, own, net, true) }
     run(told, out, dark, own, net, false)
@@ -29,23 +30,23 @@ priv fn run(told: str, out: str, dark: bool, own: str, net: potion.sync.Net, hol
     provide { std.sys.MemFs } {
         let s = potion.app.State { now: potion.when.now(), dark, flat: true }
         if (try potion.store.Library.open("/notes")) is .Ok(l) { s.lib = l.clone() }
-        let r = ui.app.Runner.open_headless<ui.app.Main, potion.app.Msg>()
+        let r = ui.app.Runner.open_headless<u64, potion.app.Msg>()
         defer r.close()
         potion.fonts(mut r)
         let turns: u64 = 0
         let c = ui.Cmds.new<potion.app.Msg>()
         while r.next(mut s,
-            { _s, mut sh => sh.window_with(ui.app.MAIN, "Potion", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1080.0, h: 720.0 }, toolbar: .Unified { sidebar_w: 0.0 } }, theme: if dark { .Dark } else { .Light } }) },
+            { s, mut sh => sh.window_with(s.win, "Potion", ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size { w: 1080.0, h: 720.0 }, toolbar: .Unified { sidebar_w: 0.0 } }, theme: if dark { .Dark } else { .Light } }) },
             { _id, s, mut v => potion.view.draw(s, mut v) },
-            { mut s, move m, mut c => potion.act(mut s, move m, mut c) })
+            { mut s, move m, mut c => potion.act(mut s, 1, move m, mut c) })
         {
             turns += 1
-            if turns == 1 { s.host = r.window_handle(ui.app.MAIN); if own != "" { s.net.spaces = net.spaces.clone(); s.net.names = net.names.clone(); s.net.order = net.order.clone(); s.net.shared = net.shared.clone(); s.net.icons = net.icons.clone(); s.net.space = net.space.clone(); for sp in net.spaces { s.net.views.push((sp.clone(), "view")) }; s.net.stars = net.stars.clone(); s.net.user = net.user.clone(); s.net.over = net.over.clone(); s.signed_in = true; s.net.local = own.clone(); let _ = potion.sync.fresh_items(mut s) }; potion.staged(mut s, scene, mut c); r.invalidate_all() }
+            if turns == 1 { s.host = r.window_handle(s.win); if own != "" { s.net.spaces = net.spaces.clone(); s.net.names = net.names.clone(); s.net.order = net.order.clone(); s.net.shared = net.shared.clone(); s.net.icons = net.icons.clone(); s.net.space = net.space.clone(); for sp in net.spaces { s.net.views.push((sp.clone(), "view")) }; s.net.stars = net.stars.clone(); s.net.user = net.user.clone(); s.net.over = net.over.clone(); s.signed_in = true; s.net.local = own.clone(); let _ = potion.sync.fresh_items(mut s) }; potion.staged(mut s, scene, mut c); r.invalidate_all() }
             let n = if turns >= 3 { turns - 3 } else { 0u64 }
             if turns >= 3 && !taps.is_empty() && n <= taps.len() {
                 let (x, y) = taps[std.num.min(n, taps.len() - 1)]
                 let kind: u32 = if only || (hold && n == taps.len()) { 3 } else if n == 0 { 4 } else if n == taps.len() { 5 } else { 3 }
-                r.with_window(ui.app.MAIN) { mut w =>
+                r.with_window(s.win) { mut w =>
                     if n == 0 { let _ = w.post_event(3, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32()) }
                     let _ = w.post_event(kind, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32())
                 }
@@ -53,10 +54,50 @@ priv fn run(told: str, out: str, dark: bool, own: str, net: potion.sync.Net, hol
             }
             potion.sums(mut s, mut r)
             if turns > last_turn {
-                r.with_window(ui.app.MAIN) { mut w => if !w.screenshot(out) { std.sys.Stdio.eprintln("no picture") } }
+                r.with_window(s.win) { mut w => if !w.screenshot(out) { std.sys.Stdio.eprintln("no picture") } }
                 break
             }
         }
+    }
+    0
+}
+
+/// Draws a scene in two windows, through the same loop as the app: `out` is the window worked in, after
+/// something is typed in it, and `out.behind.png` the other. Then one closes. Returns 1 when that goes wrong.
+priv fn pair(scene: str, out: str, dark: bool) -> u8 needs { ui.WindowHost, potion.mac.Sys, potion.sums.Setter, potion.mac.Mac, std.sys.Stdio, std.sys.Clock } {
+    provide { std.sys.MemFs } {
+        let s = potion.app.State { now: potion.when.now(), dark, flat: true }
+        if (try potion.store.Library.open("/notes")) is .Ok(l) { s.lib = l.clone() }
+        let r = ui.app.Runner.open_headless<u64, potion.app.Msg>()
+        defer r.close()
+        potion.fonts(mut r)
+        let owed: Vec<potion.app.Msg> = []
+        let met: Vec<u64> = []
+        let c = ui.Cmds.new<potion.app.Msg>()
+        let turns: u64 = 0
+        while potion.windows.turn(mut r, mut s, -1, false, mut owed) {
+            turns += 1
+            let _ = potion.meet(r, mut s, mut met)
+            if turns == 1 { potion.staged(mut s, scene, mut c); potion.tell(mut r, mut s, .Cmd { id: potion.cmd.WINDOW_NEW }) }
+            if turns == 5 {
+                let ev = ui.InputEvent { kind: .Text { text: "Typed in one window. " }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 832.0, 668.0), mods: ui.Mods {}, time_ns: 0 }
+                potion.tell(mut r, mut s, .Body { ev })
+            }
+            potion.sums_everywhere(mut s, mut r)
+            if turns == 9 {
+                for win in s.windows() { let to = if win == s.win { out.clone() } else { "$out.behind.png" }; r.with_window(win) { mut w => if !w.screenshot(to) { std.sys.Stdio.eprintln("no picture") } } }
+                if s.windows().len() != 2 || r.open_count() != 2 { std.sys.Stdio.eprintln("not two windows"); return 1 }
+                potion.tell(mut r, mut s, .Cmd { id: potion.cmd.WINDOW_CLOSE })
+            }
+            if turns == 11 { let _ = provide { potion.layout.Metrics.Fixed } { s.close_asked() } }
+            if turns == 14 {
+                if s.windows().len() != 1 || r.open_count() != 1 || !r.is_open(s.win) { std.sys.Stdio.eprintln("${s.windows().len()} windows left, ${r.open_count()} open"); return 1 }
+                break
+            }
+            r.invalidate_all()
+            r.wake_now()
+        }
+        if turns < 14 { std.sys.Stdio.eprintln("it stopped after $turns turns"); return 1 }
     }
     0
 }

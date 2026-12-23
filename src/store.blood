@@ -34,6 +34,8 @@ pub struct Library {
     pub unreadable: Vec<str> = []
     /// What Notion holds, by note id.
     pub live: Map<str, potion.notion.Item> = Map.new()
+    /// Counts what is put in `live`, so that a window can tell whether to look again.
+    pub puts: u64 = 0
 }
 
 @derive(std.Json)
@@ -196,6 +198,7 @@ pub fn Library.rescan(mut l: Library) -> Vec<str> needs { std.sys.Fs } fails { s
     if !changed.is_empty() || fresh.unreadable.len() != l.unreadable.len() {
         for m in l.notes { if m.notion { fresh.notes.push(m.clone()) } }
         fresh.live = std.mem.take(mut l.live)
+        fresh.puts = l.puts + 1
         l = move fresh
     }
     changed
@@ -203,6 +206,7 @@ pub fn Library.rescan(mut l: Library) -> Vec<str> needs { std.sys.Fs } fails { s
 
 /// Replaces what is known of Notion. Returns the ids whose content is different now.
 pub fn Library.set_live(mut l: Library, items: [potion.notion.Item]) -> Vec<str> {
+    l.puts += 1
     let changed: Vec<str> = []
     let next = Map.new<str, potion.notion.Item>()
     let notes: Vec<Meta> = []
@@ -240,7 +244,7 @@ pub fn Library.set_live(mut l: Library, items: [potion.notion.Item]) -> Vec<str>
 }
 
 /// Replaces what is known of one page with what was just written to it.
-pub fn Library.put_live(mut l: Library, move x: potion.notion.Item) { let _ = l.live.put(x.id.clone(), move x) }
+pub fn Library.put_live(mut l: Library, move x: potion.notion.Item) { l.puts += 1; let _ = l.live.put(x.id.clone(), move x) }
 
 /// Lists a page made here.
 pub fn Library.adopt(mut l: Library, move x: potion.notion.Item, now: i64) {

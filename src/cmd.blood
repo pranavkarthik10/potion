@@ -107,6 +107,12 @@ pub const HISTORY: i32 = 379
 pub const CAPTURE: i32 = 380
 pub const COMMENT: i32 = 370
 pub const COMMENTS: i32 = 371
+pub const WINDOW_NEW: i32 = 390
+pub const WINDOW_CLOSE: i32 = 391
+pub const WINDOW_OPEN: i32 = 392
+pub const WINDOW_LINK: i32 = 393
+/// A tab that becomes a window.
+pub const TAB_OUT: i32 = 394
 
 // 430 to 469: settings, updates, templates and buttons.
 pub const SETTINGS: i32 = 430
@@ -188,6 +194,8 @@ pub fn bar() -> str {
     line(mut m, TAB_NEW, "", "c:t", "New Tab", "")
     line(mut m, TAB_CLOSE, "", "c:w", "Close Tab", "")
     line(mut m, TAB_REOPEN, "", "cs:t", "Reopen Closed Tab", "")
+    line(mut m, WINDOW_NEW, "", "c^:n", "New Window", "")
+    line(mut m, WINDOW_CLOSE, "", "cs:w", "Close Window", "")
     m.push("-\n")
     line(mut m, SIGN_IN, "", "", "Sign In to Notion…", "")
     line(mut m, SIGN_OUT, "", "", "Sign Out of Notion", "")
@@ -321,6 +329,19 @@ pub fn text_menu(selected: bool, link: bool, on: u8, k: potion.doc.Kind) -> str 
     m
 }
 
+/// First in the menu of a link to a page.
+pub fn window_line() -> str { let m: str = ""; line(mut m, WINDOW_LINK, "", "", "Open in New Window", "macwindow.badge.plus"); m.push("-\n"); m }
+
+/// A right click on a tab. `some` when it has a page, `more` when it isn't the only one.
+pub fn tab_menu(some: bool, more: bool) -> str {
+    let m: str = ""
+    line(mut m, WINDOW_OPEN, if some { "" } else { "d" }, "", "Open in New Window", "macwindow.badge.plus")
+    line(mut m, TAB_OUT, if some && more { "" } else { "d" }, "", "Move to New Window", "macwindow.on.rectangle")
+    m.push("-\n")
+    line(mut m, TAB_CLOSE, "", "", "Close Tab", "xmark")
+    m
+}
+
 /// The pop-up behind the … button, also shown for a right-click on a note in the list.
 pub fn note_menu(pinned: bool, trashed: bool, table: bool, notion: bool, locked: bool) -> str {
     let m: str = ""
@@ -330,6 +351,7 @@ pub fn note_menu(pinned: bool, trashed: bool, table: bool, notion: bool, locked:
         return m
     }
     line(mut m, PIN, "", "", if pinned { "Remove from Favorites" } else { "Add to Favorites" }, if pinned { "star.slash" } else { "star" })
+    line(mut m, WINDOW_OPEN, "", "", "Open in New Window", "macwindow.badge.plus")
     if !table { line(mut m, SUBPAGE, "", "", "New Page Inside This One", "document.badge.plus") }
     m.push("-\n")
     if notion { line(mut m, COPY_LINK, "", "", "Copy Link", "link") }

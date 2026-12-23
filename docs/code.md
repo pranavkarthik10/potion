@@ -74,6 +74,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/pane.blood` | Draws databases in their views, filling the window or inside a page. |
 | `src/panel.blood` | A database row's properties, between the name of its page and what is written on it. |
 | `src/panelview.blood` | Draws the properties at the top of a row's page. |
+| `src/panes.blood` | Several windows on one library, one queue and one connection. |
 | `src/past.blood` | Old versions of a page, and the pages that link to one, out of Notion's answers. |
 | `src/pattern.blood` | The part of regular expressions people use in formulas. |
 | `src/people.blood` | Who is in a workspace, only to be looked at. |
@@ -130,6 +131,7 @@ which send them. What Notion says comes back through `sync.blood` and `live.bloo
 | `src/webpage.blood` | Reads HTML files. |
 | `src/welcome.blood` | What someone sees the first time they open Potion. |
 | `src/when.blood` | Dates the way Apple Notes writes them. |
+| `src/windows.blood` | The windows on the screen, one turn of the loop at a time, and the pictures each holds. |
 | `mac/shell.m` | Menus, dialogs, the clipboard, signing in, requests, pictures, reading SQLite. |
 | `mac/live.m` | The socket that says what changed. |
 | `mac/math.m` | Reads, sets and draws equations. |
@@ -147,6 +149,7 @@ Tests are in the `src/*_tests.blood` files. They use made-up pages and never rea
     build/potion --snap tour out.png            # a made-up page
     build/potion --snap "tour board" out.png dark
     build/potion --snap "page:Title" out.png    # one of your own pages
+    build/potion --snap "windows tour" out.png  # in two windows, the other as out.png.behind.png
 
 A scene can end in clicks and drags: `board@400,130>700,130`. `scripts/shots.sh DIR SCENE…` builds and then
 draws several at once. The other scenes are listed in `src/snap.blood`.

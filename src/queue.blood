@@ -113,6 +113,8 @@ pub fn part(mut s: potion.app.State) -> bool needs { potion.layout.Metrics, poti
     let next = potion.around.Around { kept: s.around.kept.clone(), grab: potion.capture.Capture { had: s.around.grab.had.clone(), taken: s.around.grab.taken, open: s.around.grab.open }, update: std.mem.take(mut s.around.update), tabs_due: true }
     next.live.off = off
     s.around = move next
+    // The other windows show pages of whoever is leaving.
+    s.away = []
     s.tabs = potion.strip.Tabs {}
     s.pop = .None
     s.previews = Map.new()

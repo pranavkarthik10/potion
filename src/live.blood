@@ -70,25 +70,32 @@ pub fn wanted(s: potion.app.State) -> str {
     let out: str = ""
     let seen = Map.new<str, bool>()
     for sp in s.net.spaces { out.push("versions/$sp:space 0\n") }
-    for t in s.tabs.all { if t.at.block != "" { key(s, "block", t.at.block, mut out, mut seen) } }
-    let .Some(x) = s.lib.live.get_view(s.open) else { return out }
-    if x.fresh || x.dead { return out }
+    // Every window's, in one order whichever is in front.
+    let all = s.windows()
+    for w in all { for t in s.tabs_in(w).all { if t.at.block != "" { key(s, "block", t.at.block, mut out, mut seen) } } }
+    for w in all { wanted_in(s, s.open_in(w), seen.len() + MOST / all.len(), mut out, mut seen) }
+    out
+}
+
+/// The records of one page on show, until there are `most`.
+priv fn wanted_in(s: potion.app.State, id: str, most: u64, mut out: str, mut seen: Map<str, bool>) {
+    let .Some(x) = s.lib.live.get_view(id) else { return }
+    if x.fresh || x.dead { return }
     key(s, "block", x.block.id, mut out, mut seen)
     if x.table is .Some(t) {
         if !x.simple { key(s, "collection", x.raw, mut out, mut seen); if x.view_id != "" { key(s, "collection_view", x.view_id, mut out, mut seen) } }
-        for r in t.rows { if seen.len() < MOST { key(s, "block", r.id, mut out, mut seen) } }
-        return out
+        for r in t.rows { if seen.len() < most { key(s, "block", r.id, mut out, mut seen) } }
+        return
     }
     let ids: Vec<str> = []
     for id in x.nodes.keys_view() { ids.push(id.clone()) }
     // In one order, so that the same page is the same list.
     ids.sort_by({ a, b => std.text.cmp(a, b) })
-    for id in ids { if seen.len() < MOST { key(s, "block", id, mut out, mut seen) } }
+    for id in ids { if seen.len() < most { key(s, "block", id, mut out, mut seen) } }
     for t in x.talks {
         line(s, "discussion", t.id, "versions/${t.id}:discussion:${t.space}", mut out, mut seen)
         for n in t.notes { line(s, "comment", n.id, "versions/${n.id}:comment:${t.space}", mut out, mut seen) }
     }
-    out
 }
 
 priv fn key(s: potion.app.State, table: str, id: str, mut out: str, mut seen: Map<str, bool>) { line(s, table, id, "versions/$id:$table", mut out, mut seen) }

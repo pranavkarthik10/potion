@@ -41,6 +41,9 @@ pub enum Msg {
     Tick
     Wake
     Quit
+    /// A window has just opened, and one was asked to close.
+    Settled
+    Shut { win: u64 }
 }
 
 /// One line of the list: a heading, or a page, `deep` levels down, with pages of its own or not. `key` is the
@@ -89,6 +92,13 @@ pub enum Spot { Title, Head(u64), Cell { r: u64, c: u64 }, Prop(u64), In { b: u6
 pub struct Edit { pub at: Spot, pub f: potion.field.Field }
 
 pub struct State {
+    /// The window being handled. `panes.blood` keeps the others, and lists what each has of its own.
+    pub win: u64 = 1
+    pub away: Vec<Pane> = []
+    pub panes: Panes = Panes {}
+    seen: Seen = Seen {}
+    /// Where the window is on the screen.
+    pub frame: str = ""
     /// The window, for measuring text.
     pub host: u64 = 0
     pub w: f32 = 1080.0
@@ -357,6 +367,9 @@ pub fn State.list(mut s: State) {
         y += r.h
     }
     s.rows = move rows
+    s.panes.lists += 1
+    s.seen.lists = s.panes.lists
+    s.seen.notes = s.lib.notes.len()
     s.rail.full = move full
     s.rows_h = y + 8.0
     let view = s.side_view_h()
@@ -521,9 +534,10 @@ pub fn State.leave(mut s: State) needs { std.sys.Fs } {
     s.finish_edit_quietly()
     s.leave_inner()
     let _ = s.save()
+    s.pass()
     if s.index() is .Some(i) {
         let m = s.lib.notes[i]
-        if m.seen_at == 0 && !s.dirty && m.words.trim() == "" && m.links.is_empty() { let _ = s.lib.live.remove(m.id); let _ = try s.lib.notes.remove(i) }
+        if m.seen_at == 0 && !s.dirty && !s.shown_too(m.id) && m.words.trim() == "" && m.links.is_empty() { let _ = s.lib.live.remove(m.id); let _ = try s.lib.notes.remove(i) }
     }
     s.slash = .None
     s.pop = .None
@@ -535,7 +549,7 @@ pub fn State.leave(mut s: State) needs { std.sys.Fs } {
     s.drop = .None
 }
 
-priv fn State.finish_edit_quietly(mut s: State) needs { std.sys.Fs } {
+fn State.finish_edit_quietly(mut s: State) needs { std.sys.Fs } {
     if s.edit is .None { return }
     potion.grid.commit(mut s)
     s.settle()
@@ -576,6 +590,9 @@ pub fn State.show(mut s: State, id: str) needs { potion.layout.Metrics, std.sys.
             }
         }
     }
+    s.panes.births += 1
+    s.seen = Seen { born: s.panes.births }
+    s.join()
     potion.strip.arrived(mut s)
     s.list()
     s.arrange()
@@ -735,10 +752,12 @@ priv fn State.refresh(mut s: State) needs { potion.layout.Metrics, std.sys.Fs } 
     if !s.save() { return }
     let unsaved: Option<potion.store.Meta> = .None
     if s.index() is .Some(i) { if s.lib.notes[i].seen_at == 0 { unsaved = .Some(s.lib.notes[i].clone()) } }
+    let others = s.unwritten()
     let scanned = try s.lib.rescan()
     match scanned {
         .Err(e) => s.complain("Couldn’t read the notes folder: ${e.kind}.")
         .Ok(changed) => {
+            for m in others { if s.lib.index(m.id) is .None { s.lib.notes.push(m.clone()) } }
             if unsaved is .Some(m) { if s.lib.index(m.id) is .None { s.lib.notes.push(m.clone()) } }
             else if changed.contains(s.open) {
                 let id = s.open.clone()
@@ -800,28 +819,30 @@ priv fn State.catch_up(mut s: State) needs { potion.layout.Metrics, std.sys.Fs }
     if s.hub.note != "" && changed.contains(s.hub.note) { s.renew_inner() }
     // Tables that were typed in are as they were when that was sent.
     let grids = s.ed.grids.keys().any({ k => changed.contains(k) })
-    if (changed.contains(s.open) || grids) && !(!grids && s.only_arts()) {
-        // Keep the reader's place while the words change around it.
-        let id = s.open.clone()
-        let scroll = s.scroll
-        let sel = s.ed.sel
-        let from = if s.is_table() { "" } else { s.ed.blocks[sel.anchor.b].src.clone() }
-        let to = if s.is_table() { "" } else { s.ed.blocks[sel.caret.b].src.clone() }
-        let cell = s.cell
-        s.open = ""
-        s.show(id)
-        if s.open == id {
-            if s.is_table() { s.cell = cell; s.mark = cell; potion.grid.keep_inside(mut s) }
-            else { s.ed.select(potion.doc.Sel { anchor: s.ed.find_again(from, sel.anchor), caret: s.ed.find_again(to, sel.caret) }) }
-            s.scroll = scroll
-            s.arrange()
-        }
-        else { s.show_first() }
-    }
+    if (changed.contains(s.open) || grids) && !(!grids && s.only_arts()) { s.read_again() }
     potion.pop.relist(mut s)
     s.list()
     // Colours, icons and columns can change where the words don't.
     s.arrange()
+}
+
+/// Reads the open page again, keeping the reader's place while the words change around it.
+fn State.read_again(mut s: State) needs { potion.layout.Metrics, std.sys.Fs } {
+    let id = s.open.clone()
+    let scroll = s.scroll
+    let sel = s.ed.sel
+    let from = if s.is_table() { "" } else { s.ed.blocks[sel.anchor.b].src.clone() }
+    let to = if s.is_table() { "" } else { s.ed.blocks[sel.caret.b].src.clone() }
+    let cell = s.cell
+    s.open = ""
+    s.show(id)
+    if s.open == id {
+        if s.is_table() { s.cell = cell; s.mark = cell; potion.grid.keep_inside(mut s) }
+        else { s.ed.select(potion.doc.Sel { anchor: s.ed.find_again(from, sel.anchor), caret: s.ed.find_again(to, sel.caret) }) }
+        s.scroll = scroll
+        s.arrange()
+    }
+    else { s.show_first() }
 }
 
 /// The full address of a picture in Notion, and what to call it.
@@ -857,7 +878,7 @@ pub fn State.ask_pic(mut s: State, url: str, block: str, space: str, max: f32, c
 /// Whether a picture was asked for already.
 pub fn State.wants(s: State, url: str) -> bool { s.asked.contains(url) }
 /// Asks once more for the pictures that didn't come.
-pub fn State.pics_again(mut s: State) { s.asked = Map.new(); s.pics_due = true }
+pub fn State.pics_again(mut s: State) { s.asked = Map.new(); s.pics_due = true; for p in mut s.away { p.asked = Map.new(); p.pics_due = true } }
 
 /// Drops every cached picture and queues its renderer slot for release.
 pub fn State.clear_pics(mut s: State) {
@@ -922,7 +943,7 @@ pub fn State.put_pic(mut s: State, key: str, id: ui.ImageId, w: f32, h: f32, byt
 }
 
 /// Asks for every picture on show that isn't here yet.
-priv fn State.want_pics(mut s: State) needs { potion.mac.Mac } {
+fn State.want_pics(mut s: State) needs { potion.mac.Mac } {
     s.pics_due = false
     if (!s.signed_in && s.net.user == "") || s.net.mute { return }
     let icons: Vec<(str, str, str)> = []
@@ -997,10 +1018,11 @@ priv fn State.trash_note(mut s: State, id: str) needs { potion.layout.Metrics, s
 pub fn State.note_command(mut s: State, id: i32, on: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     if on == s.open { let _ = s.save() }
     let .Some(i) = s.lib.index(on) else { potion.mac.Mac.beep(); return }
-    if s.lib.notes[i].notion && id != potion.cmd.EXPORT && id != potion.cmd.REVEAL && id != potion.cmd.COPY_LINK && id != potion.cmd.INFO && id != potion.cmd.EXPORT_HTML && id != potion.cmd.EXPORT_PDF && !potion.sync.on(s) { potion.mac.Mac.beep(); s.complain("Sign in to Notion first. It’s in the File menu."); return }
+    if s.lib.notes[i].notion && id != potion.cmd.EXPORT && id != potion.cmd.REVEAL && id != potion.cmd.COPY_LINK && id != potion.cmd.INFO && id != potion.cmd.EXPORT_HTML && id != potion.cmd.EXPORT_PDF && id != potion.cmd.WINDOW_OPEN && !potion.sync.on(s) { potion.mac.Mac.beep(); s.complain("Sign in to Notion first. It’s in the File menu."); return }
     match id {
         potion.cmd.IMPORT_INTO => potion.bring.choose(mut s, on)
         _ if id >= potion.cmd.COPY_LINK && id <= potion.cmd.HISTORY => potion.page.run(mut s, id, on)
+        potion.cmd.WINDOW_OPEN => s.aside(on, true)
         potion.cmd.PIN if s.lib.notes[i].notion => { if !potion.sync.star(mut s, i) { potion.mac.Mac.beep() }; s.list() }
         potion.cmd.ERASE if s.lib.notes[i].notion => if s.lib.notes[i].trashed && potion.bin.sure(s.title_of(i)) { potion.bin.wipe(mut s, potion.strip.spot(s, on), "block") }
         potion.cmd.RESTORE if s.lib.notes[i].notion => potion.bin.put_back(mut s, potion.strip.spot(s, on), "block")
@@ -1487,7 +1509,8 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
             let at = s.ed.sel.caret
             let on: u8 = 0
             for k in [potion.doc.BOLD, potion.doc.ITALIC, potion.doc.UNDERLINE, potion.doc.STRIKE, potion.doc.CODE] { if s.ed.has_style(k) { on |= k } }
-            let spec = potion.cmd.text_menu(!s.ed.sel.empty(), s.ed.link_at(at) != "", on, s.ed.blocks[at.b].kind)
+            let page = if s.ed.link_at(at).starts_with(potion.md.PAGE_LINK) { potion.cmd.window_line() } else { "" }
+            let spec = "$page${potion.cmd.text_menu(!s.ed.sel.empty(), s.ed.link_at(at) != "", on, s.ed.blocks[at.b].kind)}"
             let got = potion.mac.Mac.menu(spec, s.side_w() + ev.x, s.top_h() + ev.y)
             if got != 0 { s.run(got, mut c) }
         }
@@ -1495,7 +1518,7 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
     }
     let badge = potion.talk.on_badge(s, ev.x, ev.y)
     if badge != "" { potion.talk.open(mut s, badge, mut c); return }
-    if potion.tips.step_at(s, ev.x, ev.y) is .Some((i, _r)) { let id = s.lib.notes[i].id.clone(); if id != s.open { if ev.mods.cmd { potion.strip.aside(mut s, id) } else { s.show(id); s.focus_body(mut c) } }; return }
+    if potion.tips.step_at(s, ev.x, ev.y) is .Some((i, _r)) { let id = s.lib.notes[i].id.clone(); if id != s.open { if ev.mods.cmd { s.aside(id, ev.mods.shift) } else { s.show(id); s.focus_body(mut c) } }; return }
     if s.on_tick(ev.x, ev.y) is .Some(b) { if s.frozen() { potion.mac.Mac.beep() } else { s.ed.toggle_done(b) }; return }
     if s.on_fold(ev.x, ev.y) is .Some(b) {
         // Closing it takes the caret out first, or it would open again.
@@ -1512,14 +1535,14 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
         return
     }
     if s.on_page(ev.x, ev.y) is .Some(b) {
-        if !ev.mods.shift && clicks == 1 {
+        if (!ev.mods.shift || ev.mods.cmd) && clicks == 1 {
             let to = s.ed.blocks[b].target.clone()
             // A row of a database opens its own page.
             if s.inset_row(b, ev.y) is .Some(r) {
                 if s.lib.live.get_view(to) is .Some(d) { if d.table is .Some(t) { if t.rows[r].page != "" { to = t.rows[r].page.clone() } } }
             }
             match s.lib.index(to) {
-                .Some(i) => if s.lib.notes[i].trashed { s.complain("This page is in the Trash.") } else if ev.mods.cmd { potion.strip.aside(mut s, to) } else { s.show(to); s.focus_body(mut c) }
+                .Some(i) => if s.lib.notes[i].trashed { s.complain("This page is in the Trash.") } else if ev.mods.cmd { s.aside(to, ev.mods.shift) } else { s.show(to); s.focus_body(mut c) }
                 .None => s.complain("This page is no longer in your notes folder.")
             }
         }
@@ -1534,7 +1557,7 @@ priv fn State.body_down(mut s: State, ev: ui.InputEvent, right: bool, clicks: u3
         s.ed.newline()
         return
     }
-    if clicks == 2 { s.ed.select_word(p) } else if clicks > 2 { s.ed.select_block(p.b) } else { s.caret_to(p, ev.mods.shift) }
+    if clicks == 2 { s.ed.select_word(p) } else if clicks > 2 { s.ed.select_block(p.b) } else { s.caret_to(p, ev.mods.shift && !ev.mods.cmd) }
     s.drag = if clicks == 1 { .Text { from: s.ed.sel.anchor, to: s.ed.sel.anchor } } else { .Text { from: s.ed.sel.lo(), to: s.ed.sel.hi() } }
 }
 
@@ -1614,12 +1637,12 @@ priv fn State.body(mut s: State, ev: ui.InputEvent, mut c: ui.Cmds<Msg>) needs {
         .Up { .. } => {
             if s.block_up(ev, mut c) { return }
             if s.in_desk() { potion.grid.up(mut s, mut c); s.arrange() }
-            else if s.drag is .Text { .. } && s.ed.sel.empty() && !ev.mods.shift {
+            else if s.drag is .Text { .. } && s.ed.sel.empty() && (!ev.mods.shift || ev.mods.cmd) {
                 let url = s.on_link(ev.x, ev.y)
                 if url.starts_with(potion.md.PAGE_LINK) {
                     let id = url[potion.md.PAGE_LINK.len()..].clone()
                     s.drag = .None
-                    if s.lib.index(id) is .Some(_) { if ev.mods.cmd { potion.strip.aside(mut s, id) } else { s.show(id); s.focus_body(mut c) } } else { s.complain("That page isn’t here any more.") }
+                    if s.lib.index(id) is .Some(_) { if ev.mods.cmd { s.aside(id, ev.mods.shift) } else { s.show(id); s.focus_body(mut c) } } else { s.complain("That page isn’t here any more.") }
                     return
                 }
                 if url != "" && !potion.mac.Mac.open_url(url) { s.complain("This link can’t be opened: $url") }
@@ -1786,7 +1809,10 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
                 if s.open != "" { s.focus_body(mut c) }
             }
             potion.capture.begin(mut s)
+            s.begin_windows()
         }
+        .Settled => if s.open != "" { s.focus_body(mut c) } else { potion.around.open_quick(mut s, .Open, mut c) }
+        .Shut { win } => if !s.panes.shut.contains(win) { s.panes.shut.push(win) }
         .Size { info } => {
             let back = info.focused && !s.focused
             s.w = info.w
@@ -1823,6 +1849,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             s.blink = !s.blink
             s.follow_notion()
             if (s.dirty || s.hub.dirty) && s.now.ns - s.changed_at > SAVE_AFTER { let _ = s.save() }
+            s.keep_windows()
             potion.strip.keep(mut s)
             potion.side.keep(mut s)
             potion.page.tick(mut s)
@@ -1864,6 +1891,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
             s.leave()
             potion.strip.leaving(mut s)
             s.around.tabs_due = true
+            s.keep_windows()
             potion.strip.keep(mut s)
             if s.net.unkept { s.net.keep_at = 0; potion.sync.keep_again(mut s) }
             if s.net.unkept && potion.sync.waits(s) && !potion.mac.Mac.confirm("Quit without saving?", s.notice, "Quit") { return }
@@ -1873,6 +1901,7 @@ pub fn on(mut s: State, move m: Msg, mut c: ui.Cmds<Msg>)
         }
     }
     s.settle()
+    if s.panes.visit { if s.pics_due { s.want_pics() }; return }
     potion.sync.pump(mut s)
     potion.copy.follow(mut s)
     s.catch_up()
