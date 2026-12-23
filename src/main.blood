@@ -60,6 +60,7 @@ pub fn main() -> u8 needs { std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.
         // Timing opens every page, and must neither send nor fetch anything.
         s.net.mute = std.sys.Env.var_non_empty("POTION_BENCH") is .Some(_)
         potion.sync.wake(mut s)
+        if !s.net.mute { if std.sys.Env.var_non_empty("TMPDIR") is .Some(tmp) { sweep_pastes(tmp, s.net.files) } }
         potion.strip.wake(mut s)
         potion.side.wake(mut s)
         potion.settings.wake(mut s)
@@ -109,14 +110,24 @@ priv fn run(mut s: potion.app.State, timed: bool) needs { ui.WindowHost, potion.
             bench.think.push(potion.when.now().ns - bench.began)
             r.invalidate_all()
         }
+        // Release renderer image slots queued by sign-out or eviction.
+        if !s.pics_drop.is_empty() {
+            let drop = std.mem.take(mut s.pics_drop)
+            r.with_window(ui.app.MAIN) { mut w => for old in drop { w.release_image(old) } }
+        }
         // Pictures that have arrived go to the window, which hands back what to draw them by.
         loop {
             let .Some(p) = potion.mac.Mac.pic_next() else { break }
             if p.w == 0 || p.px.len() != p.w * p.h * 4 { continue }
+            s.make_pic_room(p.key, p.px.len(), potion.app.MAX_PICS, potion.app.MAX_PIC_BYTES)
+            let drop = std.mem.take(mut s.pics_drop)
             let id = ui.ImageId.none()
-            r.with_window(ui.app.MAIN) { mut w => id = w.upload_image(p.px, p.w, p.h) }
-            s.pics_size += p.px.len()
-            let _ = s.pics.put(p.key.clone(), potion.app.Pic { id, w: p.w.to_f32(), h: p.h.to_f32() })
+            r.with_window(ui.app.MAIN) { mut w =>
+                for old in drop { w.release_image(old) }
+                id = w.upload_image(p.px, p.w, p.h)
+            }
+            if id.is_none() { continue }
+            s.put_pic(p.key, id, p.w.to_f32(), p.h.to_f32(), p.px.len())
             r.invalidate_all()
         }
         let at = provide { potion.layout.Metrics.Live(s.host) } { caret_rect(s) }
@@ -169,6 +180,22 @@ pub fn fonts(mut r: ui.app.Runner<ui.app.Main, potion.app.Msg>) needs { ui.Windo
     for i in 0..5u8 {
         r.font(potion.layout.FACE_SERIF + i, serif[i.to_u64()], 0)
         r.font(potion.layout.FACE_FIXED + i, fixed[i.to_u64()], 0)
+    }
+}
+
+/// Removes temporary folders left by pasted pictures in earlier runs, unless a queued upload still needs one.
+pub fn sweep_pastes(tmp: str, kept: [potion.sync.Upload]) needs { std.sys.Fs } {
+    let base = tmp.clone()
+    while base.len() > 1 && base.ends_with("/") { base = base[..base.len() - 1].clone() }
+    if base == "" { return }
+    let .Ok(entries) = (try std.sys.Fs.list(base)) else { return }
+    for e in entries {
+        if !e.name.starts_with("potion-") { continue }
+        let dir = "$base/${e.name}"
+        let prefix = "$dir/"
+        if kept.any({ u => u.file.path == dir || u.file.path.starts_with(prefix) }) { continue }
+        let _ = try std.sys.Fs.remove("$dir/image.png")
+        let _ = try std.sys.Fs.remove(dir)
     }
 }
 

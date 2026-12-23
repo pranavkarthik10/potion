@@ -4,13 +4,16 @@ namespace potion.templates
 
 /// A row being made from a template. `step` counts what was done: waiting for the row to be in Notion, asked
 /// what both hold, making room for the copy, and copying.
-pub struct Fill { pub raw: str = "", pub db: str = "", pub space: str = "", pub of: str = "", pub step: u8 = 0, at: i64 = 0, tries: u64 = 0, from: Vec<str> = [], pub kids: Vec<str> = [], pub up: str = "", key: str = "", apart: bool = false, row: potion.tree.Tree = potion.tree.Tree.Null, whole: potion.tree.Tree = potion.tree.Tree.Null }
+@derive(std.Json)
+pub struct Fill { pub raw: str = "", pub db: str = "", pub space: str = "", pub of: str = "", pub step: u8 = 0, at: i64 = 0, tries: u64 = 0, from: Vec<str> = [], pub kids: Vec<str> = [], pub up: str = "", key: str = "", apart: bool = false }
 
 pub struct Shelf {
     pub fills: Vec<Fill> = []
     /// The template picked for the next row, or `empty`.
     pub next: Option<str> = .None
     asked: Map<str, i64> = Map.new()
+    /// Records fetched between `fill` and `kinds`, only needed while step 1 is in flight.
+    pending: Map<str, (potion.tree.Tree, potion.tree.Tree)> = Map.new()
 }
 
 pub enum Act { Nothing, Use(str), Make, Edit(str), First { id: str, every: bool } }
@@ -159,11 +162,22 @@ pub fn tick(mut s: potion.app.State) needs { potion.layout.Metrics, potion.mac.M
     if !potion.sync.sure(s) { return }
     look(mut s)
     if s.around.shelf.fills.is_empty() { return }
-    let all = std.mem.take(mut s.around.shelf.fills)
-    let left: Vec<Fill> = []
-    for one in all { let f = one.clone(); if forward(mut s, mut f) { left.push(move f) } }
-    for f in s.around.shelf.fills { left.push(f.clone()) }
-    s.around.shelf.fills = move left
+    let i: u64 = 0
+    let changed = false
+    while i < s.around.shelf.fills.len() {
+        let f = s.around.shelf.fills[i].clone()
+        let was = f.step
+        if forward(mut s, i, mut f) {
+            if f.step != was { changed = true }
+            s.around.shelf.fills[i] = move f
+            i += 1
+        } else {
+            let _ = s.around.shelf.pending.remove(f.raw)
+            let _ = s.around.shelf.fills.try_remove(i)
+            changed = true
+        }
+    }
+    if changed { potion.sync.keep_out(mut s) }
 }
 
 /// Asks for the templates of the database on show, now and then.
@@ -179,13 +193,15 @@ priv fn look(mut s: potion.app.State) needs { potion.mac.Mac } {
 }
 
 /// Has Notion copy blocks into room made for them in a page, once that has been sent.
-pub fn copy_in(mut s: potion.app.State, page: str, up: str, space: str, from: [str], kids: [str]) {
+pub fn copy_in(mut s: potion.app.State, page: str, up: str, space: str, from: [str], kids: [str]) needs { std.sys.Fs } {
     s.around.shelf.fills.push(Fill { raw: page.clone(), space: space.clone(), up: up.clone(), key: (if kids.is_empty() { page.clone() } else { kids[0].clone() }), step: 2, from: from.to_vec(), kids: kids.to_vec() })
+    potion.sync.keep_out(mut s)
 }
 
 /// Starts a page that was just sent from a template. It isn't in the database on show here yet.
-pub fn begin_apart(mut s: potion.app.State, raw: str, db: str, space: str, stencil: str) {
+pub fn begin_apart(mut s: potion.app.State, raw: str, db: str, space: str, stencil: str) needs { std.sys.Fs } {
     s.around.shelf.fills.push(Fill { raw: raw.clone(), db: db.clone(), space: space.clone(), of: stencil.clone(), apart: true })
+    potion.sync.keep_out(mut s)
 }
 
 /// What a page that is being filled says.
@@ -197,10 +213,15 @@ pub fn why(s: potion.app.State, note: str) -> str {
 /// Where a row is: waiting to be sent, in Notion, or gone again.
 priv fn sent(s: potion.app.State, f: Fill) -> Option<bool> {
     if f.apart { return .Some(!s.net.out.any({ t => t.page == potion.notion.note_id(f.raw) })) }
-    let known = if s.lib.live.get_view(f.db) is .Some(x) { if x.table is .Some(t) { t.rows.any({ r => r.id == f.raw }) } else { false } } else { false }
-    if known { return .Some(!s.net.out.any({ t => t.page == f.db })) }
+    if s.net.out.any({ t => t.page == f.db }) { return .Some(false) }
+    if s.lib.live.get_view(f.db) is .Some(x) {
+        if x.table is .Some(t) && t.rows.any({ r => r.id == f.raw }) { return .Some(true) }
+        if s.desk_note() == f.db && s.desk.t.rows.any({ r => r.id == f.raw }) { return .Some(false) }
+        return .None
+    }
     if s.desk_note() == f.db && s.desk.t.rows.any({ r => r.id == f.raw }) { return .Some(false) }
-    .None
+    // After a restart before the database is loaded, ask Notion directly once nothing waits.
+    .Some(true)
 }
 
 /// Whether the row's name is being typed. What is typed goes before the template's name.
@@ -210,7 +231,7 @@ priv fn typed(s: potion.app.State, f: Fill) -> bool {
 }
 
 /// Does what is due for one row. False when it is done, or can't be.
-priv fn forward(mut s: potion.app.State, mut f: Fill) -> bool needs { potion.mac.Mac, std.sys.Fs } {
+priv fn forward(mut s: potion.app.State, i: u64, mut f: Fill) -> bool needs { potion.mac.Mac, std.sys.Fs } {
     let me = potion.notion.note_id(f.raw)
     if f.step == 0 {
         let .Some(there) = sent(s, f) else { return false }
@@ -229,10 +250,18 @@ priv fn forward(mut s: potion.app.State, mut f: Fill) -> bool needs { potion.mac
     if f.step == 2 {
         if s.net.out.any({ t => t.page == me }) { return true }
         if f.kids.is_empty() { done(mut s, f); return false }
-        let _ = potion.mac.Mac.notion_post("duplicateSubtree", potion.push.copy_blocks(f.space, f.from, if f.up == "" { f.raw } else { f.up }, f.kids, moment(s)), "around filled ${tag_of(f)}")
+        // Record that the copy is being sent before posting, so a crash never sends it twice.
         f.step = 3
         f.tries = 0
         f.at = s.now.ns + 2 * SECOND
+        s.around.shelf.fills[i] = f.clone()
+        potion.sync.keep_out(mut s)
+        if s.net.unkept {
+            f.step = 2
+            s.around.shelf.fills[i] = f.clone()
+            return true
+        }
+        let _ = potion.mac.Mac.notion_post("duplicateSubtree", potion.push.copy_blocks(f.space, f.from, if f.up == "" { f.raw } else { f.up }, f.kids, moment(s)), "around filled ${tag_of(f)}")
         return true
     }
     if s.now.ns < f.at { return true }
@@ -262,18 +291,19 @@ priv fn done(mut s: potion.app.State, f: Fill) {
 /// Writes what the row takes over by itself, and makes room for the rest.
 priv fn begin(mut s: potion.app.State, k: u64, kinds: [(str, str)]) needs { potion.mac.Mac, std.sys.Fs } {
     let f = s.around.shelf.fills[k].clone()
+    let (row, whole) = s.around.shelf.pending.lookup(f.raw) ?? (potion.tree.Tree.Null, potion.tree.Tree.Null)
+    let _ = s.around.shelf.pending.remove(f.raw)
     let m = moment(s)
-    let st = potion.push.start(mut s.net.maker, f.row, f.whole, kinds, f.space, m, s.now.ns / 1_000_000)
+    let st = potion.push.start(mut s.net.maker, row, whole, kinds, f.space, m, s.now.ns / 1_000_000)
     f.from = st.from.clone()
     f.kids = st.kids.clone()
     f.step = 2
-    f.row = .Null
-    f.whole = .Null
     if st.less { s.notice = "Some of this template’s properties can only be copied in Notion, and were left empty." }
     let raw = f.raw.clone()
     let space = f.space.clone()
     s.around.shelf.fills[k] = move f
-    potion.sync.send(mut s, potion.notion.note_id(raw), space, st.ops.clone())
+    if st.ops.is_empty() { potion.sync.keep_out(mut s) }
+    else { potion.sync.send(mut s, potion.notion.note_id(raw), space, st.ops.clone()) }
 }
 
 /// Answers to what was asked here.
@@ -291,20 +321,22 @@ pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { p
         // A read just after a write can miss the row.
         if row.none() { s.around.shelf.fills[k].at = 0; return }
         if from.none() || !from.yes("alive", false) || !row.yes("alive", false) {
+            let _ = s.around.shelf.pending.remove(raw)
             let _ = s.around.shelf.fills.try_remove(k)
+            potion.sync.keep_out(mut s)
             if row.yes("alive", false) { s.notice = "This template isn’t in Notion any more." }
             return
         }
         let inside: Vec<(str, str, str)> = []
         for one in from.at("content").items() { inside.push(("block", one.text(), f.space.clone())) }
-        f.row = move row
-        f.whole = move from
-        s.around.shelf.fills[k] = f.clone()
-        if inside.is_empty() || !f.row.at("content").items().is_empty() { begin(mut s, k, []) } else { potion.sync.ask(inside, "around kinds $raw") }
+        let has_kids = !row.at("content").items().is_empty()
+        let _ = s.around.shelf.pending.put(raw.clone(), (move row, move from))
+        if inside.is_empty() || has_kids { begin(mut s, k, []) } else { potion.sync.ask(inside, "around kinds $raw") }
     } else if what == "kinds" {
-        if f.step != 1 || !good || f.whole.none() { return }
+        let .Some((_row, whole)) = s.around.shelf.pending.lookup(raw) else { return }
+        if f.step != 1 || !good || whole.none() { return }
         let kinds: Vec<(str, str)> = []
-        for one in f.whole.at("content").items() {
+        for one in whole.at("content").items() {
             let r = potion.notion.record_in(body, "block", one.text())
             if r.yes("alive", false) && r.word("type") != "" { kinds.push((one.text(), r.word("type"))) }
         }
@@ -313,13 +345,15 @@ pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { p
         if good { return }
         let _ = s.around.shelf.fills.try_remove(k)
         s.notice = failed(f)
-        potion.sync.send(mut s, potion.notion.note_id(raw), f.space, potion.push.clear_room(if f.up == "" { raw } else { f.up }, f.kids, f.space))
+        let clear = potion.push.clear_room(if f.up == "" { raw } else { f.up }, f.kids, f.space)
+        if clear.is_empty() { potion.sync.keep_out(mut s) } else { potion.sync.send(mut s, potion.notion.note_id(raw), f.space, move clear) }
         done(mut s, f)
     } else if good && f.step == 3 {
         // Notion marks a copy with what it is a copy of.
         let lost = false
         for id in f.kids { let r = potion.notion.record_in(body, "block", id); if r.at("alive") == potion.tree.Tree.Yes(false) { lost = true }; if !lost && r.word("copied_from") == "" && r.at("format").at("copied_from_pointer").none() { return } }
         let _ = s.around.shelf.fills.try_remove(k)
+        potion.sync.keep_out(mut s)
         // It can also give up and delete them all.
         if lost { s.notice = failed(f) }
         let _ = s.net.over.absorb(body)

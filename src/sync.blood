@@ -14,7 +14,7 @@ pub struct Seen { id: str = "", ver: i64 = 0 }
 
 /// What has to outlive the app: who we are, and edits Notion hasn't had yet.
 @derive(std.Json)
-pub struct Kept { user: str = "", n: u64 = 0, spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [], done: Vec<Tx> = [], files: Vec<Upload> = [], clash: Vec<potion.clash.Clash> = [], marks: Vec<Vec<str>> = [], copying: Vec<potion.page.Copying> = [] }
+pub struct Kept { user: str = "", n: u64 = 0, spaces: Vec<str> = [], names: Vec<str> = [], order: Vec<str> = [], shared: Vec<str> = [], icons: Vec<str> = [], space: str = "", stars: Vec<str> = [], out: Vec<Tx> = [], done: Vec<Tx> = [], files: Vec<Upload> = [], clash: Vec<potion.clash.Clash> = [], marks: Vec<Vec<str>> = [], copying: Vec<potion.page.Copying> = [], fills: Vec<potion.templates.Fill> = [] }
 
 pub struct Net {
     pub maker: potion.push.Maker = potion.push.Maker {}
@@ -118,7 +118,7 @@ priv fn file(s: potion.app.State) -> str { "${s.lib.root}/.notion.json" }
 
 pub fn on(s: potion.app.State) -> bool { s.signed_in && s.net.user != "" }
 /// Whether Notion said that the session is ours, which it must before anything goes there.
-pub fn sure(s: potion.app.State) -> bool { on(s) && !s.net.doubt }
+pub fn sure(s: potion.app.State) -> bool { on(s) && !s.net.doubt && !s.net.mute }
 
 /// Picks up where the last run stopped.
 pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
@@ -140,7 +140,7 @@ pub fn wake(mut s: potion.app.State) needs { std.sys.Fs } {
 }
 
 priv fn all_kept(s: potion.app.State) -> Kept {
-    let k = Kept { user: s.net.user.clone(), n: s.net.n, spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone(), copying: s.around.page.copying.clone() }
+    let k = Kept { user: s.net.user.clone(), n: s.net.n, spaces: s.net.spaces.clone(), names: s.net.names.clone(), order: s.net.order.clone(), shared: s.net.shared.clone(), icons: s.net.icons.clone(), space: s.net.space.clone(), stars: s.net.stars.clone(), out: s.net.out.clone(), done: s.net.done.clone(), files: s.net.files.clone(), clash: s.net.clash.clone(), copying: s.around.page.copying.clone(), fills: s.around.shelf.fills.clone() }
     for (page, block, url) in s.net.marks { k.marks.push([page.clone(), block.clone(), url.clone()]) }
     k
 }
@@ -551,7 +551,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
         let _ = s.net.loaded.put(id.clone(), s.now.ns)
         if !good { return }
         if !s.net.over.absorb(body).is_empty() { s.net.stale = true }
-        if !body.contains("\"hasMore\":true") { potion.copy.whole(mut s, id) }
+        if !body.contains("\"hasMore\":true") && !body.contains("\"hasMore\": true") { potion.copy.whole(mut s, id) }
         ask_views(s, id)
         let gone = missing_rows(s, id, body)
         if !gone.is_empty() && s.net.touched.is_empty() && s.net.out.is_empty() { s.net.touched = move gone; s.net.checks = 9 }
@@ -566,7 +566,7 @@ pub fn heard(mut s: potion.app.State, reply: str) needs { potion.layout.Metrics,
         let .Some(x) = s.lib.live.lookup(id) else { return }
         if (more ?? "") != "" && n < 60 { s.net.loading = chunk(if x.table is .None { x.raw } else { x.block.id }, x.space, more ?? "", n + 1, id); return }
         let _ = s.net.loaded.put(id.clone(), s.now.ns)
-        if x.table is .None { potion.copy.whole(mut s, id) }
+        if x.table is .None && (more ?? "") == "" { potion.copy.whole(mut s, id) }
         s.net.stale = true
         if id == s.open { for d in s.framed_notes() { if !s.net.line.contains(d) && s.now.ns - (s.net.loaded.lookup(d) ?? 0) > 2 * LOOK_AGAIN * SECOND { s.net.line.push(d.clone()) } } }
         // Now that its view is known, a database can be asked for its rows.

@@ -213,13 +213,13 @@ test "it backs off from errors, stops without a connection, and goes on after" {
         let s = begin(root)
         potion.around_tests.send(mut s, .Tick)
         let first = posts()
-        assert first.len() == 1 && first[0].1 == "copy look sp"
-        potion.sync.heard(mut s, "copy look sp 429\n")
+        assert first.len() == 1 && first[0].1 == "copy 0/look sp"
+        potion.sync.heard(mut s, "copy 0/look sp 429\n")
         for _ in 0..20 { potion.around_tests.send(mut s, .Tick) }
         assert posts().filter({ p => p.1.starts_with("copy ") }).is_empty()
         for _ in 0..200 { potion.around_tests.send(mut s, .Tick) }
         assert posts().filter({ p => p.1.starts_with("copy ") }).len() == 1
-        potion.sync.heard(mut s, "copy look sp 0\n")
+        potion.sync.heard(mut s, "copy 0/look sp 0\n")
         potion.sync.heard(mut s, "net 200\noff")
         for _ in 0..200 { potion.around_tests.send(mut s, .Tick) }
         assert posts().is_empty() && potion.copy.state(s).contains("connection")
@@ -408,6 +408,137 @@ test "a nearly full disk stops it, and it goes on once there is room" {
         potion.copy.weigh(mut s)
         talk(mut s, mut w, 80)
         assert s.copy.got == 5 && s.copy.stuck == ""
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "revoked pages stay gone from read, around and newer, and tell the app when Notion's own db still has them" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        let s = begin(root)
+        talk(mut s, mut w, 60)
+        // Revoke HOME (role none) and delete ROW2 via sweep.
+        potion.sync.heard(mut s, "copy sweep $HOME 200\n{\"recordMap\":{\"block\":{\"$HOME\":{\"value\":{\"role\":\"none\"}}}}}")
+        potion.around_tests.send(mut s, .Wake)
+        // READ and AROUND must not bring back HOME or its descendants.
+        let fresh = begin(root)
+        assert !potion.copy.read_in(mut fresh, HOME)
+        assert !potion.copy.read_in(mut fresh, TRIP)
+        assert !potion.copy.read_in(mut fresh, LINE)
+        assert potion.copy.around(HOME).is_empty()
+        assert potion.copy.around(TRIP).is_empty()
+        // Build a synthetic Notion desktop db where HOME is still alive, while ROW2 is absent.
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+        let ndir = "$root/notion"
+        let nschema = "create table block(id text primary key, version int, alive int); create table collection(id text primary key, version int, alive int); create table collection_view(id text primary key, version int, alive int)"
+        assert potion.mac.Mac.store("open", nschema, ndir, "10", "") is .Some(_)
+        let _ = potion.mac.Mac.store("put", "insert into block values(?1, 1, 1)", HOME, "", "")
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+        // Reopen copy and compare against that synthetic Notion desktop db.
+        let cmp = begin(root)
+        cmp.notion_db = "$ndir/copy.db"
+        cmp.net.local = "{\"t\":\"b\",\"id\":\"$HOME\",\"ver\":1,\"space\":\"sp\",\"kind\":\"page\",\"up\":\"sp\",\"within\":\"space\",\"dead\":false,\"hide\":false,\"kids\":\"[\\\"$TRIP\\\"]\",\"props\":\"{\\\"title\\\":[[\\\"Plans\\\"]]}\"}\n{\"t\":\"b\",\"id\":\"$TRIP\",\"ver\":1,\"space\":\"sp\",\"kind\":\"page\",\"up\":\"$HOME\",\"within\":\"block\",\"dead\":false,\"hide\":false,\"kids\":\"[]\",\"props\":\"{\\\"title\\\":[[\\\"Trip\\\"]]}\"}"
+        potion.around_tests.send(mut cmp, .Tick)
+        potion.around_tests.send(mut cmp, .Wake)
+        // HOME must be absorbed as a deletion (dead), hiding both HOME and TRIP; no revoked text comes back.
+        let haul = potion.notion.gather(cmp.net.local, cmp.net.over, [])
+        assert !haul.items.any({ x => x.raw == HOME || x.raw == TRIP })
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "answers already in flight or overheard never refill a cleared or paused copy" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let w = sample()
+        let s = begin(root)
+        // Let the first search request go out, then clear before its answer arrives.
+        potion.around_tests.send(mut s, .Tick)
+        let sent = posts()
+        assert sent.len() == 1 && sent[0].1.starts_with("copy ")
+        let (code, body) = w.answer(sent[0].0, sent[0].2)
+        potion.copy.clear(mut s)
+        assert s.copy.paused && s.copy.all == 0
+        // Late background answer while paused must be ignored.
+        potion.sync.heard(mut s, "${sent[0].1} $code\n$body")
+        // Foreground overheard answer while paused must also be ignored.
+        potion.sync.heard(mut s, "find 200\n$body")
+        potion.around_tests.send(mut s, .Wake)
+        assert s.copy.all == 0 && potion.copy.find(mut s, ["plans"]).is_empty()
+        // Even after unpausing, the old generation's answer must still be dropped.
+        potion.copy.pause(mut s, false)
+        potion.sync.heard(mut s, "${sent[0].1} $code\n$body")
+        potion.around_tests.send(mut s, .Wake)
+        assert s.copy.all == 0 && potion.copy.find(mut s, ["plans"]).is_empty()
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "a failed query after attach still detaches the other database" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        // Make a second SQLite file that lacks the expected tables so querying it fails after attach.
+        let other = "$root/other"
+        assert potion.mac.Mac.store("open", "create table unrelated(x)", other, "10", "") is .Some(_)
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+        let main_dir = "$root/main"
+        assert potion.mac.Mac.store("open", "create table a(x)", main_dir, "10", "") is .Some(_)
+        let bad = "attach ?1 as n; select * from n.missing; detach n"
+        let _ = potion.mac.Mac.store("ask fail", bad, "$other/copy.db", "", "")
+        let reply = potion.mac.Mac.store("reply", "", "", "", "") ?? ""
+        assert reply.starts_with("fail ") && !reply.starts_with("fail 0")
+        // A later attach as `n` and a normal write must both still succeed.
+        let good = "attach ?1 as n; select count(*) from n.unrelated; detach n"
+        let _ = potion.mac.Mac.store("ask ok", good, "$other/copy.db", "", "")
+        let reply2 = potion.mac.Mac.store("reply", "", "", "", "") ?? ""
+        assert reply2.starts_with("ok 0\n")
+        let _ = potion.mac.Mac.store("put", "insert into a values('still works')", "", "", "")
+        assert potion.mac.Mac.store("get", "select x from a", "", "", "") is .Some(r) && r == "still works\n"
+        let _ = potion.mac.Mac.store("shut", "", "", "", "")
+    }
+    d.close()?
+    }
+}
+
+test "a database over the row limit or a page over the chunk limit is never marked whole" {
+    provide { std.sys.Host } {
+    let d = std.test.TempDir.new()?
+    let root = d.path().clone()
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Sys, Kept, potion.layout.Metrics.Fixed } {
+        std.sys.Clock.Test.set_step(std.time.millis(400))
+        let s = begin(root)
+        assert potion.copy.ensure(mut s)
+        // Put a database and a page with content in the copy as unfinished (got=0).
+        let seed = "{\"recordMap\":{\"block\":{${potion.notion.a_page(HOME, "Big", "sp", [LINE.clone()], 100)},\"$VIEW\":{\"value\":{\"value\":{\"id\":\"$VIEW\",\"version\":2,\"type\":\"collection_view\",\"alive\":true,\"parent_id\":\"$HOME\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"collection_id\":\"$DB\",\"view_ids\":[\"$LOOK\"]}}}},\"collection\":{\"$DB\":{\"value\":{\"value\":{\"id\":\"$DB\",\"version\":2,\"alive\":true,\"parent_id\":\"$VIEW\",\"parent_table\":\"block\",\"space_id\":\"sp\",\"name\":[[\"Huge\"]],\"schema\":{\"title\":{\"name\":\"Name\",\"type\":\"title\"}}}}}}}}"
+        potion.sync.heard(mut s, "find 200\n$seed")
+        let _ = potion.sync.fresh_items(mut s)
+        // Background rows hit the 10,000-row limit with hasMore still true: DB must not be marked whole.
+        potion.sync.heard(mut s, "copy 0/rows $DB sp $LOOK 10000 200\n{\"result\":{\"reducerResults\":{\"collection_group_results\":{\"hasMore\":true}}},\"recordMap\":{\"block\":{${potion.notion.a_row(ROW, "{\"title\":[[\"Ann\"]]}", DB, [], 95)}}}}")
+        potion.around_tests.send(mut s, .Wake)
+        assert !potion.copy.has(s, DB)
+        // Background page hits the 200-chunk limit with a cursor still present: HOME must not be marked whole.
+        potion.sync.heard(mut s, "copy 0/page $HOME $HOME sp 200 200\n{\"cursor\":{\"stack\":[[{\"id\":\"x\"}]]},\"recordMap\":{\"block\":{${potion.notion.a_line(LINE, "First", HOME, [])}}}}")
+        potion.around_tests.send(mut s, .Wake)
+        assert !potion.copy.has(s, HOME) && s.copy.left == 0
+        // Foreground page hits its 60-chunk limit with a cursor still present: must not be marked whole.
+        potion.sync.heard(mut s, "page ${potion.notion.note_id(HOME)} 60 200\n{\"cursor\":{\"stack\":[[{\"id\":\"x\"}]]},\"recordMap\":{\"block\":{${potion.notion.a_line(LINE, "First", HOME, [])}}}}")
+        potion.around_tests.send(mut s, .Wake)
+        assert !potion.copy.has(s, HOME)
         let _ = potion.mac.Mac.store("shut", "", "", "", "")
     }
     d.close()?

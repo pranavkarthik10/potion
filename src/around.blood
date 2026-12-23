@@ -304,7 +304,7 @@ pub fn after(mut s: potion.app.State, mut c: ui.Cmds<potion.app.Msg>) needs { po
 pub fn heard(mut s: potion.app.State, tag: str, code: str, body: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let good = code == "200"
     if tag == "quick" { potion.quick.heard(mut s, good, body) }
-    else if tag.starts_with("copy ") || tag == "printed" || tag.starts_with("links ") || tag.starts_with("past ") || tag.starts_with("then ") { potion.page.heard(mut s, tag, good, body) }
+    else if tag.starts_with("copy ") || tag.starts_with("copycheck ") || tag == "printed" || tag.starts_with("links ") || tag.starts_with("past ") || tag.starts_with("then ") { potion.page.heard(mut s, tag, good, body) }
     else if tag == "news" { potion.live.read(mut s, good, body) }
     else if tag.starts_with("check ") { potion.live.check(mut s, tag[6..].clone(), code, body) }
     else if tag.starts_with("fill ") || tag.starts_with("filled ") || tag.starts_with("kids ") || tag.starts_with("kinds ") { potion.templates.heard(mut s, tag, good, body) }

@@ -190,3 +190,50 @@ test "a workspace shows ten pages, the rest under View all, and the others when 
         assert s.net.space == potion.sync.ALL
     }
 }
+
+test "old pasted picture folders are swept at start unless an upload still needs them" {
+    provide { std.sys.Host } {
+        let d = std.test.TempDir.new()?
+        let root = d.path().clone()
+        let _ = try std.sys.Fs.make_dir_all("$root/potion-old")
+        let _ = try std.sys.Fs.write_atomic("$root/potion-old/image.png", "png1")
+        let _ = try std.sys.Fs.make_dir_all("$root/potion-live")
+        let _ = try std.sys.Fs.write_atomic("$root/potion-live/image.png", "png2")
+        let _ = try std.sys.Fs.make_dir_all("$root/other")
+        let _ = try std.sys.Fs.write_atomic("$root/other/image.png", "png3")
+        let kept = [potion.sync.Upload { file: potion.sync.File { path: "$root/potion-live/image.png" } }]
+        potion.sweep_pastes("$root/", kept)
+        let old_gone = (try std.sys.Fs.exists("$root/potion-old")) is .Ok(false)
+        let live_kept = (try std.sys.Fs.exists("$root/potion-live/image.png")) is .Ok(true)
+        let other_kept = (try std.sys.Fs.exists("$root/other/image.png")) is .Ok(true)
+        d.close()?
+        assert old_gone && live_kept && other_kept
+    }
+}
+
+test "image cache evicts least recently used slots, preserves aliases, and skips invalid handles" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = begin()
+        // Failed upload handle (none) must never be cached.
+        s.put_pic("https://a.example/bad.png", ui.ImageId.none(), 10.0, 10.0, 400)
+        assert !s.pics.contains("https://a.example/bad.png") && s.pics_size == 0
+        // Fill 3 slots under a 3-slot limit.
+        s.put_pic("https://a.example/1.png", ui.ImageId { raw: 1u32 }, 10.0, 10.0, 400)
+        s.put_pic("https://a.example/2.png", ui.ImageId { raw: 2u32 }, 10.0, 10.0, 400)
+        s.put_pic("https://a.example/3.png", ui.ImageId { raw: 3u32 }, 10.0, 10.0, 400)
+        // Touch 1.png via ask_pic so 2.png becomes the least recently used.
+        s.ask_pic("https://a.example/1.png", "b", "sp", 100.0, 0.0, 0.0)
+        s.make_pic_room("https://a.example/4.png", 400, 3, 10_000)
+        assert s.pics_drop.len() == 1 && s.pics_drop[0].raw == 2u32
+        assert !s.pics.contains("https://a.example/2.png") && s.pics.contains("https://a.example/1.png")
+        s.pics_drop = []
+        s.put_pic("https://a.example/4.png", ui.ImageId { raw: 2u32 }, 10.0, 10.0, 400)
+        // Alias 3.png under a second key (as uploads.blood does), then replace the first key: slot 3 must stay alive.
+        if s.pics.lookup("https://a.example/3.png") is .Some(p) { let _ = s.pics.put("file:/tmp/3.png", p) }
+        s.make_pic_room("https://a.example/3.png", 400, 10, 10_000)
+        assert s.pics_drop.is_empty() && s.pics.contains("file:/tmp/3.png")
+        // Clear queues each distinct slot once for release.
+        s.clear_pics()
+        assert s.pics.is_empty() && s.pics_size == 0 && s.pics_drop.len() == 3
+    }
+}
