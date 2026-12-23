@@ -6,8 +6,8 @@ cd "$(dirname "$0")/.."
 app=build/Potion.app
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 blood build potion.main -o build/potion
-if [ ! -f assets/icon.icns ]; then
-  swift scripts/icon.swift build/icon.iconset
+if [ ! -f assets/icon.icns ] || [ assets/icon.svg -nt assets/icon.icns ]; then
+  swift scripts/icon.swift assets/icon.svg build/icon.iconset
   iconutil -c icns build/icon.iconset -o assets/icon.icns
 fi
 cp build/potion "$app/Contents/MacOS/potion"
