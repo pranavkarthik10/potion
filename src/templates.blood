@@ -4,7 +4,7 @@ namespace potion.templates
 
 /// A row being made from a template. `step` counts what was done: waiting for the row to be in Notion, asked
 /// what both hold, making room for the copy, and copying.
-pub struct Fill { pub raw: str = "", pub db: str = "", pub space: str = "", pub of: str = "", pub step: u8 = 0, at: i64 = 0, tries: u64 = 0, from: Vec<str> = [], kids: Vec<str> = [] }
+pub struct Fill { pub raw: str = "", pub db: str = "", pub space: str = "", pub of: str = "", pub step: u8 = 0, at: i64 = 0, tries: u64 = 0, from: Vec<str> = [], pub kids: Vec<str> = [], row: potion.tree.Tree = potion.tree.Tree.Null, whole: potion.tree.Tree = potion.tree.Tree.Null }
 
 pub struct Shelf {
     pub fills: Vec<Fill> = []
@@ -237,6 +237,23 @@ priv fn done(mut s: potion.app.State, f: Fill) {
     s.net.stale = true
 }
 
+/// Writes what the row takes over by itself, and makes room for the rest.
+priv fn begin(mut s: potion.app.State, k: u64, kinds: [(str, str)]) needs { potion.mac.Mac, std.sys.Fs } {
+    let f = s.around.shelf.fills[k].clone()
+    let m = moment(s)
+    let st = potion.push.start(mut s.net.maker, f.row, f.whole, kinds, f.space, m, s.now.ns / 1_000_000)
+    f.from = st.from.clone()
+    f.kids = st.kids.clone()
+    f.step = 2
+    f.row = .Null
+    f.whole = .Null
+    if st.less { s.notice = "Some of this template’s properties can only be copied in Notion, and were left empty." }
+    let raw = f.raw.clone()
+    let space = f.space.clone()
+    s.around.shelf.fills[k] = move f
+    potion.sync.send(mut s, potion.notion.note_id(raw), space, st.ops.clone())
+}
+
 /// Answers to what was asked here.
 pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { potion.layout.Metrics, potion.mac.Mac, std.sys.Fs } {
     let gap = (try tag.find(" ")).ok() ?? 0
@@ -255,13 +272,20 @@ pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { p
             if row.yes("alive", false) { s.notice = "This template isn’t in Notion any more." }
             return
         }
-        let m = moment(s)
-        let st = potion.push.start(mut s.net.maker, row, from, f.space, m, s.now.ns / 1_000_000)
-        s.around.shelf.fills[k].from = st.from.clone()
-        s.around.shelf.fills[k].kids = st.kids.clone()
-        s.around.shelf.fills[k].step = 2
-        if st.less { s.notice = "Some of this template’s properties can only be copied in Notion, and were left empty." }
-        potion.sync.send(mut s, potion.notion.note_id(raw), f.space, st.ops.clone())
+        let inside: Vec<(str, str, str)> = []
+        for one in from.at("content").items() { inside.push(("block", one.text(), f.space.clone())) }
+        f.row = move row
+        f.whole = move from
+        s.around.shelf.fills[k] = f.clone()
+        if inside.is_empty() || !f.row.at("content").items().is_empty() { begin(mut s, k, []) } else { potion.sync.ask(inside, "around kinds $raw") }
+    } else if what == "kinds" {
+        if f.step != 1 || !good || f.whole.none() { return }
+        let kinds: Vec<(str, str)> = []
+        for one in f.whole.at("content").items() {
+            let r = potion.notion.record_in(body, "block", one.text())
+            if r.yes("alive", false) && r.word("type") != "" { kinds.push((one.text(), r.word("type"))) }
+        }
+        begin(mut s, k, kinds)
     } else if what == "filled" {
         if good { return }
         let _ = s.around.shelf.fills.try_remove(k)
@@ -270,8 +294,11 @@ pub fn heard(mut s: potion.app.State, tag: str, good: bool, body: str) needs { p
         done(mut s, f)
     } else if good && f.step == 3 {
         // Notion marks a copy with what it is a copy of.
-        for id in f.kids { let r = potion.notion.record_in(body, "block", id); if r.word("copied_from") == "" && r.at("format").at("copied_from_pointer").none() { return } }
+        let lost = false
+        for id in f.kids { let r = potion.notion.record_in(body, "block", id); if r.at("alive") == potion.tree.Tree.Yes(false) { lost = true }; if !lost && r.word("copied_from") == "" && r.at("format").at("copied_from_pointer").none() { return } }
         let _ = s.around.shelf.fills.try_remove(k)
+        // It can also give up and delete them all.
+        if lost { s.notice = "Notion couldn’t copy what is in this template." }
         let _ = s.net.over.absorb(body)
         done(mut s, f)
     }

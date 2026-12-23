@@ -27,7 +27,9 @@ fn choice(id: str) -> str { if id == "" || id == "empty" { "\"empty\"" } else { 
 pub fn first_stencil(coll: str, space: str, id: str) -> str { op("collection", coll, space, "[\"format\"]", "update", "{\"collection_default_template\":${choice(id)}}") }
 
 /// Gives a row what its template has and the row doesn't say itself, and makes room for what is in the template.
-pub fn start(mut mk: Maker, row: potion.tree.Tree, stencil: potion.tree.Tree, space: str, m: Moment, now: i64) -> Start {
+/// `kinds` has what is in it, as `(id, type)`: Notion only copies into a block of the same type, and otherwise
+/// deletes all of them.
+pub fn start(mut mk: Maker, row: potion.tree.Tree, stencil: potion.tree.Tree, kinds: [(str, str)], space: str, m: Moment, now: i64) -> Start {
     let s = Start {}
     let id = row.word("id")
     let mine = row.at("properties")
@@ -53,12 +55,12 @@ pub fn start(mut mk: Maker, row: potion.tree.Tree, stencil: potion.tree.Tree, sp
     // Something is in the page already, so nothing is put among it.
     if !row.at("content").items().is_empty() { return s }
     let after: str = ""
-    for k in stencil.at("content").items() {
+    for (of, kind) in kinds {
         let new_id = mk.uuid()
-        s.ops.push(create(new_id, space, "text", id, "block", "{}", "", m.who, now))
+        s.ops.push(create(new_id, space, kind, id, "block", "{}", "", m.who, now))
         s.ops.push(insert(id, new_id, space, after))
         after = new_id.clone()
-        s.from.push(k.text())
+        s.from.push(of.clone())
         s.kids.push(move new_id)
     }
     s

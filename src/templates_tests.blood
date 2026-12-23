@@ -76,7 +76,11 @@ test "a row takes what its template has and it doesn't say itself, and Notion co
         assert s.around.shelf.fills[0].step == 1
         let mine = potion.jobs.rec(raw, 3, "\"type\":\"page\",\"parent_id\":\"${potion.jobs.CC}\",\"parent_table\":\"collection\",\"properties\":{\"title\":[[\"Weekly\"]],\"nu\":[[\"99\"]]}")
         potion.sync.heard(mut s, "around fill $raw 200\n{\"recordMap\":{\"block\":{$mine,${potion.jobs.stencil(2)}}}}")
+        let inside = "${potion.jobs.rec("k1", 2, "\"type\":\"header\"")},${potion.jobs.rec("k2", 2, "\"type\":\"embed\"")}"
+        potion.sync.heard(mut s, "around kinds $raw 200\n{\"recordMap\":{\"block\":{$inside}}}")
         let all = ops(s)
+        // Room of the same type, without which Notion deletes the copies.
+        assert all.contains("\"type\":\"embed\"") && all.contains("\"type\":\"header\"") && !all.contains("\"type\":\"text\"")
         assert all.contains("\"st\":[[\"Work\"]]") && !all.contains("\"nu\"") && !all.contains("site_id") && !all.contains("\"tv\"")
         assert all.contains("\"start_date\":\"") && all.contains("\"date_format\":\"relative\"")
         assert all.contains("\"page_icon\":\"📋\"") && all.contains("\"page_full_width\":true")
@@ -103,6 +107,15 @@ test "a copy Notion refuses leaves no empty lines" {
         assert s.around.shelf.fills.is_empty() && s.notice != ""
         let all = ops(s)
         assert all.contains("\"id\":\"e1\"") && all.contains("\"alive\":false") && all.contains("removeChild")
+    }
+}
+
+test "copies Notion deleted are told about" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, potion.mac.Mac.Absent, potion.layout.Metrics.Fixed } {
+        let s = online("/t7", "")
+        s.around.shelf.fills = [potion.templates.Fill { raw: potion.jobs.ROW, db: potion.notion.note_id(potion.jobs.CC), space: "sp", of: potion.jobs.TPL, step: 3, kids: ["e1"] }]
+        potion.sync.heard(mut s, "around kids ${potion.jobs.ROW} 200\n{\"recordMap\":{\"block\":{\"e1\":{\"value\":{\"value\":{\"id\":\"e1\",\"version\":4,\"alive\":false,\"type\":\"text\"}}}}}}")
+        assert s.around.shelf.fills.is_empty() && s.notice.contains("couldn’t copy")
     }
 }
 
